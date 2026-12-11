@@ -1,0 +1,84 @@
+# vector void
+
+This is a multiplayer pvpve extraction game set on a 2d galaxy. Each player plays a civilization based on a spaceship. 4 walls of death pushes towards the center of the map, where some warp gates are scattered and acts as extraction points. 
+
+## A prototype
+
+`gravity` (~/Documents/projects/gravity/) is a prototype that can be used as a rough reference on game ui, physics, map generation, engine and autopilot. 
+
+## Ships
+
+The is the player's character in the game, representing a civilization, modeled as a shapeless point with velocity and acceleration vectors in the game world, displayed as the small spaceship icon in the gravity prototype, with different theme colors assigned to each player in the game. During the game, the player will spend time navigating the ship across the map between stars, plan their route, engage autopilot, plan resources, research tech, dock on orbit around stars or planets for supplies, and avoid or engage combat with other civilizations. 
+
+## Resource Management
+
+A core component of the game. Be flexible when coding this part as more resources might be added later. 
+
+- Fuel: Engine manuvor costs fuel, and staying near a star slowly refuels, just like in the gravity prototype. Additionally, other facilities on ship like research stations and artileries also consume fuel. 
+- Biomass: Consumption ~ on board active population. Depletion deactivates all population on board. Can be extracted when orbiting an inhabitable (a planet type, players can't actually send population there)  planet. 
+- Mineral: For building modules. Can be extracted when orbiting a rock planet. 
+- Items: Non fungible resources, like facility modules
+
+## Facilities
+
+Each ship has a fixed slots for facilities (make it 16 for now). Repurposing slots for different facilities is the major way of controlling resource production and consumption. Code should be ready for future extension 
+
+A facility module is an 'unquiped' facility, can be placed into a slot to be equipped. Equipping takes a certain time, especially for weaponaries. 
+
+- Residential District: Increase the population on the ship by people working on such facilities * some factor
+- Research Station: Contributes to completing research projects by population in research facilities * research multiplier
+- Weapon: see the combat section
+- Storage: extends resource storage cap
+- Factory: creates facility modules
+- Empty: Does not hold population, does nothing. 
+
+Ratio of active / non-active population can be adjusted with a slider. All active population are evenly distributed accross non-empty facilities. 
+
+## Tech Tree
+
+This where the player can choose `[1, number of research stations]` research projects to work on. Projects falls loosely into these categories, may overlap
+
+- Projects that unlocks other projects
+- Unlocks facility module blueprints
+- Improves efficiency of certain systems, takes effect immediately
+- Survaliance, allow civ to see further, takes effect immediately,
+- Special project that unlocks warp gate activation technique
+
+Project tree structure is shared by all civs. 
+
+## The Map 
+
+The galaxy would look somewhat like in the gravity prototype. Some additions
+
+- Rare pulse star, staying near it grants bonus research multiplier, ~ 1/r^2 with cap. Does not grant fuel, and exposes all ships, planets within the system. These stars will be more noticible on player maps. 
+- Warp gates: Extraction points left by some unknown elder civilizations. Going through an activated gate wins the game. To activate a gate, a player with gate activation project done need to dock at the gate for a certain amount of time. When a gate is activated it stays that way. All players can see gate locations, but not their status. 
+
+## Navigating the galaxy
+
+There will be munal control and autopilot just like in the gravity prototype, but players will be able to plan more sophistiated routes e.g. make waypoints, orbit planet, follow some target, set cruising speed, view route fuel cost etc. Players will have access the entire game map as a control/route planning interface. 
+
+## Combat and Information
+
+All players have information on star layout, but number and type of planets (memoized), other civ's ships are hidden behind fog of war. Researching survaliance projects help with this. 
+
+Combats are mostly automatic, players can only control whether to attack a target, and what weapons to use against it (by activating different weapon facilities), plus manuvor strategies. 
+Types of weapons: 
+- Artilery: long distance, mid accuracy. high atk, long cd
+- Drones: short distance, high accuracy, mid atk, reduces opponent artilery accuracy on self  
+- Mine: manually deployed (ejected with velocity), activated by other ships at short distance, high damage
+
+When a ship is down (hp <=0), it becomes a floating debries without power. Ships near it can loot resources from it. Looting takes time
+
+## Player AI
+
+AI Civs take control of ships that are homogenious to player owned ones, without significant resource advantage. They come in different 'personalities' - the blood thirsty, the researcher, the pacifist, the warp gate guardian that activates and guard warp gates etc. be creative here. 
+
+## Techinical Requirements
+
+Present the game as a web app, with core game logic in rust, front end with typescript + appopriate libraries and frameworks. The player should be able to start a single player game from a staticly hosted site, by maybe allowing the front end harness to interact with both a remote hosted kernel and a wasm kernel. 
+
+Make the game ui responsive and supports from wide screen to narrow screen. 
+
+Structure code in clear layers so business logic is easy to inspect and update. Use a data oriented design approach. Write type safe typescript code, make invalid states unrepresentable. Do not spam .clone on rust's side. 
+
+Make the game i18n ready. 
