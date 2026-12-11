@@ -1,0 +1,20 @@
+[workspace]
+members = [
+    "crates/vv-core",
+    "crates/vv-wasm",
+    "crates/vv-server",
+]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

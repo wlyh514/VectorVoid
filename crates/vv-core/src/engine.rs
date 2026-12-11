@@ -1,0 +1,1762 @@
+use crate::ai::{decide_ai_commands, AiContext};
+use crate::catalog::{
+    BlueprintId, FacilityKind, ResourceKind, ResourcePool, StaticCatalog, TechId, BLUEPRINTS,
+    TECHS,
+};
+use crate::combat::{
+    CombatTracer, DebrisField, Mine, ProjectileKind, DEBRIS_LOOT_RADIUS,
+    DEBRIS_MODULE_SALVAGE_TIME, DEBRIS_RESOURCE_SIPHON_RATE, MINE_ARM_TIME, MINE_BLAST_RADIUS,
+    MINE_DAMAGE, MINE_EJECT_SPEED, MINE_LIFETIME, MINE_TRIGGER_RADIUS,
+};
+use crate::math::{Rng, Vec2, TAU};
+use crate::physics::{predict_route, step_ship_physics, DynamicTargets, SIM_DT};
+use crate::protocol::{
+    CivSummary, Command, ContactShipView, DebrisView, GameEvent, MatchConfig, MatchState, MineView,
+    OwnShipView, PlanetView, PlayerView, StarView, WarpGateView,
+};
+use crate::ship::{
+    AiPersonality, DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode, RouteStop,
+    ShipCombat, ShipEconomy, ShipHull, ShipId, ShipIntel, ShipMeta, ShipNav, ShipPhysics, ShipTech,
+    BASE_BIOMASS_CAP, BASE_FUEL_CAP, BASE_MAX_HP, BASE_MINERAL_CAP, BASE_POP_CAP,
+    BASE_SENSOR_RANGE, FACILITY_SLOTS, MAX_CRUISE_SPEED, MIN_CRUISE_SPEED,
+};
+use crate::world::{
+    Galaxy, GateStatus, PlanetKind, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS, GATE_EXTRACT_RADIUS,
+    MAP_HALF_SIZE, WALL_DPS,
+};
+
+const BIOMASS_PER_ACTIVE_POP_SEC: f64 = 0.042;
+const PLANET_BIOMASS_EXTRACT_RATE: f64 = 4.6;
+const PLANET_MINERAL_EXTRACT_RATE: f64 = 4.2;
+const PLANET_RINGED_FUEL_RATE: f64 = 1.4;
+const AI_THINK_INTERVAL_TICKS: u64 = 30; // 0.5s decision cadence
+const MAX_EVENTS_PER_SHIP: usize = 32;
+
+const AI_ROSTER: &[(&str, &str, AiPersonality)] = &[
+    ("Khorne Vector", "#f47272", AiPersonality::Warlord),
+    ("Lyra Archive", "#b794ff", AiPersonality::Archivist),
+    ("Serein Drift", "#6ee7a8", AiPersonality::Nomad),
+    ("Bastion Prime", "#f7be7c", AiPersonality::Sentinel),
+    ("Hephaestus Co.", "#f4a261", AiPersonality::Fabricator),
+    ("Nadir Syndicate", "#fb7185", AiPersonality::Warlord),
+    ("Orpheus Guild", "#a78bfa", AiPersonality::Archivist),
+];
+
+pub struct GameWorld {
+    pub tick: u64,
+    pub time: f64,
+    pub paused: bool,
+    pub winner: Option<ShipId>,
+    pub galaxy: Galaxy,
+    pub rng: Rng,
+    pub next_item_id: u32,
+    pub next_entity_id: u32,
+
+    // Data-oriented SoA ship tables (indexed densely by ShipId as usize).
+    pub metas: Vec<ShipMeta>,
+    pub physics: Vec<ShipPhysics>,
+    pub hulls: Vec<ShipHull>,
+    pub economies: Vec<ShipEconomy>,
+    pub techs: Vec<ShipTech>,
+    pub navs: Vec<ShipNav>,
+    pub combats: Vec<ShipCombat>,
+    pub intels: Vec<ShipIntel>,
+    pub events: Vec<Vec<GameEvent>>,
+
+    // Dynamic world objects
+    pub mines: Vec<Mine>,
+    pub tracers: Vec<CombatTracer>,
+    pub debris: Vec<DebrisField>,
+
+    // Reusable scratch buffers to avoid allocations in hot loops.
+    ai_cmd_buf: Vec<Command>,
+    debris_pos_buf: Vec<(u32, Vec2, Vec2)>,
+}
+
+impl GameWorld {
+    pub fn static_catalog() -> StaticCatalog {
+        StaticCatalog {
+            map_half_size: MAP_HALF_SIZE,
+            facility_slots: FACILITY_SLOTS,
+            gate_activate_time: GATE_ACTIVATE_TIME,
+            gate_dock_radius: GATE_DOCK_RADIUS,
+            gate_extract_radius: GATE_EXTRACT_RADIUS,
+            blueprints: &BLUEPRINTS,
+            techs: &TECHS,
+        }
+    }
+
+    pub fn new(config: MatchConfig) -> Self {
+        let ai_count = config.ai_count.clamp(1, 7);
+        let total_ships = 1 + ai_count;
+        let galaxy = Galaxy::generate(config.seed, total_ships);
+        let mut rng = Rng::new(config.seed ^ 0x517c_c1b7_2722_0a95);
+
+        let mut world = Self {
+            tick: 0,
+            time: 0.0,
+            paused: false,
+            winner: None,
+            galaxy,
+            rng: Rng::new(config.seed ^ 0xa076_1d64_78bd_642f),
+            next_item_id: 1,
+            next_entity_id: 1,
+            metas: Vec::with_capacity(total_ships),
+            physics: Vec::with_capacity(total_ships),
+            hulls: Vec::with_capacity(total_ships),
+            economies: Vec::with_capacity(total_ships),
+            techs: Vec::with_capacity(total_ships),
+            navs: Vec::with_capacity(total_ships),
+            combats: Vec::with_capacity(total_ships),
+            intels: Vec::with_capacity(total_ships),
+            events: Vec::with_capacity(total_ships),
+            mines: Vec::new(),
+            tracers: Vec::new(),
+            debris: Vec::new(),
+            ai_cmd_buf: Vec::with_capacity(16),
+            debris_pos_buf: Vec::with_capacity(16),
+        };
+
+        // Spawn human player as ShipId 0.
+        world.spawn_ship(
+            config.player_name,
+            config.player_color,
+            true,
+            None,
+            0,
+            &mut rng,
+        );
+
+        // Spawn homogeneous AI civilizations.
+        for i in 0..ai_count {
+            let (name, color, personality) = AI_ROSTER[i % AI_ROSTER.len()];
+            world.spawn_ship(
+                name.to_string(),
+                color.to_string(),
+                false,
+                Some(personality),
+                i + 1,
+                &mut rng,
+            );
+        }
+
+        // Initial sensor sweep so starting system planets are discovered at t=0.
+        world.update_intel();
+        world
+    }
+
+    /// Add an additional human player (for multiplayer server lobbies) by taking over an AI slot
+    /// or returning its assigned ShipId.
+    pub fn claim_human_slot(&mut self, name: String, color: String) -> Option<ShipId> {
+        for meta in &mut self.metas {
+            if !meta.is_human {
+                meta.is_human = true;
+                meta.personality = None;
+                meta.name = name;
+                meta.color = color;
+                return Some(meta.id);
+            }
+        }
+        None
+    }
+
+    fn alloc_item(&mut self, blueprint: BlueprintId) -> ModuleItem {
+        let id = self.next_item_id;
+        self.next_item_id += 1;
+        ModuleItem {
+            item_id: id,
+            blueprint,
+        }
+    }
+
+    fn spawn_ship(
+        &mut self,
+        name: String,
+        color: String,
+        is_human: bool,
+        personality: Option<AiPersonality>,
+        spawn_index: usize,
+        rng: &mut Rng,
+    ) {
+        let id = self.metas.len() as ShipId;
+        let star_id = self.galaxy.spawn_star_ids[spawn_index % self.galaxy.spawn_star_ids.len()];
+        let star = &self.galaxy.stars[star_id as usize];
+
+        // Start in a clean circular orbit outside the innermost lane of the starter star.
+        let angle = rng.range_f64(0.0, TAU);
+        let orbit_r = 340.0;
+        let pos = star.pos + Vec2::from_angle(angle) * orbit_r;
+        let speed = (star.mu / orbit_r).sqrt();
+        let tangent = Vec2::new(-angle.sin(), angle.cos());
+        let vel = tangent * speed;
+
+        let mut slots = [FacilitySlot::Empty; FACILITY_SLOTS];
+        let starter_equipped = [
+            BlueprintId::HabitatModule,
+            BlueprintId::ResearchLab,
+            BlueprintId::Fabricator,
+            BlueprintId::CargoHold,
+            BlueprintId::LightArtillery,
+            BlueprintId::DefenseDrones,
+        ];
+        for (i, &bp) in starter_equipped.iter().enumerate() {
+            let item = self.alloc_item(bp);
+            slots[i] = FacilitySlot::Active {
+                module: item,
+                enabled: true,
+            };
+        }
+
+        let inv_a = self.alloc_item(BlueprintId::ResearchLab);
+        let inv_b = self.alloc_item(BlueprintId::CargoHold);
+
+        let mut econ = ShipEconomy {
+            resources: ResourcePool::new(92.0, 80.0, 62.0),
+            caps: ResourcePool::new(BASE_FUEL_CAP, BASE_BIOMASS_CAP, BASE_MINERAL_CAP),
+            population: 38.0,
+            max_population: BASE_POP_CAP,
+            active_ratio: 0.85,
+            biomass_depleted: false,
+            slots,
+            inventory: vec![inv_a, inv_b],
+            factory_queue: Vec::new(),
+            factory_progress: 0.0,
+            rates: EconomyRates::default(),
+        };
+        econ.recompute_caps();
+
+        let mut tech = ShipTech::default();
+        // Start with WidebandSensors queued so research ticks immediately (players can swap anytime).
+        tech.active_projects.push(TechId::WidebandSensors);
+
+        let mut nav = ShipNav::default();
+        // Start with gentle star orbit engaged on starter star so ships don't drift off unguided.
+        nav.mode = NavMode::Autopilot;
+        nav.route.push(RouteStop::OrbitStar {
+            star_id,
+            radius: orbit_r,
+            direction: 1,
+        });
+
+        self.metas.push(ShipMeta {
+            id,
+            name,
+            color,
+            is_human,
+            personality,
+        });
+        self.physics.push(ShipPhysics {
+            pos,
+            vel,
+            thrust: Vec2::ZERO,
+            heading: vel.angle(),
+            engine_power: 0.0,
+            gravity: Vec2::ZERO,
+            drive_penalty: Vec2::ZERO,
+            net_accel: Vec2::ZERO,
+            alive: true,
+            extracted: false,
+            death_reason: None,
+        });
+        self.hulls.push(ShipHull {
+            hp: BASE_MAX_HP,
+            max_hp: BASE_MAX_HP,
+            taking_wall_damage: false,
+        });
+        self.economies.push(econ);
+        self.techs.push(tech);
+        self.navs.push(nav);
+        self.combats.push(ShipCombat::default());
+        self.intels
+            .push(ShipIntel::new(self.galaxy.planets.len(), self.galaxy.spawn_star_ids.len().max(8)));
+        self.events.push(Vec::with_capacity(MAX_EVENTS_PER_SHIP));
+    }
+
+    fn push_event(&mut self, ship_id: ShipId, event: GameEvent) {
+        let log = &mut self.events[ship_id as usize];
+        if log.len() >= MAX_EVENTS_PER_SHIP {
+            log.remove(0);
+        }
+        log.push(event);
+    }
+
+    fn broadcast_event(&mut self, event: GameEvent) {
+        for ship_id in 0..self.metas.len() {
+            let log = &mut self.events[ship_id];
+            if log.len() >= MAX_EVENTS_PER_SHIP {
+                log.remove(0);
+            }
+            log.push(event.clone());
+        }
+    }
+
+    pub fn apply_command(&mut self, ship_id: ShipId, cmd: Command) {
+        let idx = ship_id as usize;
+        if idx >= self.metas.len() {
+            return;
+        }
+        if let Command::SetPaused { paused } = cmd {
+            self.paused = paused;
+            return;
+        }
+        if !self.physics[idx].alive || self.physics[idx].extracted {
+            return;
+        }
+
+        match cmd {
+            Command::SetPaused { .. } => {}
+            Command::SetManualThrust { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return;
+                }
+                let t = Vec2::new(x, y).clamped_len(1.0);
+                self.physics[idx].thrust = t;
+                self.navs[idx].mode = NavMode::Manual;
+                self.navs[idx].orbit_captured = false;
+            }
+            Command::CutThrust => {
+                self.physics[idx].thrust = Vec2::ZERO;
+                self.navs[idx].mode = NavMode::Manual;
+                self.navs[idx].orbit_captured = false;
+            }
+            Command::SetCruiseSpeed { speed } => {
+                if speed.is_finite() {
+                    self.navs[idx].cruise_speed = speed.clamp(MIN_CRUISE_SPEED, MAX_CRUISE_SPEED);
+                }
+            }
+            Command::SetRoute { stops } => {
+                self.navs[idx].route = stops;
+                self.navs[idx].mode = if self.navs[idx].route.is_empty() {
+                    NavMode::Manual
+                } else {
+                    NavMode::Autopilot
+                };
+                self.navs[idx].orbit_captured = false;
+            }
+            Command::PushRouteStop { stop } => {
+                if self.navs[idx].route.len() < 12 {
+                    self.navs[idx].route.push(stop);
+                    self.navs[idx].mode = NavMode::Autopilot;
+                }
+            }
+            Command::ClearRoute => {
+                self.navs[idx].route.clear();
+                self.navs[idx].mode = NavMode::Manual;
+                self.navs[idx].orbit_captured = false;
+                self.physics[idx].thrust = Vec2::ZERO;
+            }
+            Command::SetActivePopRatio { ratio } => {
+                if ratio.is_finite() {
+                    let clamped = ratio.clamp(0.0, 1.0);
+                    let econ = &mut self.economies[idx];
+                    if econ.resources.biomass > 0.5 || clamped == 0.0 {
+                        econ.active_ratio = clamped;
+                        if clamped > 0.0 {
+                            econ.biomass_depleted = false;
+                        }
+                    }
+                }
+            }
+            Command::EquipModule {
+                slot_index,
+                item_id,
+            } => {
+                if slot_index >= FACILITY_SLOTS {
+                    return;
+                }
+                let econ = &mut self.economies[idx];
+                if let Some(inv_pos) = econ.inventory.iter().position(|m| m.item_id == item_id) {
+                    let item = econ.inventory.remove(inv_pos);
+                    // Return previously equipped/equipping module to inventory if occupied.
+                    match econ.slots[slot_index] {
+                        FacilitySlot::Empty => {}
+                        FacilitySlot::Equipping { module, .. }
+                        | FacilitySlot::Active { module, .. } => {
+                            econ.inventory.push(module);
+                        }
+                    }
+                    let equip_time = item.blueprint.spec().equip_time;
+                    econ.slots[slot_index] = FacilitySlot::Equipping {
+                        module: item,
+                        remaining: equip_time,
+                        total: equip_time,
+                    };
+                    econ.recompute_caps();
+                }
+            }
+            Command::UnequipSlot { slot_index } => {
+                if slot_index >= FACILITY_SLOTS {
+                    return;
+                }
+                let econ = &mut self.economies[idx];
+                match econ.slots[slot_index] {
+                    FacilitySlot::Empty => {}
+                    FacilitySlot::Equipping { module, .. }
+                    | FacilitySlot::Active { module, .. } => {
+                        econ.inventory.push(module);
+                        econ.slots[slot_index] = FacilitySlot::Empty;
+                        econ.recompute_caps();
+                    }
+                }
+            }
+            Command::ToggleSlot {
+                slot_index,
+                enabled,
+            } => {
+                if slot_index >= FACILITY_SLOTS {
+                    return;
+                }
+                if let FacilitySlot::Active {
+                    enabled: ref mut flag,
+                    ..
+                } = self.economies[idx].slots[slot_index]
+                {
+                    *flag = enabled;
+                }
+            }
+            Command::QueueFactory { blueprint } => {
+                if !self.techs[idx].blueprint_unlocked(blueprint) {
+                    return;
+                }
+                let econ = &mut self.economies[idx];
+                if econ.factory_queue.len() >= 8 {
+                    return;
+                }
+                let spec = blueprint.spec();
+                if econ.resources.spend(&spec.build_cost) {
+                    econ.factory_queue.push(blueprint);
+                }
+            }
+            Command::CancelFactoryQueue { queue_index } => {
+                let econ = &mut self.economies[idx];
+                if queue_index < econ.factory_queue.len() {
+                    let bp = econ.factory_queue.remove(queue_index);
+                    let cost = bp.spec().build_cost;
+                    let caps = econ.caps;
+                    // Refund 80% on cancel.
+                    econ.resources
+                        .add_clamped(ResourceKind::Fuel, cost.fuel * 0.8, caps.fuel);
+                    econ.resources
+                        .add_clamped(ResourceKind::Biomass, cost.biomass * 0.8, caps.biomass);
+                    econ.resources
+                        .add_clamped(ResourceKind::Mineral, cost.mineral * 0.8, caps.mineral);
+                    if queue_index == 0 {
+                        econ.factory_progress = 0.0;
+                    }
+                }
+            }
+            Command::SetResearchProjects { projects } => {
+                let max_slots = self.economies[idx].research_station_count().max(1);
+                let tech = &mut self.techs[idx];
+                let mut valid = Vec::with_capacity(max_slots);
+                for id in projects {
+                    if valid.len() >= max_slots {
+                        break;
+                    }
+                    if tech.can_research(id) && !valid.contains(&id) {
+                        valid.push(id);
+                    }
+                }
+                tech.active_projects = valid;
+            }
+            Command::SetTargetShip { target_id } => {
+                if let Some(tid) = target_id {
+                    if tid == ship_id || (tid as usize) >= self.metas.len() {
+                        return;
+                    }
+                }
+                self.combats[idx].target_ship = target_id;
+            }
+            Command::SetAutoEngage { enabled } => {
+                self.combats[idx].auto_engage = enabled;
+            }
+            Command::DeployMine { dir_x, dir_y } => {
+                // Find first ready active MineLauncher slot.
+                let mut launcher_slot = None;
+                for s in 0..FACILITY_SLOTS {
+                    if let Some(bp) = self.economies[idx].slots[s].active_blueprint() {
+                        if bp.spec().kind == FacilityKind::MineLauncher
+                            && self.combats[idx].cooldowns[s] <= 0.0
+                        {
+                            launcher_slot = Some((s, bp));
+                            break;
+                        }
+                    }
+                }
+                if let Some((slot_i, bp)) = launcher_slot {
+                    let w = bp.spec().weapon.unwrap();
+                    if self.economies[idx].resources.fuel >= w.fuel_per_shot {
+                        self.economies[idx].resources.fuel -= w.fuel_per_shot;
+                        self.combats[idx].cooldowns[slot_i] = w.cooldown;
+                        let dir = Vec2::new(dir_x, dir_y).normalized_or_zero();
+                        let eject_dir = if dir.len_sq() > 0.1 {
+                            dir
+                        } else {
+                            Vec2::from_angle(self.physics[idx].heading + std::f64::consts::PI)
+                        };
+                        let mine_id = self.next_entity_id;
+                        self.next_entity_id += 1;
+                        self.mines.push(Mine {
+                            id: mine_id,
+                            owner: ship_id,
+                            pos: self.physics[idx].pos + eject_dir * 22.0,
+                            vel: self.physics[idx].vel + eject_dir * MINE_EJECT_SPEED,
+                            arm_timer: MINE_ARM_TIME,
+                            lifetime: MINE_LIFETIME,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Advance the entire simulation by `steps` fixed ticks (each `SIM_DT = 1/60s`).
+    pub fn step_ticks(&mut self, steps: u32) {
+        if self.paused || self.winner.is_some() {
+            return;
+        }
+        for _ in 0..steps {
+            if self.winner.is_some() {
+                break;
+            }
+            self.step_one_tick();
+        }
+    }
+
+    fn step_one_tick(&mut self) {
+        let dt = SIM_DT;
+        self.tick += 1;
+        self.time += dt;
+
+        // 1. Advance 4 Walls of Death.
+        self.galaxy.walls.step(self.time, dt);
+
+        // 2. Periodically run homogeneous AI brains.
+        if self.tick % AI_THINK_INTERVAL_TICKS == 0 {
+            self.run_ai_decisions();
+        }
+
+        // 3. Refresh debris positions buffer for autopilot LootDebris.
+        self.debris_pos_buf.clear();
+        for d in &self.debris {
+            self.debris_pos_buf.push((d.id, d.pos, d.vel));
+        }
+
+        // 4. Step physics for every living ship.
+        let ship_count = self.metas.len();
+        // Snapshot physics positions for FollowShip without cloning whole world.
+        let mut snap_physics: Vec<ShipPhysics> = Vec::with_capacity(ship_count);
+        snap_physics.extend_from_slice(&self.physics);
+
+        for i in 0..ship_count {
+            if !self.physics[i].alive || self.physics[i].extracted {
+                continue;
+            }
+            let fuel = self.economies[i].resources.fuel;
+            let fuel_eff = self.techs[i].fuel_efficiency_mult();
+            let solar_mult = self.techs[i].solar_refuel_mult();
+            let targets = DynamicTargets {
+                ships: &snap_physics,
+                last_seen_ships: &self.intels[i].last_seen_ships,
+                debris_positions: &self.debris_pos_buf,
+            };
+
+            let out = step_ship_physics(
+                &mut self.physics[i],
+                &mut self.navs[i],
+                fuel,
+                fuel_eff,
+                solar_mult,
+                &self.galaxy,
+                self.time,
+                dt,
+                Some(&targets),
+            );
+
+            if out.advance_stop && !self.navs[i].route.is_empty() {
+                self.navs[i].route.remove(0);
+                if self.navs[i].route.is_empty() {
+                    self.navs[i].mode = NavMode::Manual;
+                    self.physics[i].thrust = Vec2::ZERO;
+                }
+            }
+
+            let econ = &mut self.economies[i];
+            let fuel_cap = econ.caps.fuel;
+            let fuel_delta = out.fuel_refilled - out.fuel_spent;
+            econ.resources.add_clamped(ResourceKind::Fuel, fuel_delta, fuel_cap);
+            econ.rates.fuel_net = fuel_delta / dt;
+            econ.rates.refueling_star = out.refueling_star;
+            econ.rates.pulsar_bonus = out.pulsar_bonus;
+
+            if out.star_impact {
+                self.kill_ship(i as ShipId, DeathReason::StarImpact);
+                continue;
+            }
+            if out.planet_impact_damage > 0.0 {
+                self.hulls[i].hp -= out.planet_impact_damage;
+                if self.hulls[i].hp <= 0.0 {
+                    self.kill_ship(i as ShipId, DeathReason::HullDestroyed);
+                    continue;
+                }
+            }
+
+            // Death Wall damage check.
+            let outside = self.galaxy.walls.is_outside(self.physics[i].pos);
+            let was_outside = self.hulls[i].taking_wall_damage;
+            self.hulls[i].taking_wall_damage = outside;
+            if outside {
+                if !was_outside {
+                    self.push_event(i as ShipId, GameEvent::WallWarning { time: self.time });
+                }
+                self.hulls[i].hp -= WALL_DPS * dt;
+                if self.hulls[i].hp <= 0.0 {
+                    self.kill_ship(i as ShipId, DeathReason::DeathWall);
+                }
+            }
+        }
+
+        // 5. Economy, facility equip timers, planet extraction, population, factories, research.
+        self.step_economy_and_research(dt);
+
+        // 6. Warp Gates (activation & extraction victory).
+        self.step_warp_gates(dt);
+
+        // 7. Intel / Fog of War update.
+        self.update_intel();
+
+        // 8. Combat (Artillery, Drones, Mines, Tracers) & Debris Looting.
+        self.step_combat_and_loot(dt);
+    }
+
+    fn run_ai_decisions(&mut self) {
+        let ship_count = self.metas.len();
+        for i in 0..ship_count {
+            let Some(personality) = self.metas[i].personality else {
+                continue;
+            };
+            if !self.physics[i].alive || self.physics[i].extracted {
+                continue;
+            }
+            self.ai_cmd_buf.clear();
+            {
+                let ctx = AiContext {
+                    ship_id: i as ShipId,
+                    personality,
+                    time: self.time,
+                    galaxy: &self.galaxy,
+                    metas: &self.metas,
+                    physics: &self.physics,
+                    hulls: &self.hulls,
+                    economies: &self.economies,
+                    techs: &self.techs,
+                    navs: &self.navs,
+                    combats: &self.combats,
+                    intels: &self.intels,
+                    debris: &self.debris,
+                };
+                decide_ai_commands(&ctx, &mut self.rng, &mut self.ai_cmd_buf);
+            }
+            // Drain commands without cloning.
+            while let Some(cmd) = self.ai_cmd_buf.pop() {
+                self.apply_command(i as ShipId, cmd);
+            }
+        }
+    }
+
+    fn step_economy_and_research(&mut self, dt: f64) {
+        let ship_count = self.metas.len();
+        for i in 0..ship_count {
+            if !self.physics[i].alive || self.physics[i].extracted {
+                continue;
+            }
+            let pos = self.physics[i].pos;
+            let bio_eff = self.techs[i].bio_efficiency_mult();
+            let mining_mult = self.techs[i].mining_mult();
+            let research_tech_mult = self.techs[i].research_mult();
+            let hp_bonus = self.techs[i].max_hp_bonus();
+            let desired_max_hp = BASE_MAX_HP + hp_bonus;
+            if (self.hulls[i].max_hp - desired_max_hp).abs() > 0.1 {
+                let delta = desired_max_hp - self.hulls[i].max_hp;
+                self.hulls[i].max_hp = desired_max_hp;
+                if delta > 0.0 {
+                    self.hulls[i].hp = (self.hulls[i].hp + delta).min(desired_max_hp);
+                }
+            }
+
+            let mut caps_dirty = false;
+            let econ = &mut self.economies[i];
+
+            // Advance equipping timers.
+            for slot in &mut econ.slots {
+                if let FacilitySlot::Equipping {
+                    module,
+                    remaining,
+                    ..
+                } = *slot
+                {
+                    let next_rem = remaining - dt;
+                    if next_rem <= 0.0 {
+                        *slot = FacilitySlot::Active {
+                            module,
+                            enabled: true,
+                        };
+                        caps_dirty = true;
+                    } else if let FacilitySlot::Equipping {
+                        remaining: ref mut r,
+                        ..
+                    } = slot
+                    {
+                        *r = next_rem;
+                    }
+                }
+            }
+            if caps_dirty {
+                econ.recompute_caps();
+            }
+
+            // Planet orbit resource extraction (Biomass from Habitable, Mineral from Rocky, trace Fuel from Ringed).
+            let mut biomass_gain = 0.0;
+            let mut mineral_gain = 0.0;
+            let mut fuel_planet_gain = 0.0;
+            let mut extracting_planet = None;
+            for planet in &self.galaxy.planets {
+                let star = &self.galaxy.stars[planet.star_id as usize];
+                if (star.pos.x - pos.x).abs() > 1100.0 || (star.pos.y - pos.y).abs() > 1100.0 {
+                    continue;
+                }
+                let p_pos = planet.position_at(star.pos, self.time);
+                let dist = p_pos.dist(pos);
+                let max_d = planet.extract_distance();
+                if dist <= max_d {
+                    let proximity = (1.0 - (dist / max_d) * 0.45).clamp(0.4, 1.0);
+                    extracting_planet = Some(planet.id);
+                    match planet.kind {
+                        PlanetKind::Habitable => {
+                            biomass_gain += PLANET_BIOMASS_EXTRACT_RATE * proximity;
+                        }
+                        PlanetKind::Rocky => {
+                            mineral_gain += PLANET_MINERAL_EXTRACT_RATE * mining_mult * proximity;
+                        }
+                        PlanetKind::Ringed => {
+                            fuel_planet_gain += PLANET_RINGED_FUEL_RATE * proximity;
+                            mineral_gain += 0.8 * mining_mult * proximity;
+                        }
+                    }
+                }
+            }
+            econ.rates.extracting_planet = extracting_planet;
+
+            // Active population & biomass consumption.
+            let active_pop = econ.population * econ.active_ratio;
+            let bio_burn = active_pop * BIOMASS_PER_ACTIVE_POP_SEC * bio_eff;
+            let bio_net = biomass_gain - bio_burn;
+            let caps = econ.caps;
+            econ.resources
+                .add_clamped(ResourceKind::Biomass, bio_net * dt, caps.biomass);
+            econ.resources
+                .add_clamped(ResourceKind::Mineral, mineral_gain * dt, caps.mineral);
+            if fuel_planet_gain > 0.0 {
+                econ.resources
+                    .add_clamped(ResourceKind::Fuel, fuel_planet_gain * dt, caps.fuel);
+                econ.rates.fuel_net += fuel_planet_gain;
+            }
+
+            let mut bio_just_depleted = false;
+            if econ.resources.biomass <= 0.001 && econ.active_ratio > 0.0 {
+                // Biomass depletion deactivates all active population on board!
+                econ.active_ratio = 0.0;
+                econ.biomass_depleted = true;
+                bio_just_depleted = true;
+            }
+
+            let eff_active_pop = econ.population * econ.active_ratio;
+            let active_slots = econ.active_slot_count();
+            let workers_per_slot = if active_slots > 0 {
+                eff_active_pop / active_slots as f64
+            } else {
+                0.0
+            };
+
+            // Distribute active population evenly across all non-empty active facilities.
+            let mut pop_growth = 0.0;
+            let mut raw_research = 0.0;
+            let mut factory_work = 0.0;
+            let mut fuel_upkeep = 0.0;
+            let mut drone_jamming = 0.0;
+            let mut research_stations = 0usize;
+
+            for slot in &econ.slots {
+                if let Some(bp) = slot.active_blueprint() {
+                    let spec = bp.spec();
+                    fuel_upkeep += spec.fuel_upkeep;
+                    pop_growth += workers_per_slot * spec.pop_growth_per_worker;
+                    raw_research += workers_per_slot * spec.research_per_worker;
+                    factory_work += workers_per_slot * spec.factory_work_per_worker;
+                    if spec.kind == FacilityKind::Research {
+                        research_stations += 1;
+                    }
+                    if let Some(w) = spec.weapon {
+                        if spec.kind == FacilityKind::Drones && workers_per_slot > 0.5 {
+                            let staff_factor = (workers_per_slot / 5.0).clamp(0.25, 1.0);
+                            drone_jamming += w.artillery_jamming * staff_factor;
+                        }
+                    }
+                }
+            }
+
+            // Facility fuel upkeep (if fuel hits 0, research & factory stall).
+            let fuel_upkeep_cost = fuel_upkeep * dt;
+            let powered_facilities = econ.resources.fuel >= fuel_upkeep_cost * 0.5;
+            econ.resources
+                .add_clamped(ResourceKind::Fuel, -fuel_upkeep_cost, caps.fuel);
+            econ.rates.fuel_net -= fuel_upkeep;
+            econ.rates.biomass_net = bio_net;
+            econ.rates.mineral_net = mineral_gain;
+            econ.rates.active_population = eff_active_pop;
+            econ.rates.workers_per_slot = workers_per_slot;
+
+            self.combats[i].drone_jamming = drone_jamming.min(0.60);
+
+            // Population growth (Residential Districts).
+            if econ.resources.biomass > 1.0 && pop_growth > 0.0 {
+                let prev = econ.population;
+                econ.population = (econ.population + pop_growth * dt).min(econ.max_population);
+                econ.rates.pop_growth = (econ.population - prev) / dt;
+            } else {
+                econ.rates.pop_growth = 0.0;
+            }
+
+            // Factory module production.
+            let mut built_bp: Option<BlueprintId> = None;
+            if powered_facilities && factory_work > 0.0 && !econ.factory_queue.is_empty() {
+                let bp = econ.factory_queue[0];
+                econ.factory_progress += factory_work * dt;
+                if econ.factory_progress >= bp.spec().build_work {
+                    econ.factory_progress = 0.0;
+                    econ.factory_queue.remove(0);
+                    built_bp = Some(bp);
+                }
+            }
+
+            // Research progress across active projects ([1, research_stations]).
+            let pulsar_mult = 1.0 + econ.rates.pulsar_bonus;
+            let total_research_rate = if powered_facilities && research_stations > 0 {
+                raw_research * research_tech_mult * pulsar_mult
+            } else {
+                0.0
+            };
+            econ.rates.research_rate = total_research_rate;
+
+            if bio_just_depleted {
+                self.push_event(i as ShipId, GameEvent::BiomassDepleted { time: self.time });
+            }
+            if let Some(bp) = built_bp {
+                let item = self.alloc_item(bp);
+                self.economies[i].inventory.push(item);
+                self.push_event(
+                    i as ShipId,
+                    GameEvent::ModuleBuilt {
+                        time: self.time,
+                        blueprint: bp,
+                    },
+                );
+            }
+
+            // Trim active_projects if research stations were unequipped.
+            let tech = &mut self.techs[i];
+            if research_stations > 0 && tech.active_projects.len() > research_stations {
+                tech.active_projects.truncate(research_stations);
+            }
+
+            if total_research_rate > 0.0 && !tech.active_projects.is_empty() {
+                let per_project = (total_research_rate * dt) / tech.active_projects.len() as f64;
+                let mut completed_now = Vec::new();
+                for &tid in &tech.active_projects {
+                    if !tech.has(tid) {
+                        tech.progress[tid.index()] += per_project;
+                        if tech.progress[tid.index()] >= tid.spec().cost {
+                            tech.progress[tid.index()] = tid.spec().cost;
+                            tech.completed_mask |= tid.bit();
+                            completed_now.push(tid);
+                        }
+                    }
+                }
+                if !completed_now.is_empty() {
+                    let completed_mask = tech.completed_mask;
+                    tech.active_projects
+                        .retain(|t| (completed_mask & t.bit()) == 0);
+                    for tid in completed_now {
+                        self.push_event(
+                            i as ShipId,
+                            GameEvent::TechCompleted {
+                                time: self.time,
+                                tech: tid,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn step_warp_gates(&mut self, dt: f64) {
+        let ship_count = self.metas.len();
+        for econ in &mut self.economies {
+            econ.rates.docking_gate = None;
+        }
+
+        let mut activated_names: Vec<String> = Vec::new();
+        let mut extracted_ship: Option<(ShipId, String)> = None;
+
+        for gate in &mut self.galaxy.gates {
+            // Check if any ship extracts through an already-active gate!
+            if matches!(gate.status, GateStatus::Active) {
+                for i in 0..ship_count {
+                    if !self.physics[i].alive || self.physics[i].extracted {
+                        continue;
+                    }
+                    let d = self.physics[i].pos.dist(gate.pos);
+                    if d <= GATE_DOCK_RADIUS {
+                        self.economies[i].rates.docking_gate = Some(gate.id);
+                    }
+                    if d <= GATE_EXTRACT_RADIUS {
+                        self.physics[i].extracted = true;
+                        extracted_ship = Some((i as ShipId, self.metas[i].name.clone()));
+                        break;
+                    }
+                }
+                continue;
+            }
+
+            // Otherwise check if a ship with WarpGateActivation tech is docked inside GATE_DOCK_RADIUS.
+            let mut activator: Option<ShipId> = None;
+            for i in 0..ship_count {
+                if !self.physics[i].alive || self.physics[i].extracted {
+                    continue;
+                }
+                if self.physics[i].pos.dist(gate.pos) <= GATE_DOCK_RADIUS {
+                    self.economies[i].rates.docking_gate = Some(gate.id);
+                    if self.techs[i].has(TechId::WarpGateActivation) {
+                        activator = Some(i as ShipId);
+                        break;
+                    }
+                }
+            }
+
+            match (gate.status, activator) {
+                (GateStatus::Dormant, Some(sid)) => {
+                    gate.status = GateStatus::Activating {
+                        by_ship: sid,
+                        progress: dt,
+                    };
+                }
+                (GateStatus::Activating { by_ship, progress }, Some(sid)) => {
+                    let next_prog = if by_ship == sid {
+                        progress + dt
+                    } else {
+                        dt
+                    };
+                    if next_prog >= GATE_ACTIVATE_TIME {
+                        gate.status = GateStatus::Active;
+                        activated_names.push(gate.name.clone());
+                    } else {
+                        gate.status = GateStatus::Activating {
+                            by_ship: sid,
+                            progress: next_prog,
+                        };
+                    }
+                }
+                (GateStatus::Activating { progress, by_ship }, None) => {
+                    let decayed = progress - dt * 0.5;
+                    if decayed <= 0.0 {
+                        gate.status = GateStatus::Dormant;
+                    } else {
+                        gate.status = GateStatus::Activating {
+                            by_ship,
+                            progress: decayed,
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        for gname in activated_names {
+            self.broadcast_event(GameEvent::GateActivated {
+                time: self.time,
+                gate_name: gname,
+            });
+        }
+        if let Some((sid, name)) = extracted_ship {
+            self.winner = Some(sid);
+            self.broadcast_event(GameEvent::ShipExtracted {
+                time: self.time,
+                ship_name: name,
+            });
+        }
+    }
+
+    fn update_intel(&mut self) {
+        let ship_count = self.metas.len();
+        for i in 0..ship_count {
+            let sensor = BASE_SENSOR_RANGE + self.techs[i].sensor_bonus();
+            self.intels[i].sensor_range = sensor;
+            if !self.physics[i].alive {
+                continue;
+            }
+            let pos = self.physics[i].pos;
+            let sensor_sq = sensor * sensor;
+
+            // Memoize planets inside sensor range OR exposed by a Rare Pulse Star!
+            for planet in &self.galaxy.planets {
+                let pid = planet.id as usize;
+                if self.intels[i].discovered_planets[pid] {
+                    continue;
+                }
+                let star = &self.galaxy.stars[planet.star_id as usize];
+                if star.is_pulsar {
+                    self.intels[i].discovered_planets[pid] = true;
+                    continue;
+                }
+                let p_pos = planet.position_at(star.pos, self.time);
+                if p_pos.dist_sq(pos) <= sensor_sq {
+                    self.intels[i].discovered_planets[pid] = true;
+                }
+            }
+
+            // Track visible enemy ship positions.
+            if self.intels[i].last_seen_ships.len() < ship_count {
+                self.intels[i].last_seen_ships.resize(ship_count, None);
+            }
+            for j in 0..ship_count {
+                if i == j {
+                    continue;
+                }
+                if !self.physics[j].alive || self.physics[j].extracted {
+                    self.intels[i].last_seen_ships[j] = None;
+                    continue;
+                }
+                let other_pos = self.physics[j].pos;
+                if pos.dist_sq(other_pos) <= sensor_sq || self.galaxy.is_pulsar_exposed(other_pos) {
+                    self.intels[i].last_seen_ships[j] = Some(other_pos);
+                }
+            }
+        }
+    }
+
+    fn step_combat_and_loot(&mut self, dt: f64) {
+        let ship_count = self.metas.len();
+
+        // 1. Decay visual tracers.
+        self.tracers.retain_mut(|t| {
+            t.ttl -= dt;
+            t.ttl > 0.0
+        });
+
+        // 2. Step ship weapons (Artillery & Drones fire automatically at locked target or nearest hostile if auto_engage).
+        let mut pending_damage: Vec<(ShipId, ShipId, f64, ProjectileKind)> = Vec::new();
+        for i in 0..ship_count {
+            if !self.physics[i].alive || self.physics[i].extracted {
+                continue;
+            }
+            for cd in &mut self.combats[i].cooldowns {
+                if *cd > 0.0 {
+                    *cd = (*cd - dt).max(0.0);
+                }
+            }
+
+            let pos = self.physics[i].pos;
+            let sensor_sq = self.intels[i].sensor_range * self.intels[i].sensor_range;
+
+            // Validate current target; if none and auto_engage is on, pick nearest visible ship in weapon range.
+            let mut target_id = self.combats[i].target_ship.filter(|&tid| {
+                let t = tid as usize;
+                t < ship_count
+                    && self.physics[t].alive
+                    && !self.physics[t].extracted
+                    && (pos.dist_sq(self.physics[t].pos) <= sensor_sq
+                        || self.galaxy.is_pulsar_exposed(self.physics[t].pos))
+            });
+
+            if target_id.is_none() && self.combats[i].auto_engage {
+                let mut best: Option<(ShipId, f64)> = None;
+                for j in 0..ship_count {
+                    if i == j || !self.physics[j].alive || self.physics[j].extracted {
+                        continue;
+                    }
+                    let d2 = pos.dist_sq(self.physics[j].pos);
+                    if d2 <= 1250.0 * 1250.0
+                        && (d2 <= sensor_sq || self.galaxy.is_pulsar_exposed(self.physics[j].pos))
+                    {
+                        if best.map(|(_, bd)| d2 < bd).unwrap_or(true) {
+                            best = Some((j as ShipId, d2));
+                        }
+                    }
+                }
+                target_id = best.map(|(id, _)| id);
+            }
+
+            let Some(tid) = target_id else {
+                continue;
+            };
+            let t_idx = tid as usize;
+            let t_pos = self.physics[t_idx].pos;
+            let t_vel = self.physics[t_idx].vel;
+            let dist = pos.dist(t_pos);
+            let t_jamming = self.combats[t_idx].drone_jamming;
+            let workers = self.economies[i].rates.workers_per_slot;
+            if workers < 0.25 {
+                continue; // Unstaffed weapons cannot fire!
+            }
+            let crew_accuracy_factor = (0.55 + (workers / 8.0).min(0.45)).clamp(0.55, 1.0);
+
+            for s in 0..FACILITY_SLOTS {
+                if self.combats[i].cooldowns[s] > 0.0 {
+                    continue;
+                }
+                let Some(bp) = self.economies[i].slots[s].active_blueprint() else {
+                    continue;
+                };
+                let spec = bp.spec();
+                if !matches!(spec.kind, FacilityKind::Artillery | FacilityKind::Drones) {
+                    continue;
+                }
+                let Some(w) = spec.weapon else {
+                    continue;
+                };
+                if dist > w.range || self.economies[i].resources.fuel < w.fuel_per_shot {
+                    continue;
+                }
+
+                // Fire weapon!
+                self.economies[i].resources.fuel -= w.fuel_per_shot;
+                self.combats[i].cooldowns[s] = w.cooldown;
+
+                // Compute hit chance (Drones reduce opponent artillery accuracy!).
+                let rel_v = (t_vel - self.physics[i].vel).len();
+                let speed_penalty = (rel_v / 320.0).min(0.22);
+                let hit_chance = match spec.kind {
+                    FacilityKind::Artillery => {
+                        (w.accuracy * crew_accuracy_factor * (1.0 - t_jamming) - speed_penalty)
+                            .clamp(0.10, 0.92)
+                    }
+                    FacilityKind::Drones => (w.accuracy * crew_accuracy_factor).clamp(0.35, 0.96),
+                    _ => 0.0,
+                };
+                let hit = self.rng.chance(hit_chance);
+                let kind = if spec.kind == FacilityKind::Artillery {
+                    ProjectileKind::Artillery
+                } else {
+                    ProjectileKind::DroneBeam
+                };
+
+                let aim_to = if hit {
+                    t_pos
+                } else {
+                    let miss_angle = self.rng.range_f64(0.0, TAU);
+                    t_pos + Vec2::from_angle(miss_angle) * self.rng.range_f64(26.0, 62.0)
+                };
+                let tracer_id = self.next_entity_id;
+                self.next_entity_id += 1;
+                let ttl = if kind == ProjectileKind::Artillery { 0.45 } else { 0.25 };
+                self.tracers.push(CombatTracer {
+                    id: tracer_id,
+                    kind,
+                    attacker: i as ShipId,
+                    from: pos,
+                    to: aim_to,
+                    hit,
+                    ttl,
+                    max_ttl: ttl,
+                });
+
+                if hit {
+                    pending_damage.push((i as ShipId, tid, w.damage, kind));
+                }
+            }
+        }
+
+        // 3. Step Mines (drift, arm, trigger on non-owner ships within MINE_TRIGGER_RADIUS).
+        let mut detonated_mines: Vec<usize> = Vec::new();
+        for (m_idx, mine) in self.mines.iter_mut().enumerate() {
+            mine.pos += mine.vel * dt;
+            mine.vel = mine.vel * (1.0 - 0.55 * dt);
+            mine.lifetime -= dt;
+            if mine.arm_timer > 0.0 {
+                mine.arm_timer = (mine.arm_timer - dt).max(0.0);
+                continue;
+            }
+            if mine.lifetime <= 0.0 {
+                detonated_mines.push(m_idx);
+                continue;
+            }
+            // Check proximity trigger against any living enemy ship.
+            let triggered = (0..ship_count).any(|s| {
+                s as ShipId != mine.owner
+                    && self.physics[s].alive
+                    && !self.physics[s].extracted
+                    && self.physics[s].pos.dist_sq(mine.pos)
+                        <= MINE_TRIGGER_RADIUS * MINE_TRIGGER_RADIUS
+            });
+            if triggered {
+                detonated_mines.push(m_idx);
+                let tracer_id = self.next_entity_id;
+                self.next_entity_id += 1;
+                self.tracers.push(CombatTracer {
+                    id: tracer_id,
+                    kind: ProjectileKind::MineBlast,
+                    attacker: mine.owner,
+                    from: mine.pos,
+                    to: mine.pos,
+                    hit: true,
+                    ttl: 0.65,
+                    max_ttl: 0.65,
+                });
+                for s in 0..ship_count {
+                    if self.physics[s].alive
+                        && !self.physics[s].extracted
+                        && self.physics[s].pos.dist_sq(mine.pos)
+                            <= MINE_BLAST_RADIUS * MINE_BLAST_RADIUS
+                    {
+                        pending_damage.push((
+                            mine.owner,
+                            s as ShipId,
+                            MINE_DAMAGE,
+                            ProjectileKind::MineBlast,
+                        ));
+                    }
+                }
+            }
+        }
+        // Remove detonated/expired mines in reverse order.
+        for &m_idx in detonated_mines.iter().rev() {
+            self.mines.swap_remove(m_idx);
+        }
+
+        // Apply all combat damage cleanly.
+        for (attacker, victim, dmg, kind) in pending_damage {
+            let v_idx = victim as usize;
+            if !self.physics[v_idx].alive || self.physics[v_idx].extracted {
+                continue;
+            }
+            self.hulls[v_idx].hp -= dmg;
+            if self.tick % 120 < 2 || kind == ProjectileKind::MineBlast {
+                let atk_name = self.metas[attacker as usize].name.clone();
+                self.push_event(
+                    victim,
+                    GameEvent::UnderAttack {
+                        time: self.time,
+                        attacker_name: atk_name,
+                        weapon: kind,
+                    },
+                );
+            }
+            if self.hulls[v_idx].hp <= 0.0 {
+                self.kill_ship(victim, DeathReason::HullDestroyed);
+            }
+        }
+
+        // 4. Drift debris & channel looting for nearby living ships.
+        for econ in &mut self.economies {
+            econ.rates.looting_debris = None;
+        }
+        let mut salvaged_events: Vec<(ShipId, BlueprintId)> = Vec::new();
+        for deb in &mut self.debris {
+            deb.pos += deb.vel * dt;
+            deb.vel = deb.vel * (1.0 - 0.12 * dt);
+
+            // Find closest living ship within loot radius.
+            let mut looter: Option<usize> = None;
+            let mut best_d2 = DEBRIS_LOOT_RADIUS * DEBRIS_LOOT_RADIUS;
+            for i in 0..ship_count {
+                if !self.physics[i].alive || self.physics[i].extracted {
+                    continue;
+                }
+                let d2 = self.physics[i].pos.dist_sq(deb.pos);
+                if d2 <= best_d2 {
+                    best_d2 = d2;
+                    looter = Some(i);
+                }
+            }
+            if let Some(li) = looter {
+                let econ = &mut self.economies[li];
+                econ.rates.looting_debris = Some(deb.id);
+                let caps = econ.caps;
+                let max_take = DEBRIS_RESOURCE_SIPHON_RATE * dt;
+
+                // Siphon resources gradually over time.
+                for kind in crate::catalog::ALL_RESOURCES {
+                    let avail = deb.resources.get(kind);
+                    let room = (caps.get(kind) - econ.resources.get(kind)).max(0.0);
+                    let take = avail.min(max_take).min(room);
+                    if take > 0.0 {
+                        *deb.resources.get_mut(kind) -= take;
+                        econ.resources.add_clamped(kind, take, caps.get(kind));
+                    }
+                }
+
+                // Salvage intact facility modules over time.
+                if !deb.modules.is_empty() {
+                    deb.salvage_progress += dt;
+                    if deb.salvage_progress >= DEBRIS_MODULE_SALVAGE_TIME {
+                        deb.salvage_progress = 0.0;
+                        if let Some(m) = deb.modules.pop() {
+                            salvaged_events.push((li as ShipId, m.blueprint));
+                            econ.inventory.push(m);
+                        }
+                    }
+                }
+            } else {
+                deb.salvage_progress = (deb.salvage_progress - dt * 0.4).max(0.0);
+            }
+        }
+        for (sid, bp) in salvaged_events {
+            self.push_event(
+                sid,
+                GameEvent::LootSalvaged {
+                    time: self.time,
+                    blueprint: bp,
+                },
+            );
+        }
+        self.debris.retain(|d| !d.is_empty());
+    }
+
+    fn kill_ship(&mut self, ship_id: ShipId, reason: DeathReason) {
+        let idx = ship_id as usize;
+        if !self.physics[idx].alive {
+            return;
+        }
+        self.physics[idx].alive = false;
+        self.physics[idx].death_reason = Some(reason);
+        self.physics[idx].thrust = Vec2::ZERO;
+        self.physics[idx].engine_power = 0.0;
+        self.hulls[idx].hp = 0.0;
+
+        // Spawn floating debris field (unless incinerated inside a star).
+        if reason != DeathReason::StarImpact {
+            let econ = &self.economies[idx];
+            let mut salvaged = Vec::new();
+            for slot in &econ.slots {
+                if let FacilitySlot::Active { module, .. } = *slot {
+                    if salvaged.len() < 4 {
+                        salvaged.push(module);
+                    }
+                }
+            }
+            for &m in econ.inventory.iter().take(2) {
+                salvaged.push(m);
+            }
+            let deb_id = self.next_entity_id;
+            self.next_entity_id += 1;
+            self.debris.push(DebrisField {
+                id: deb_id,
+                original_ship_name: self.metas[idx].name.clone(),
+                color: self.metas[idx].color.clone(),
+                pos: self.physics[idx].pos,
+                vel: self.physics[idx].vel * 0.45,
+                resources: ResourcePool::new(
+                    econ.resources.fuel * 0.65,
+                    econ.resources.biomass * 0.65,
+                    econ.resources.mineral * 0.75 + 18.0,
+                ),
+                modules: salvaged,
+                salvage_progress: 0.0,
+            });
+        }
+
+        let name = self.metas[idx].name.clone();
+        self.broadcast_event(GameEvent::ShipDestroyed {
+            time: self.time,
+            ship_name: name,
+            reason,
+        });
+    }
+
+    /// Build a Fog-of-War filtered snapshot tailored to `viewer_id`.
+    pub fn build_player_view(&self, viewer_id: ShipId) -> PlayerView {
+        let idx = (viewer_id as usize).min(self.metas.len().saturating_sub(1));
+        let meta = &self.metas[idx];
+        let phys = &self.physics[idx];
+        let hull = &self.hulls[idx];
+        let econ = &self.economies[idx];
+        let tech = &self.techs[idx];
+        let nav = &self.navs[idx];
+        let combat = &self.combats[idx];
+        let intel = &self.intels[idx];
+
+        let sensor_sq = intel.sensor_range * intel.sensor_range;
+        let is_visible = |p: Vec2| -> bool {
+            phys.pos.dist_sq(p) <= sensor_sq || self.galaxy.is_pulsar_exposed(p)
+        };
+
+        let match_state = if let Some(winner_id) = self.winner {
+            MatchState::Extracted { winner_id }
+        } else if !phys.alive {
+            MatchState::Defeated {
+                reason: phys.death_reason.unwrap_or(DeathReason::HullDestroyed),
+            }
+        } else if self.paused {
+            MatchState::Paused
+        } else {
+            MatchState::Running
+        };
+
+        // Stars: layout is always known to every player.
+        let stars: Vec<StarView> = self
+            .galaxy
+            .stars
+            .iter()
+            .map(|s| {
+                let surveyed = s.is_pulsar
+                    || self
+                        .galaxy
+                        .star_planets(s.id)
+                        .iter()
+                        .any(|p| intel.discovered_planets[p.id as usize]);
+                StarView {
+                    id: s.id,
+                    name: s.name.clone(),
+                    pos: s.pos,
+                    radius: s.radius,
+                    mu: s.mu,
+                    style: s.style,
+                    is_pulsar: s.is_pulsar,
+                    exposure_radius: s.exposure_radius,
+                    seed: s.seed,
+                    surveyed,
+                }
+            })
+            .collect();
+
+        // Planets: ONLY memoized/discovered planets are exposed!
+        let mut planets = Vec::new();
+        for planet in &self.galaxy.planets {
+            if !intel.discovered_planets[planet.id as usize] {
+                continue;
+            }
+            let star = &self.galaxy.stars[planet.star_id as usize];
+            let p_pos = planet.position_at(star.pos, self.time);
+            planets.push(PlanetView {
+                id: planet.id,
+                star_id: planet.star_id,
+                name: planet.name.clone(),
+                kind: planet.kind,
+                pos: p_pos,
+                radius: planet.radius,
+                orbit_range: planet.orbit_range,
+                seed: planet.seed,
+                currently_visible: is_visible(p_pos),
+            });
+        }
+
+        // Warp Gates: positions always visible, status ONLY when within sensor range!
+        let gates: Vec<WarpGateView> = self
+            .galaxy
+            .gates
+            .iter()
+            .map(|g| WarpGateView {
+                id: g.id,
+                name: g.name.clone(),
+                pos: g.pos,
+                status: if is_visible(g.pos) {
+                    Some(g.status)
+                } else {
+                    None
+                },
+            })
+            .collect();
+
+        // Enemy ships: ONLY visible inside sensor range or exposed by a Rare Pulse Star!
+        let mut contacts = Vec::new();
+        for j in 0..self.metas.len() {
+            if j == idx || !self.physics[j].alive || self.physics[j].extracted {
+                continue;
+            }
+            let op = &self.physics[j];
+            let pulsar_exposed = self.galaxy.is_pulsar_exposed(op.pos);
+            if phys.pos.dist_sq(op.pos) <= sensor_sq || pulsar_exposed {
+                contacts.push(ContactShipView {
+                    id: self.metas[j].id,
+                    name: self.metas[j].name.clone(),
+                    color: self.metas[j].color.clone(),
+                    personality: self.metas[j].personality,
+                    pos: op.pos,
+                    vel: op.vel,
+                    heading: op.heading,
+                    engine_power: op.engine_power,
+                    hp: self.hulls[j].hp,
+                    max_hp: self.hulls[j].max_hp,
+                    drone_jamming: self.combats[j].drone_jamming,
+                    exposed_by_pulsar: pulsar_exposed,
+                });
+            }
+        }
+
+        // Mines: own mines always visible; enemy mines only inside sensor range.
+        let mines: Vec<MineView> = self
+            .mines
+            .iter()
+            .filter(|m| m.owner == viewer_id || is_visible(m.pos))
+            .map(|m| MineView {
+                id: m.id,
+                owner: m.owner,
+                is_friendly: m.owner == viewer_id,
+                pos: m.pos,
+                armed: m.is_armed(),
+            })
+            .collect();
+
+        // Combat tracers inside vision.
+        let tracers: Vec<CombatTracer> = self
+            .tracers
+            .iter()
+            .copied()
+            .filter(|t| is_visible(t.from) || is_visible(t.to))
+            .collect();
+
+        // Debris inside vision.
+        let debris: Vec<DebrisView> = self
+            .debris
+            .iter()
+            .filter(|d| is_visible(d.pos))
+            .map(|d| DebrisView {
+                id: d.id,
+                original_ship_name: d.original_ship_name.clone(),
+                color: d.color.clone(),
+                pos: d.pos,
+                resources: d.resources,
+                module_count: d.modules.len(),
+                salvage_progress: d.salvage_progress / DEBRIS_MODULE_SALVAGE_TIME,
+            })
+            .collect();
+
+        // Projected route & fuel cost preview.
+        let debris_pairs: Vec<(u32, Vec2, Vec2)> =
+            self.debris.iter().map(|d| (d.id, d.pos, d.vel)).collect();
+        let dyn_targets = DynamicTargets {
+            ships: &self.physics,
+            last_seen_ships: &intel.last_seen_ships,
+            debris_positions: &debris_pairs,
+        };
+        let preview_secs = if nav.mode == NavMode::Autopilot && !nav.route.is_empty() {
+            34.0
+        } else {
+            16.0
+        };
+        let route_preview = predict_route(
+            phys,
+            nav,
+            econ.resources.fuel,
+            econ.caps.fuel,
+            tech.fuel_efficiency_mult(),
+            tech.solar_refuel_mult(),
+            &self.galaxy,
+            self.time,
+            Some(&dyn_targets),
+            preview_secs,
+        );
+
+        let civs: Vec<CivSummary> = self
+            .metas
+            .iter()
+            .enumerate()
+            .map(|(j, m)| CivSummary {
+                id: m.id,
+                name: m.name.clone(),
+                color: m.color.clone(),
+                alive: self.physics[j].alive,
+                extracted: self.physics[j].extracted,
+                is_self: j == idx,
+            })
+            .collect();
+
+        PlayerView {
+            tick: self.tick,
+            time: self.time,
+            match_state,
+            walls: self.galaxy.walls,
+            self_ship: OwnShipView {
+                id: meta.id,
+                name: meta.name.clone(),
+                color: meta.color.clone(),
+                pos: phys.pos,
+                vel: phys.vel,
+                thrust: phys.thrust,
+                heading: phys.heading,
+                engine_power: phys.engine_power,
+                gravity: phys.gravity,
+                drive_penalty: phys.drive_penalty,
+                net_accel: phys.net_accel,
+                alive: phys.alive,
+                extracted: phys.extracted,
+                death_reason: phys.death_reason,
+                hp: hull.hp,
+                max_hp: hull.max_hp,
+                taking_wall_damage: hull.taking_wall_damage,
+                sensor_range: intel.sensor_range,
+                resources: econ.resources,
+                caps: econ.caps,
+                population: econ.population,
+                max_population: econ.max_population,
+                active_ratio: econ.active_ratio,
+                biomass_depleted: econ.biomass_depleted,
+                slots: econ.slots,
+                weapon_cooldowns: combat.cooldowns,
+                inventory: econ.inventory.clone(),
+                factory_queue: econ.factory_queue.clone(),
+                factory_progress: econ.factory_progress,
+                rates: econ.rates,
+                completed_tech_mask: tech.completed_mask,
+                tech_progress: tech.progress,
+                active_projects: tech.active_projects.clone(),
+                max_research_projects: econ.research_station_count().max(1),
+                nav_mode: nav.mode,
+                cruise_speed: nav.cruise_speed,
+                route: nav.route.clone(),
+                orbit_captured: nav.orbit_captured,
+                target_ship: combat.target_ship,
+                auto_engage: combat.auto_engage,
+                drone_jamming: combat.drone_jamming,
+            },
+            stars,
+            planets,
+            gates,
+            contacts,
+            mines,
+            tracers,
+            debris,
+            route_preview,
+            events: self.events[idx].clone(),
+            civs,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::WALL_GRACE_TIME;
+
+    #[test]
+    fn galaxy_has_pulsars_and_gates_and_starter_planets() {
+        let w = GameWorld::new(MatchConfig::default());
+        assert_eq!(w.galaxy.gates.len(), 4);
+        let pulsars = w.galaxy.stars.iter().filter(|s| s.is_pulsar).count();
+        assert_eq!(pulsars, 3);
+        assert_eq!(w.metas.len(), 6);
+        // Starter system planets should already be memoized for ship 0.
+        let discovered = w.intels[0]
+            .discovered_planets
+            .iter()
+            .filter(|&&d| d)
+            .count();
+        assert!(discovered >= 2);
+    }
+
+    #[test]
+    fn biomass_depletion_deactivates_active_population() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        // Move ship away from planets so it doesn't extract biomass.
+        w.physics[0].pos = Vec2::new(0.0, 0.0);
+        w.physics[0].vel = Vec2::ZERO;
+        w.navs[0].route.clear();
+        w.navs[0].mode = NavMode::Manual;
+        w.economies[0].resources.biomass = 0.05;
+        w.economies[0].active_ratio = 1.0;
+
+        w.step_ticks(30);
+        assert_eq!(w.economies[0].active_ratio, 0.0);
+        assert!(w.economies[0].biomass_depleted);
+    }
+
+    #[test]
+    fn equipping_module_takes_time_then_activates() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        let item = w.economies[0].inventory[0];
+        let empty_slot = w.economies[0]
+            .slots
+            .iter()
+            .position(|s| s.is_empty())
+            .unwrap();
+        w.apply_command(
+            0,
+            Command::EquipModule {
+                slot_index: empty_slot,
+                item_id: item.item_id,
+            },
+        );
+        assert!(matches!(
+            w.economies[0].slots[empty_slot],
+            FacilitySlot::Equipping { .. }
+        ));
+        // Step past equip time (5s for ResearchLab -> 360 ticks = 6s).
+        w.step_ticks(360);
+        assert!(matches!(
+            w.economies[0].slots[empty_slot],
+            FacilitySlot::Active { enabled: true, .. }
+        ));
+    }
+
+    #[test]
+    fn pulse_star_boosts_research_without_refueling() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        let pulsar = w.galaxy.stars.iter().find(|s| s.is_pulsar).unwrap().clone();
+        w.physics[0].pos = pulsar.pos + Vec2::new(220.0, 0.0);
+        w.physics[0].vel = Vec2::new(0.0, (pulsar.mu / 220.0).sqrt());
+        w.navs[0].route.clear();
+        w.navs[0].mode = NavMode::Manual;
+        w.physics[0].thrust = Vec2::ZERO;
+        let fuel_before = w.economies[0].resources.fuel;
+
+        w.step_ticks(60);
+        assert!(w.economies[0].rates.pulsar_bonus > 1.0);
+        assert!(w.economies[0].rates.refueling_star.is_none());
+        assert!(w.economies[0].resources.fuel <= fuel_before);
+    }
+
+    #[test]
+    fn warp_gate_activation_and_extraction_wins_match() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.techs[0].completed_mask |= TechId::WarpGateActivation.bit();
+        let gate_pos = w.galaxy.gates[0].pos;
+        w.physics[0].pos = gate_pos + Vec2::new(80.0, 0.0);
+        w.physics[0].vel = Vec2::ZERO;
+        w.navs[0].route.clear();
+        w.navs[0].mode = NavMode::Manual;
+        w.economies[0].resources.biomass = 120.0;
+
+        // Dock for 21s -> gate activates.
+        w.step_ticks((GATE_ACTIVATE_TIME as u32 + 2) * 60);
+        assert!(matches!(w.galaxy.gates[0].status, GateStatus::Active));
+
+        // Enter gate core -> wins!
+        w.physics[0].pos = gate_pos;
+        w.step_ticks(5);
+        assert_eq!(w.winner, Some(0));
+        assert!(w.physics[0].extracted);
+    }
+
+    #[test]
+    fn death_walls_close_after_grace_period() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.time = WALL_GRACE_TIME + 1.0;
+        let before = w.galaxy.walls.max_x;
+        w.step_ticks(120);
+        assert!(w.galaxy.walls.max_x < before);
+    }
+
+    #[test]
+    fn fog_of_war_hides_distant_gate_status() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.galaxy.gates[0].status = GateStatus::Active;
+        // Ship 0 starts in outer ring far from central gates.
+        let view = w.build_player_view(0);
+        assert!(view.gates[0].status.is_none());
+        // Move ship 0 close to gate 0 -> status becomes visible.
+        w.physics[0].pos = w.galaxy.gates[0].pos + Vec2::new(200.0, 0.0);
+        let view2 = w.build_player_view(0);
+        assert!(matches!(view2.gates[0].status, Some(GateStatus::Active)));
+    }
+}

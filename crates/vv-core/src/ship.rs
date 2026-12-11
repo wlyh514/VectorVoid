@@ -1,0 +1,394 @@
+use crate::catalog::{BlueprintId, FacilityKind, ResourcePool, TechId, TECH_COUNT};
+use crate::math::Vec2;
+use serde::{Deserialize, Serialize};
+
+pub type ShipId = u16;
+
+pub const FACILITY_SLOTS: usize = 16;
+pub const BASE_FUEL_CAP: f64 = 120.0;
+pub const BASE_BIOMASS_CAP: f64 = 120.0;
+pub const BASE_MINERAL_CAP: f64 = 120.0;
+pub const BASE_POP_CAP: f64 = 80.0;
+pub const BASE_MAX_HP: f64 = 180.0;
+pub const BASE_SENSOR_RANGE: f64 = 1250.0;
+pub const DEFAULT_CRUISE_SPEED: f64 = 104.0;
+pub const MIN_CRUISE_SPEED: f64 = 42.0;
+pub const MAX_CRUISE_SPEED: f64 = 158.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiPersonality {
+    Warlord,
+    Archivist,
+    Nomad,
+    Sentinel,
+    Fabricator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeathReason {
+    HullDestroyed,
+    StarImpact,
+    DeathWall,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShipMeta {
+    pub id: ShipId,
+    pub name: String,
+    pub color: String,
+    pub is_human: bool,
+    pub personality: Option<AiPersonality>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ShipPhysics {
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub thrust: Vec2,
+    pub heading: f64,
+    pub engine_power: f64,
+    pub gravity: Vec2,
+    pub drive_penalty: Vec2,
+    pub net_accel: Vec2,
+    pub alive: bool,
+    pub extracted: bool,
+    pub death_reason: Option<DeathReason>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ShipHull {
+    pub hp: f64,
+    pub max_hp: f64,
+    pub taking_wall_damage: bool,
+}
+
+/// Non-fungible equippable facility module item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModuleItem {
+    pub item_id: u32,
+    pub blueprint: BlueprintId,
+}
+
+/// Tagged state machine for a facility slot: invalid states are unrepresentable.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum FacilitySlot {
+    Empty,
+    Equipping {
+        module: ModuleItem,
+        remaining: f64,
+        total: f64,
+    },
+    Active {
+        module: ModuleItem,
+        enabled: bool,
+    },
+}
+
+impl FacilitySlot {
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    #[inline]
+    pub fn is_working(&self) -> bool {
+        matches!(self, Self::Active { enabled: true, .. })
+    }
+
+    #[inline]
+    pub fn active_blueprint(&self) -> Option<BlueprintId> {
+        match self {
+            Self::Active {
+                module,
+                enabled: true,
+            } => Some(module.blueprint),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct EconomyRates {
+    pub fuel_net: f64,
+    pub biomass_net: f64,
+    pub mineral_net: f64,
+    pub pop_growth: f64,
+    pub research_rate: f64,
+    pub pulsar_bonus: f64,
+    pub active_population: f64,
+    pub workers_per_slot: f64,
+    pub refueling_star: Option<u16>,
+    pub extracting_planet: Option<u16>,
+    pub looting_debris: Option<u32>,
+    pub docking_gate: Option<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShipEconomy {
+    pub resources: ResourcePool,
+    pub caps: ResourcePool,
+    pub population: f64,
+    pub max_population: f64,
+    pub active_ratio: f64,
+    pub biomass_depleted: bool,
+    pub slots: [FacilitySlot; FACILITY_SLOTS],
+    pub inventory: Vec<ModuleItem>,
+    pub factory_queue: Vec<BlueprintId>,
+    pub factory_progress: f64,
+    pub rates: EconomyRates,
+}
+
+impl ShipEconomy {
+    pub fn active_slot_count(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_working()).count()
+    }
+
+    pub fn research_station_count(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|s| {
+                s.active_blueprint()
+                    .map(|bp| bp.spec().kind == FacilityKind::Research)
+                    .unwrap_or(false)
+            })
+            .count()
+    }
+
+    pub fn recompute_caps(&mut self) {
+        let mut caps = ResourcePool::new(BASE_FUEL_CAP, BASE_BIOMASS_CAP, BASE_MINERAL_CAP);
+        let mut pop_cap = BASE_POP_CAP;
+        for slot in &self.slots {
+            if let FacilitySlot::Active { module, .. } = slot {
+                let spec = module.blueprint.spec();
+                caps.fuel += spec.storage_bonus.fuel;
+                caps.biomass += spec.storage_bonus.biomass;
+                caps.mineral += spec.storage_bonus.mineral;
+                pop_cap += spec.pop_cap_bonus;
+            }
+        }
+        self.caps = caps;
+        self.max_population = pop_cap;
+        self.resources.fuel = self.resources.fuel.min(caps.fuel);
+        self.resources.biomass = self.resources.biomass.min(caps.biomass);
+        self.resources.mineral = self.resources.mineral.min(caps.mineral);
+        self.population = self.population.min(pop_cap);
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShipTech {
+    pub completed_mask: u32,
+    pub progress: [f64; TECH_COUNT],
+    pub active_projects: Vec<TechId>,
+}
+
+impl Default for ShipTech {
+    fn default() -> Self {
+        Self {
+            completed_mask: 0,
+            progress: [0.0; TECH_COUNT],
+            active_projects: Vec::new(),
+        }
+    }
+}
+
+impl ShipTech {
+    #[inline]
+    pub fn has(&self, id: TechId) -> bool {
+        (self.completed_mask & id.bit()) != 0
+    }
+
+    #[inline]
+    pub fn can_research(&self, id: TechId) -> bool {
+        if self.has(id) {
+            return false;
+        }
+        let spec = id.spec();
+        if let Some(a) = spec.prereq_a {
+            if !self.has(a) {
+                return false;
+            }
+        }
+        if let Some(b) = spec.prereq_b {
+            if !self.has(b) {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub fn blueprint_unlocked(&self, bp: BlueprintId) -> bool {
+        match bp.spec().unlock_tech {
+            None => true,
+            Some(t) => self.has(t),
+        }
+    }
+
+    pub fn sensor_bonus(&self) -> f64 {
+        let mut bonus = 0.0;
+        for spec in &crate::catalog::TECHS {
+            if self.has(spec.id) {
+                bonus += spec.sensor_bonus;
+            }
+        }
+        bonus
+    }
+
+    pub fn fuel_efficiency_mult(&self) -> f64 {
+        let mut bonus = 0.0;
+        for spec in &crate::catalog::TECHS {
+            if self.has(spec.id) {
+                bonus += spec.fuel_efficiency_bonus;
+            }
+        }
+        1.0 / (1.0 + bonus)
+    }
+
+    pub fn solar_refuel_mult(&self) -> f64 {
+        let mut bonus = 0.0;
+        for spec in &crate::catalog::TECHS {
+            if self.has(spec.id) {
+                bonus += spec.solar_refuel_bonus;
+            }
+        }
+        1.0 + bonus
+    }
+
+    pub fn bio_efficiency_mult(&self) -> f64 {
+        let mut bonus = 0.0;
+        for spec in &crate::catalog::TECHS {
+            if self.has(spec.id) {
+                bonus += spec.bio_efficiency_bonus;
+            }
+        }
+        1.0 / (1.0 + bonus)
+    }
+
+    pub fn mining_mult(&self) -> f64 {
+        let mut bonus = 0.0;
+        for spec in &crate::catalog::TECHS {
+            if self.has(spec.id) {
+                bonus += spec.mining_bonus;
+            }
+        }
+        1.0 + bonus
+    }
+
+    pub fn max_hp_bonus(&self) -> f64 {
+        let mut bonus = 0.0;
+        for spec in &crate::catalog::TECHS {
+            if self.has(spec.id) {
+                bonus += spec.max_hp_bonus;
+            }
+        }
+        bonus
+    }
+
+    pub fn research_mult(&self) -> f64 {
+        let mut bonus = 0.0;
+        for spec in &crate::catalog::TECHS {
+            if self.has(spec.id) {
+                bonus += spec.research_bonus;
+            }
+        }
+        1.0 + bonus
+    }
+}
+
+/// Tagged navigation route stops: supports waypoints, orbiting stars/planets, docking gates, following ships, looting debris.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RouteStop {
+    Waypoint {
+        x: f64,
+        y: f64,
+    },
+    OrbitStar {
+        star_id: u16,
+        radius: f64,
+        direction: i8,
+    },
+    OrbitPlanet {
+        planet_id: u16,
+        radius: f64,
+        direction: i8,
+    },
+    DockGate {
+        gate_id: u8,
+    },
+    FollowShip {
+        target_id: ShipId,
+        stand_off: f64,
+    },
+    LootDebris {
+        debris_id: u32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NavMode {
+    Manual,
+    Autopilot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShipNav {
+    pub mode: NavMode,
+    pub cruise_speed: f64,
+    pub route: Vec<RouteStop>,
+    pub orbit_captured: bool,
+}
+
+impl Default for ShipNav {
+    fn default() -> Self {
+        Self {
+            mode: NavMode::Manual,
+            cruise_speed: DEFAULT_CRUISE_SPEED,
+            route: Vec::new(),
+            orbit_captured: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShipCombat {
+    pub target_ship: Option<ShipId>,
+    pub auto_engage: bool,
+    pub cooldowns: [f64; FACILITY_SLOTS],
+    pub drone_jamming: f64,
+}
+
+impl Default for ShipCombat {
+    fn default() -> Self {
+        Self {
+            target_ship: None,
+            auto_engage: true,
+            cooldowns: [0.0; FACILITY_SLOTS],
+            drone_jamming: 0.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ShipIntel {
+    pub sensor_range: f64,
+    /// Memoized planet survey: indexed by Planet.id. Once seen, remembered permanently.
+    pub discovered_planets: Vec<bool>,
+    /// Last known positions of enemy ships (for FollowShip fallback).
+    pub last_seen_ships: Vec<Option<Vec2>>,
+}
+
+impl ShipIntel {
+    pub fn new(planet_count: usize, ship_count: usize) -> Self {
+        Self {
+            sensor_range: BASE_SENSOR_RANGE,
+            discovered_planets: vec![false; planet_count],
+            last_seen_ships: vec![None; ship_count],
+        }
+    }
+}

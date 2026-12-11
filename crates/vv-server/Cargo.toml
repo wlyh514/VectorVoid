@@ -1,0 +1,12 @@
+[package]
+name = "vv-server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+vv-core = { path = "../vv-core" }
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+axum = { version = "0.8", features = ["ws"] }
+futures-util = "0.3"

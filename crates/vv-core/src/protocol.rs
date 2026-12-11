@@ -1,0 +1,283 @@
+use crate::catalog::{BlueprintId, ResourcePool, TechId, TECH_COUNT};
+use crate::combat::{CombatTracer, ProjectileKind};
+use crate::math::Vec2;
+use crate::physics::RoutePreview;
+use crate::ship::{
+    AiPersonality, DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode, RouteStop, ShipId,
+    FACILITY_SLOTS,
+};
+use crate::world::{DeathWalls, GateStatus, PlanetKind, StarStyle};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchConfig {
+    pub seed: u64,
+    pub player_name: String,
+    pub player_color: String,
+    pub ai_count: usize,
+}
+
+impl Default for MatchConfig {
+    fn default() -> Self {
+        Self {
+            seed: 42071,
+            player_name: "Vanguard".to_string(),
+            player_color: "#74e2f2".to_string(),
+            ai_count: 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Command {
+    SetManualThrust {
+        x: f64,
+        y: f64,
+    },
+    CutThrust,
+    SetCruiseSpeed {
+        speed: f64,
+    },
+    SetRoute {
+        stops: Vec<RouteStop>,
+    },
+    PushRouteStop {
+        stop: RouteStop,
+    },
+    ClearRoute,
+    SetActivePopRatio {
+        ratio: f64,
+    },
+    EquipModule {
+        slot_index: usize,
+        item_id: u32,
+    },
+    UnequipSlot {
+        slot_index: usize,
+    },
+    ToggleSlot {
+        slot_index: usize,
+        enabled: bool,
+    },
+    QueueFactory {
+        blueprint: BlueprintId,
+    },
+    CancelFactoryQueue {
+        queue_index: usize,
+    },
+    SetResearchProjects {
+        projects: Vec<TechId>,
+    },
+    SetTargetShip {
+        target_id: Option<ShipId>,
+    },
+    SetAutoEngage {
+        enabled: bool,
+    },
+    DeployMine {
+        dir_x: f64,
+        dir_y: f64,
+    },
+    SetPaused {
+        paused: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum MatchState {
+    Running,
+    Paused,
+    Extracted { winner_id: ShipId },
+    Defeated { reason: DeathReason },
+}
+
+/// Structured game events (translatable on frontend via i18n keys + params).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GameEvent {
+    TechCompleted {
+        time: f64,
+        tech: TechId,
+    },
+    ModuleBuilt {
+        time: f64,
+        blueprint: BlueprintId,
+    },
+    BiomassDepleted {
+        time: f64,
+    },
+    GateActivated {
+        time: f64,
+        gate_name: String,
+    },
+    ShipDestroyed {
+        time: f64,
+        ship_name: String,
+        reason: DeathReason,
+    },
+    ShipExtracted {
+        time: f64,
+        ship_name: String,
+    },
+    LootSalvaged {
+        time: f64,
+        blueprint: BlueprintId,
+    },
+    UnderAttack {
+        time: f64,
+        attacker_name: String,
+        weapon: ProjectileKind,
+    },
+    WallWarning {
+        time: f64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StarView {
+    pub id: u16,
+    pub name: String,
+    pub pos: Vec2,
+    pub radius: f64,
+    pub mu: f64,
+    pub style: StarStyle,
+    pub is_pulsar: bool,
+    pub exposure_radius: f64,
+    pub seed: u32,
+    pub surveyed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlanetView {
+    pub id: u16,
+    pub star_id: u16,
+    pub name: String,
+    pub kind: PlanetKind,
+    pub pos: Vec2,
+    pub radius: f64,
+    pub orbit_range: f64,
+    pub seed: u32,
+    pub currently_visible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WarpGateView {
+    pub id: u8,
+    pub name: String,
+    pub pos: Vec2,
+    /// None when outside sensor range (status hidden behind fog of war!).
+    pub status: Option<GateStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwnShipView {
+    pub id: ShipId,
+    pub name: String,
+    pub color: String,
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub thrust: Vec2,
+    pub heading: f64,
+    pub engine_power: f64,
+    pub gravity: Vec2,
+    pub drive_penalty: Vec2,
+    pub net_accel: Vec2,
+    pub alive: bool,
+    pub extracted: bool,
+    pub death_reason: Option<DeathReason>,
+    pub hp: f64,
+    pub max_hp: f64,
+    pub taking_wall_damage: bool,
+    pub sensor_range: f64,
+    pub resources: ResourcePool,
+    pub caps: ResourcePool,
+    pub population: f64,
+    pub max_population: f64,
+    pub active_ratio: f64,
+    pub biomass_depleted: bool,
+    pub slots: [FacilitySlot; FACILITY_SLOTS],
+    pub weapon_cooldowns: [f64; FACILITY_SLOTS],
+    pub inventory: Vec<ModuleItem>,
+    pub factory_queue: Vec<BlueprintId>,
+    pub factory_progress: f64,
+    pub rates: EconomyRates,
+    pub completed_tech_mask: u32,
+    pub tech_progress: [f64; TECH_COUNT],
+    pub active_projects: Vec<TechId>,
+    pub max_research_projects: usize,
+    pub nav_mode: NavMode,
+    pub cruise_speed: f64,
+    pub route: Vec<RouteStop>,
+    pub orbit_captured: bool,
+    pub target_ship: Option<ShipId>,
+    pub auto_engage: bool,
+    pub drone_jamming: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ContactShipView {
+    pub id: ShipId,
+    pub name: String,
+    pub color: String,
+    pub personality: Option<AiPersonality>,
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub heading: f64,
+    pub engine_power: f64,
+    pub hp: f64,
+    pub max_hp: f64,
+    pub drone_jamming: f64,
+    pub exposed_by_pulsar: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MineView {
+    pub id: u32,
+    pub owner: ShipId,
+    pub is_friendly: bool,
+    pub pos: Vec2,
+    pub armed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DebrisView {
+    pub id: u32,
+    pub original_ship_name: String,
+    pub color: String,
+    pub pos: Vec2,
+    pub resources: ResourcePool,
+    pub module_count: usize,
+    pub salvage_progress: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CivSummary {
+    pub id: ShipId,
+    pub name: String,
+    pub color: String,
+    pub alive: bool,
+    pub extracted: bool,
+    pub is_self: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerView {
+    pub tick: u64,
+    pub time: f64,
+    pub match_state: MatchState,
+    pub walls: DeathWalls,
+    pub self_ship: OwnShipView,
+    pub stars: Vec<StarView>,
+    /// Includes all discovered (memoized) planets across the galaxy!
+    pub planets: Vec<PlanetView>,
+    pub gates: Vec<WarpGateView>,
+    pub contacts: Vec<ContactShipView>,
+    pub mines: Vec<MineView>,
+    pub tracers: Vec<CombatTracer>,
+    pub debris: Vec<DebrisView>,
+    pub route_preview: RoutePreview,
+    pub events: Vec<GameEvent>,
+    pub civs: Vec<CivSummary>,
+}
