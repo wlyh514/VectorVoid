@@ -1,0 +1,1053 @@
+import {
+  BODY_LOOKS,
+  makeGlow,
+  makeSkyStars,
+  paintCorona,
+  paintPlasma,
+  paintRings,
+  paintSky,
+  paintSphere,
+  TAU,
+  type SkyStar,
+} from './art.ts';
+import type {
+  ChartSelection,
+  ContactShipView,
+  PlayerView,
+  StarStyle,
+  Vec2,
+} from '../protocol.ts';
+
+const THRUST_DRAG_RANGE = 110;
+const MIN_ZOOM = 0.048;
+const MAX_ZOOM = 2.1;
+
+const wrap = (n: number, len: number) => ((n % len) + len) % len;
+
+export interface ChartController {
+  resize(): void;
+  draw(view: PlayerView, selection: ChartSelection, showVectors: boolean, dt: number): void;
+  hitTest(clientX: number, clientY: number, view: PlayerView): ChartSelection;
+  screenToWorld(clientX: number, clientY: number): Vec2;
+  worldToScreen(wx: number, wy: number): Vec2;
+  isNearOwnShip(clientX: number, clientY: number, view: PlayerView): boolean;
+  computeThrustFromDrag(clientX: number, clientY: number, view: PlayerView): Vec2;
+  panBy(dxScreen: number, dyScreen: number): void;
+  zoomBy(factor: number, anchorClientX?: number, anchorClientY?: number): void;
+  setGalaxyOverview(mapHalf: number): void;
+  centerOnShip(): void;
+  isFollowingShip(): boolean;
+  getZoom(): number;
+}
+
+export function createStarChart(canvas: HTMLCanvasElement): ChartController {
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Canvas 2D context unavailable');
+  const ctx = context;
+
+  const sky = paintSky();
+  const plasma = paintPlasma();
+  const shipGlow = makeGlow('116,226,242', [
+    [0, 0.42],
+    [0.3, 0.16],
+    [0.65, 0.05],
+    [1, 0],
+  ]);
+  const starSprites = new Map<string, HTMLCanvasElement>();
+  const coronas = new Map<StarStyle, HTMLCanvasElement>();
+  const skyStars: SkyStar[] = makeSkyStars(90210);
+
+  let width = 800;
+  let height = 600;
+  let cx = 400;
+  let cy = 300;
+  let zoom = 0.48;
+  let cameraX = 0;
+  let cameraY = 0;
+  let followShip = true;
+  let exhaustTime = 0;
+  let vignette: CanvasGradient;
+
+  // Ship trail circular buffer
+  const TRAIL_CAP = 120;
+  const trail = new Float64Array(TRAIL_CAP * 2);
+  let trailCount = 0;
+  let trailNext = 0;
+  let trailAccum = 0;
+  let lastShipId = -1;
+  let lastTick = -1;
+
+  function resize(): void {
+    width = Math.max(1, canvas.clientWidth);
+    height = Math.max(1, canvas.clientHeight);
+    cx = width / 2;
+    cy = height / 2;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+    const spread = Math.hypot(cx, cy);
+    vignette = ctx.createRadialGradient(cx, cy, spread * 0.24, cx, cy, spread);
+    vignette.addColorStop(0, '#070c1600');
+    vignette.addColorStop(0.7, '#070c161e');
+    vignette.addColorStop(1, '#070c1678');
+  }
+
+  resize();
+
+  const sx = (wx: number) => cx + (wx - cameraX) * zoom;
+  const sy = (wy: number) => cy + (wy - cameraY) * zoom;
+
+  function clientToLocal(clientX: number, clientY: number): Vec2 {
+    const rect = canvas.getBoundingClientRect();
+    return { x: clientX - rect.left, y: clientY - rect.top };
+  }
+
+  function screenToWorld(clientX: number, clientY: number): Vec2 {
+    const pt = clientToLocal(clientX, clientY);
+    return {
+      x: cameraX + (pt.x - cx) / zoom,
+      y: cameraY + (pt.y - cy) / zoom,
+    };
+  }
+
+  function worldToScreen(wx: number, wy: number): Vec2 {
+    return { x: sx(wx), y: sy(wy) };
+  }
+
+  function isNearOwnShip(clientX: number, clientY: number, view: PlayerView): boolean {
+    const pt = clientToLocal(clientX, clientY);
+    const px = sx(view.self_ship.pos.x);
+    const py = sy(view.self_ship.pos.y);
+    return Math.hypot(pt.x - px, pt.y - py) <= 44;
+  }
+
+  function computeThrustFromDrag(clientX: number, clientY: number, view: PlayerView): Vec2 {
+    const pt = clientToLocal(clientX, clientY);
+    const dx = pt.x - sx(view.self_ship.pos.x);
+    const dy = pt.y - sy(view.self_ship.pos.y);
+    const denom = Math.max(THRUST_DRAG_RANGE, Math.hypot(dx, dy));
+    return { x: dx / denom, y: dy / denom };
+  }
+
+  function panBy(dxScreen: number, dyScreen: number): void {
+    followShip = false;
+    cameraX -= dxScreen / zoom;
+    cameraY -= dyScreen / zoom;
+  }
+
+  function zoomBy(factor: number, anchorClientX?: number, anchorClientY?: number): void {
+    const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * factor));
+    if (anchorClientX !== undefined && anchorClientY !== undefined && !followShip) {
+      const pt = clientToLocal(anchorClientX, anchorClientY);
+      const wx = cameraX + (pt.x - cx) / zoom;
+      const wy = cameraY + (pt.y - cy) / zoom;
+      zoom = nextZoom;
+      cameraX = wx - (pt.x - cx) / zoom;
+      cameraY = wy - (pt.y - cy) / zoom;
+    } else {
+      zoom = nextZoom;
+    }
+  }
+
+  function setGalaxyOverview(mapHalf: number): void {
+    followShip = false;
+    cameraX = 0;
+    cameraY = 0;
+    const fit = Math.min(width, height) / (mapHalf * 2.18);
+    zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, fit));
+  }
+
+  function centerOnShip(): void {
+    followShip = true;
+    if (zoom < 0.25) zoom = 0.45;
+  }
+
+  function hitTest(clientX: number, clientY: number, view: PlayerView): ChartSelection {
+    const pt = clientToLocal(clientX, clientY);
+    const hitR = 20;
+
+    // 1. Contacts (ships)
+    for (const c of view.contacts) {
+      if (Math.hypot(pt.x - sx(c.pos.x), pt.y - sy(c.pos.y)) <= hitR) {
+        return { kind: 'contact', shipId: c.id };
+      }
+    }
+    // 2. Debris
+    for (const d of view.debris) {
+      if (Math.hypot(pt.x - sx(d.pos.x), pt.y - sy(d.pos.y)) <= hitR) {
+        return { kind: 'debris', debrisId: d.id };
+      }
+    }
+    // 3. Warp Gates
+    for (const g of view.gates) {
+      if (Math.hypot(pt.x - sx(g.pos.x), pt.y - sy(g.pos.y)) <= Math.max(hitR, 34 * zoom + 10)) {
+        return { kind: 'gate', gateId: g.id };
+      }
+    }
+    // 4. Discovered Planets
+    for (const p of view.planets) {
+      const r = Math.max(14, p.radius * zoom + 7);
+      if (Math.hypot(pt.x - sx(p.pos.x), pt.y - sy(p.pos.y)) <= r) {
+        return { kind: 'planet', planetId: p.id };
+      }
+    }
+    // 5. Stars
+    for (const s of view.stars) {
+      const r = Math.max(18, s.radius * zoom + 8);
+      if (Math.hypot(pt.x - sx(s.pos.x), pt.y - sy(s.pos.y)) <= r) {
+        return { kind: 'star', starId: s.id };
+      }
+    }
+    return { kind: 'none' };
+  }
+
+  function getSprite(key: string, style: keyof typeof BODY_LOOKS, isStar: boolean, radius: number, seed: number): HTMLCanvasElement {
+    let spr = starSprites.get(key);
+    if (!spr) {
+      spr = paintSphere(style, isStar, radius, seed);
+      starSprites.set(key, spr);
+    }
+    return spr;
+  }
+
+  function paintBackground(): void {
+    ctx.drawImage(sky, 0, 0, width, height);
+    for (const st of skyStars) {
+      const x = wrap(st.x * width - cameraX * st.depth * Math.max(0.18, zoom), width);
+      const y = wrap(st.y * height - cameraY * st.depth * Math.max(0.18, zoom), height);
+      ctx.fillStyle = st.ink;
+      if (st.flare) {
+        ctx.globalAlpha = 0.24;
+        ctx.fillRect(x - 0.5, y - 4, 1, 8);
+        ctx.fillRect(x - 4, y - 0.5, 8, 1);
+      }
+      ctx.globalAlpha = st.alpha;
+      ctx.fillRect(x - st.size * 0.5, y - st.size * 0.5, st.size, st.size);
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, width, height);
+
+    // Dynamic coordinate grid
+    const worldStep = zoom < 0.14 ? 1000 : zoom < 0.35 ? 500 : 200;
+    const spacing = worldStep * zoom;
+    if (spacing >= 28) {
+      const left = wrap(cx - cameraX * zoom, spacing);
+      const top = wrap(cy - cameraY * zoom, spacing);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = '#57719819';
+      ctx.beginPath();
+      for (let x = left; x < width; x += spacing) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, height);
+      }
+      for (let y = top; y < height; y += spacing) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  function paintDeathWalls(view: PlayerView): void {
+    const { min_x, max_x, min_y, max_y, active } = view.walls;
+    const x0 = sx(min_x);
+    const x1 = sx(max_x);
+    const y0 = sy(min_y);
+    const y1 = sy(max_y);
+
+    // Subtle danger tint outside the 4 walls of death.
+    ctx.save();
+    ctx.fillStyle = active ? 'rgba(244, 72, 92, 0.14)' : 'rgba(244, 114, 114, 0.06)';
+    // Top
+    if (y0 > 0) ctx.fillRect(0, 0, width, Math.min(height, y0));
+    // Bottom
+    if (y1 < height) ctx.fillRect(0, Math.max(0, y1), width, height - Math.max(0, y1));
+    // Left
+    const midTop = Math.max(0, y0);
+    const midBot = Math.min(height, y1);
+    if (midBot > midTop) {
+      if (x0 > 0) ctx.fillRect(0, midTop, Math.min(width, x0), midBot - midTop);
+      if (x1 < width) ctx.fillRect(Math.max(0, x1), midTop, width - Math.max(0, x1), midBot - midTop);
+    }
+
+    ctx.strokeStyle = active ? '#f47272cc' : '#f4727266';
+    ctx.lineWidth = active ? 2 : 1.25;
+    ctx.setLineDash([10, 6]);
+    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  function paintSensorAndPulsarFields(view: PlayerView): void {
+    const ship = view.self_ship;
+    const shipX = sx(ship.pos.x);
+    const shipY = sy(ship.pos.y);
+    const sensorR = ship.sensor_range * zoom;
+
+    // Own sensor range circle
+    ctx.save();
+    ctx.strokeStyle = '#74e2f238';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([5, 7]);
+    ctx.beginPath();
+    ctx.arc(shipX, shipY, sensorR, 0, TAU);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Rare Pulse Star exposure zones (pierces fog of war!)
+    for (const star of view.stars) {
+      if (!star.is_pulsar) continue;
+      const x = sx(star.pos.x);
+      const y = sy(star.pos.y);
+      const er = star.exposure_radius * zoom;
+      if (x + er < 0 || x - er > width || y + er < 0 || y - er > height) continue;
+
+      ctx.fillStyle = 'rgba(183, 148, 255, 0.045)';
+      ctx.beginPath();
+      ctx.arc(x, y, er, 0, TAU);
+      ctx.fill();
+
+      ctx.strokeStyle = '#b794ff66';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([6, 6]);
+      ctx.beginPath();
+      ctx.arc(x, y, er, 0, TAU);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
+  }
+
+  function paintShipShape(
+    x: number,
+    y: number,
+    heading: number,
+    color: string,
+    power: number,
+    isSelf: boolean,
+    droneJamming: number,
+  ): void {
+    const scale = isSelf ? 1 : Math.max(0.72, Math.min(1, 0.65 + zoom * 0.45));
+    ctx.save();
+    ctx.translate(x, y);
+
+    if (isSelf) {
+      ctx.drawImage(shipGlow, -42, -42, 84, 84);
+      // Corner bracket reticle from gravity prototype
+      ctx.strokeStyle = `${color}88`;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      for (const bx of [-1, 1]) {
+        for (const by of [-1, 1]) {
+          ctx.moveTo(bx * 18, by * 25);
+          ctx.lineTo(bx * 25, by * 25);
+          ctx.lineTo(bx * 25, by * 18);
+        }
+      }
+      ctx.stroke();
+    }
+
+    // Active defense drone screening ring
+    if (droneJamming > 0.02) {
+      ctx.save();
+      ctx.rotate(exhaustTime * 1.1);
+      ctx.strokeStyle = '#74e2f266';
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([4, 6]);
+      ctx.beginPath();
+      ctx.arc(0, 0, 21 * scale, 0, TAU);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    ctx.rotate(heading);
+    ctx.scale(scale, scale);
+
+    // Plasma exhaust plume
+    if (power > 0.01) {
+      const energy = Math.sqrt(Math.min(1, power));
+      const pulse = Math.sin(exhaustTime * 37) * 0.08 + Math.sin(exhaustTime * 71) * 0.035;
+      const len = (15 + energy * 62) * (1 + pulse);
+      const h = (9 + energy * 22) * (1 - pulse);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = energy;
+      ctx.drawImage(plasma, -9 - len, -h / 2, len, h);
+      ctx.restore();
+    }
+
+    // Spacecraft chevron hull (gravity prototype silhouette tinted to civ theme)
+    ctx.fillStyle = color;
+    ctx.strokeStyle = '#eef7ff';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(15, 0);
+    ctx.lineTo(2, -5.5);
+    ctx.lineTo(-9.5, -9.5);
+    ctx.lineTo(-7, -2.8);
+    ctx.lineTo(-11, 0);
+    ctx.lineTo(-7, 2.8);
+    ctx.lineTo(-9.5, 9.5);
+    ctx.lineTo(2, 5.5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Cockpit spine
+    ctx.fillStyle = '#0c1c2e';
+    ctx.beginPath();
+    ctx.moveTo(7.5, 0);
+    ctx.lineTo(-4.2, -2.2);
+    ctx.lineTo(-5.8, 0);
+    ctx.lineTo(-4.2, 2.2);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function paintWarpGates(view: PlayerView, selection: ChartSelection): void {
+    for (const g of view.gates) {
+      const x = sx(g.pos.x);
+      const y = sy(g.pos.y);
+      const r = Math.max(11, 44 * zoom);
+      if (x < -80 || x > width + 80 || y < -80 || y > height + 80) continue;
+
+      const selected = selection.kind === 'gate' && selection.gateId === g.id;
+      const status = g.status;
+      let ink = '#94a8c4'; // Unknown (hidden behind fog of war)
+      if (status?.state === 'dormant') ink = '#cbd5e1';
+      else if (status?.state === 'activating') ink = '#f7be7c';
+      else if (status?.state === 'active') ink = '#74e2f2';
+
+      ctx.save();
+      ctx.translate(x, y);
+
+      // Active portal energy vortex
+      if (status?.state === 'active') {
+        const pulse = 0.78 + 0.22 * Math.sin(exhaustTime * 5.2);
+        const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, r * 1.45);
+        grad.addColorStop(0, `rgba(116,226,242,${0.55 * pulse})`);
+        grad.addColorStop(0.55, `rgba(116,226,242,${0.18 * pulse})`);
+        grad.addColorStop(1, 'rgba(116,226,242,0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 1.45, 0, TAU);
+        ctx.fill();
+      }
+
+      // Dock zone ring when zoomed in
+      if (zoom > 0.16) {
+        ctx.strokeStyle = `${ink}44`;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 5]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 135 * zoom, 0, TAU);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Octagonal elder gate frame
+      ctx.rotate(status?.state === 'active' ? exhaustTime * 0.45 : Math.PI / 8);
+      ctx.strokeStyle = selected ? '#ffcc9c' : ink;
+      ctx.lineWidth = selected ? 2.4 : 1.75;
+      if (!status) ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = (i * TAU) / 8;
+        const px = Math.cos(a) * r;
+        const py = Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Activation progress arc
+      if (status?.state === 'activating') {
+        ctx.rotate(-Math.PI / 8);
+        const frac = Math.min(1, status.progress / 20);
+        ctx.strokeStyle = '#f7be7c';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 6, -Math.PI / 2, -Math.PI / 2 + frac * TAU);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+
+      // Label
+      ctx.save();
+      ctx.font = '600 11px "Space Grotesk", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = selected ? '#ffcc9c' : ink;
+      ctx.shadowColor = '#060c18';
+      ctx.shadowBlur = 4;
+      const badge =
+        status === null
+          ? `${g.name} [?]`
+          : status.state === 'active'
+            ? `${g.name} ★`
+            : status.state === 'activating'
+              ? `${g.name} ${Math.round((status.progress / 20) * 100)}%`
+              : g.name;
+      ctx.fillText(badge, x, y - r - 8);
+      ctx.restore();
+    }
+  }
+
+  function paintRouteAndPreview(view: PlayerView): void {
+    const preview = view.route_preview;
+    const pts = preview.points;
+
+    // 1. Predicted trajectory curve from vv-core physics
+    if (pts.length >= 4) {
+      ctx.save();
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([5, 6]);
+      ctx.strokeStyle = preview.impact_hazard
+        ? '#f47272cc'
+        : preview.runs_out_of_fuel
+          ? '#f7be7cbb'
+          : '#8ce3f599';
+      ctx.beginPath();
+      ctx.moveTo(sx(pts[0]!), sy(pts[1]!));
+      for (let i = 2; i < pts.length; i += 2) {
+        ctx.lineTo(sx(pts[i]!), sy(pts[i + 1]!));
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (preview.impact_hazard) {
+        const ex = sx(pts[pts.length - 2]!);
+        const ey = sy(pts[pts.length - 1]!);
+        ctx.strokeStyle = '#f47272';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(ex - 5, ey - 5);
+        ctx.lineTo(ex + 5, ey + 5);
+        ctx.moveTo(ex + 5, ey - 5);
+        ctx.lineTo(ex - 5, ey + 5);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 2. Planned route stops (waypoints, orbits, gates)
+    const route = view.self_ship.route;
+    if (route.length === 0) return;
+
+    ctx.save();
+    let prevX = sx(view.self_ship.pos.x);
+    let prevY = sy(view.self_ship.pos.y);
+
+    route.forEach((stop, idx) => {
+      let tx = prevX;
+      let ty = prevY;
+      if (stop.kind === 'waypoint') {
+        tx = sx(stop.x);
+        ty = sy(stop.y);
+      } else if (stop.kind === 'orbit_star') {
+        const s = view.stars.find((st) => st.id === stop.star_id);
+        if (!s) return;
+        tx = sx(s.pos.x);
+        ty = sy(s.pos.y);
+        ctx.strokeStyle = '#74e2f288';
+        ctx.lineWidth = 1.3;
+        if (!view.self_ship.orbit_captured || idx > 0) ctx.setLineDash([7, 5]);
+        ctx.beginPath();
+        ctx.arc(tx, ty, stop.radius * zoom, 0, TAU);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (stop.kind === 'orbit_planet') {
+        const p = view.planets.find((pl) => pl.id === stop.planet_id);
+        if (!p) return;
+        tx = sx(p.pos.x);
+        ty = sy(p.pos.y);
+        ctx.strokeStyle = '#6ee7a899';
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.arc(tx, ty, stop.radius * zoom, 0, TAU);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      } else if (stop.kind === 'dock_gate') {
+        const g = view.gates.find((gt) => gt.id === stop.gate_id);
+        if (!g) return;
+        tx = sx(g.pos.x);
+        ty = sy(g.pos.y);
+      } else if (stop.kind === 'follow_ship') {
+        const c = view.contacts.find((co) => co.id === stop.target_id);
+        if (!c) return;
+        tx = sx(c.pos.x);
+        ty = sy(c.pos.y);
+      } else if (stop.kind === 'loot_debris') {
+        const d = view.debris.find((db) => db.id === stop.debris_id);
+        if (!d) return;
+        tx = sx(d.pos.x);
+        ty = sy(d.pos.y);
+      }
+
+      // Route leg line
+      ctx.strokeStyle = '#74e2f244';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 5]);
+      ctx.beginPath();
+      ctx.moveTo(prevX, prevY);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Waypoint diamond node
+      if (stop.kind === 'waypoint') {
+        ctx.fillStyle = '#74e2f2';
+        ctx.beginPath();
+        ctx.moveTo(tx, ty - 5);
+        ctx.lineTo(tx + 5, ty);
+        ctx.lineTo(tx, ty + 5);
+        ctx.lineTo(tx - 5, ty);
+        ctx.closePath();
+        ctx.fill();
+        ctx.font = '600 10px ui-monospace, monospace';
+        ctx.fillStyle = '#d6f4fb';
+        ctx.fillText(String(idx + 1), tx + 8, ty + 3);
+      }
+
+      prevX = tx;
+      prevY = ty;
+    });
+
+    ctx.restore();
+  }
+
+  function paintAccelerationVectors(view: PlayerView): void {
+    const s = view.self_ship;
+    const x = sx(s.pos.x);
+    const y = sy(s.pos.y);
+    const vecs: readonly [Vec2, string, boolean][] = [
+      [s.gravity, '#c4b5fd', false],
+      [{ x: s.thrust.x * 46, y: s.thrust.y * 46 }, '#74e2f2', false],
+      [s.drive_penalty, '#f7be7c', false],
+      [s.net_accel, '#eaf2ff', true],
+    ];
+    const maxMag = Math.max(...vecs.map(([v]) => Math.hypot(v.x, v.y)), 1);
+    const scale = Math.min(2.1, (0.18 * Math.min(width, height)) / maxMag);
+
+    ctx.save();
+    ctx.translate(x, y);
+    for (const [v, color, dashed] of vecs) {
+      const len = Math.hypot(v.x, v.y) * scale;
+      if (len < 2) continue;
+      const start = 18;
+      const tip = start + len;
+      const head = Math.min(7, len);
+      ctx.save();
+      ctx.rotate(Math.atan2(v.y, v.x));
+      ctx.beginPath();
+      ctx.moveTo(start, 0);
+      ctx.lineTo(tip, 0);
+      if (dashed) ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = '#070d18';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.moveTo(tip, 0);
+      ctx.lineTo(tip - head, head * 0.55);
+      ctx.lineTo(tip - head, -head * 0.55);
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function paintCombatObjects(view: PlayerView, selection: ChartSelection): void {
+    // 1. Debris fields
+    for (const d of view.debris) {
+      const x = sx(d.pos.x);
+      const y = sy(d.pos.y);
+      if (x < -40 || x > width + 40 || y < -40 || y > height + 40) continue;
+      const selected = selection.kind === 'debris' && selection.debrisId === d.id;
+      ctx.save();
+      ctx.translate(x, y);
+      // Loot radius when zoomed
+      if (zoom > 0.22) {
+        ctx.strokeStyle = '#f7be7c33';
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.arc(0, 0, 145 * zoom, 0, TAU);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.rotate(exhaustTime * 0.4 + d.id);
+      ctx.strokeStyle = selected ? '#ffcc9c' : d.color;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(-6, -4);
+      ctx.lineTo(5, -2);
+      ctx.lineTo(2, 6);
+      ctx.lineTo(-5, 3);
+      ctx.closePath();
+      ctx.stroke();
+      if (d.salvage_progress > 0.01) {
+        ctx.rotate(-(exhaustTime * 0.4 + d.id));
+        ctx.strokeStyle = '#6ee7a8';
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(0, 0, 13, -Math.PI / 2, -Math.PI / 2 + d.salvage_progress * TAU);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 2. Mines
+    for (const m of view.mines) {
+      const x = sx(m.pos.x);
+      const y = sy(m.pos.y);
+      if (x < -30 || x > width + 30 || y < -30 || y > height + 30) continue;
+      const pulse = 0.65 + 0.35 * Math.sin(exhaustTime * 7 + m.id);
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.fillStyle = m.is_friendly ? '#74e2f2' : '#f47272';
+      ctx.globalAlpha = m.armed ? pulse : 0.45;
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.8, 0, TAU);
+      ctx.fill();
+      if (m.armed && zoom > 0.2) {
+        ctx.strokeStyle = m.is_friendly ? '#74e2f244' : '#f4727255';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(0, 0, 78 * zoom, 0, TAU);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 3. Combat tracers & mine blasts
+    for (const tr of view.tracers) {
+      const frac = Math.max(0, tr.ttl / tr.max_ttl);
+      ctx.save();
+      if (tr.kind === 'mine_blast') {
+        const x = sx(tr.from.x);
+        const y = sy(tr.from.y);
+        const r = (1 - frac) * 118 * zoom + 10;
+        ctx.strokeStyle = `rgba(255, 160, 110, ${frac * 0.9})`;
+        ctx.fillStyle = `rgba(244, 114, 114, ${frac * 0.28})`;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, TAU);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.strokeStyle =
+          tr.kind === 'artillery'
+            ? `rgba(255, 198, 128, ${frac})`
+            : `rgba(116, 226, 242, ${frac * 0.85})`;
+        ctx.lineWidth = tr.kind === 'artillery' ? 2.2 : 1.25;
+        ctx.beginPath();
+        ctx.moveTo(sx(tr.from.x), sy(tr.from.y));
+        ctx.lineTo(sx(tr.to.x), sy(tr.to.y));
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+
+  function paintContact(c: ContactShipView, isTargeted: boolean, isSelected: boolean): void {
+    const x = sx(c.pos.x);
+    const y = sy(c.pos.y);
+    if (x < -50 || x > width + 50 || y < -50 || y > height + 50) return;
+
+    paintShipShape(x, y, c.heading, c.color, c.engine_power, false, c.drone_jamming);
+
+    if (isTargeted || isSelected) {
+      ctx.save();
+      ctx.strokeStyle = isTargeted ? '#f47272' : '#ffcc9c';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(x, y, 22, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Compact hull bar + name
+    ctx.save();
+    const hpFrac = Math.max(0, Math.min(1, c.hp / Math.max(1, c.max_hp)));
+    const bw = 34;
+    ctx.fillStyle = '#091322cc';
+    ctx.fillRect(x - bw / 2, y + 15, bw, 3.5);
+    ctx.fillStyle = hpFrac > 0.45 ? c.color : '#f47272';
+    ctx.fillRect(x - bw / 2, y + 15, bw * hpFrac, 3.5);
+
+    ctx.font = '600 11px "Space Grotesk", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = c.color;
+    ctx.shadowColor = '#060c18';
+    ctx.shadowBlur = 4;
+    ctx.fillText(c.name, x, y - 15);
+    ctx.restore();
+  }
+
+  function draw(view: PlayerView, selection: ChartSelection, showVectors: boolean, dt: number): void {
+    exhaustTime += dt;
+    const ship = view.self_ship;
+
+    if (ship.id !== lastShipId || view.tick < lastTick) {
+      trailCount = 0;
+      trailNext = 0;
+      trailAccum = 0;
+      lastShipId = ship.id;
+    }
+    lastTick = view.tick;
+
+    // Sample ship trail smoothly
+    if (ship.alive) {
+      trailAccum += dt;
+      if (trailAccum >= 0.08) {
+        trailAccum = 0;
+        trail[trailNext * 2] = ship.pos.x;
+        trail[trailNext * 2 + 1] = ship.pos.y;
+        trailNext = (trailNext + 1) % TRAIL_CAP;
+        if (trailCount < TRAIL_CAP) trailCount++;
+      }
+    }
+
+    if (followShip) {
+      cameraX = ship.pos.x;
+      cameraY = ship.pos.y;
+    }
+
+    paintBackground();
+    paintDeathWalls(view);
+    paintSensorAndPulsarFields(view);
+
+    // 1. Stars + orbital rings + coronas
+    for (const star of view.stars) {
+      const x = sx(star.pos.x);
+      const y = sy(star.pos.y);
+      const r = Math.max(4.5, star.radius * zoom);
+      const margin = r * 4.5 + 40;
+      if (x < -margin || x > width + margin || y < -margin || y > height + margin) continue;
+
+      const selected = selection.kind === 'star' && selection.starId === star.id;
+
+      // Gravity contour rings when zoomed in
+      if (zoom > 0.14) {
+        ctx.save();
+        ctx.strokeStyle = star.is_pulsar ? '#b794ff44' : '#819ac636';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([2, 6]);
+        for (const mult of [2.1, 3.3, 4.6]) {
+          ctx.beginPath();
+          ctx.arc(x, y, r * mult, 0, TAU);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+
+      // Corona
+      let corona = coronas.get(star.style);
+      if (!corona) {
+        corona = paintCorona(star.style);
+        coronas.set(star.style, corona);
+      }
+      const glowR = r * (star.is_pulsar ? 3.8 : 2.9);
+      ctx.drawImage(corona, x - glowR, y - glowR, glowR * 2, glowR * 2);
+
+      // Rare Pulse Star rotating twin relativistic beams (high visibility at every zoom!)
+      if (star.is_pulsar) {
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(exhaustTime * 1.45 + star.id);
+        const beamLen = Math.max(36, r * 4.4);
+        const grad = ctx.createLinearGradient(-beamLen, 0, beamLen, 0);
+        grad.addColorStop(0, 'rgba(183,148,255,0)');
+        grad.addColorStop(0.5, 'rgba(225,204,255,0.85)');
+        grad.addColorStop(1, 'rgba(183,148,255,0)');
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = Math.max(2, r * 0.22);
+        ctx.beginPath();
+        ctx.moveTo(-beamLen, 0);
+        ctx.lineTo(beamLen, 0);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Star sphere sprite
+      const sprite = getSprite(`star-${star.id}`, star.style, true, star.radius, star.seed);
+      ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2);
+
+      if (selected) {
+        ctx.strokeStyle = '#ffcc9c';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(x, y, r + 7, 0, TAU);
+        ctx.stroke();
+      }
+
+      // Star label
+      if (zoom > 0.065 || star.is_pulsar || selected) {
+        ctx.save();
+        ctx.font = star.is_pulsar
+          ? '700 12px "Space Grotesk", sans-serif'
+          : '600 11px "Space Grotesk", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = selected ? '#ffcc9c' : BODY_LOOKS[star.style].ink;
+        ctx.shadowColor = '#060c18';
+        ctx.shadowBlur = 4;
+        ctx.fillText(star.name, x, y + r + 15);
+        ctx.restore();
+      }
+    }
+
+    // 2. Memoized / visible planets
+    for (const p of view.planets) {
+      const x = sx(p.pos.x);
+      const y = sy(p.pos.y);
+      const r = Math.max(3, p.radius * zoom);
+      if (x < -40 || x > width + 40 || y < -40 || y > height + 40) continue;
+
+      const selected = selection.kind === 'planet' && selection.planetId === p.id;
+      const star = view.stars.find((s) => s.id === p.star_id);
+
+      // Faint orbit ring around parent star
+      if (star && zoom > 0.14) {
+        ctx.strokeStyle = p.currently_visible ? '#7c96b82c' : '#7c96b816';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(sx(star.pos.x), sy(star.pos.y), p.orbit_range * zoom, 0, TAU);
+        ctx.stroke();
+      }
+
+      ctx.save();
+      if (!p.currently_visible) ctx.globalAlpha = 0.56; // Memoized memory state!
+      if (p.kind === 'ringed') paintRings(ctx, x, y, r, -0.34, false);
+      const sprite = getSprite(`planet-${p.id}`, p.kind, false, p.radius, p.seed);
+      ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2);
+      if (p.kind === 'ringed') paintRings(ctx, x, y, r, -0.34, true);
+      ctx.restore();
+
+      if (selected) {
+        ctx.strokeStyle = '#ffcc9c';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(x, y, r + 6, 0, TAU);
+        ctx.stroke();
+      }
+
+      if (zoom > 0.24 || selected) {
+        ctx.save();
+        ctx.font = '500 10px "Space Grotesk", sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = selected ? '#ffcc9c' : BODY_LOOKS[p.kind].ink;
+        ctx.shadowColor = '#060c18';
+        ctx.shadowBlur = 4;
+        ctx.fillText(p.name, x + r + 7, y + 3);
+        ctx.restore();
+      }
+    }
+
+    // 3. Warp Gates
+    paintWarpGates(view, selection);
+
+    // 4. Own ship trail
+    if (trailCount >= 2) {
+      const startIdx = (trailNext - trailCount + TRAIL_CAP) % TRAIL_CAP;
+      ctx.save();
+      ctx.strokeStyle = `${ship.color}55`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (let i = 0; i < trailCount; i++) {
+        const k = ((startIdx + i) % TRAIL_CAP) * 2;
+        const px = sx(trail[k]!);
+        const py = sy(trail[k + 1]!);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.lineTo(sx(ship.pos.x), sy(ship.pos.y));
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 5. Route & trajectory preview
+    if (ship.alive) {
+      paintRouteAndPreview(view);
+    }
+
+    // 6. Combat objects (debris, mines, tracers)
+    paintCombatObjects(view, selection);
+
+    // 7. Visible enemy contacts
+    for (const c of view.contacts) {
+      paintContact(
+        c,
+        ship.target_ship === c.id,
+        selection.kind === 'contact' && selection.shipId === c.id,
+      );
+    }
+
+    // 8. Own ship + thrust command arrow / acceleration breakdown
+    if (ship.alive) {
+      const shipX = sx(ship.pos.x);
+      const shipY = sy(ship.pos.y);
+      const thrustMag = Math.hypot(ship.thrust.x, ship.thrust.y);
+
+      if (!showVectors && thrustMag > 0.02) {
+        ctx.save();
+        ctx.translate(shipX, shipY);
+        ctx.rotate(Math.atan2(ship.thrust.y, ship.thrust.x));
+        const len = Math.max(28, thrustMag * THRUST_DRAG_RANGE);
+        ctx.strokeStyle = `${ship.color}cc`;
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.moveTo(18, 0);
+        ctx.lineTo(len, 0);
+        ctx.moveTo(len - 6, -4);
+        ctx.lineTo(len, 0);
+        ctx.lineTo(len - 6, 4);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      paintShipShape(
+        shipX,
+        shipY,
+        ship.heading,
+        ship.color,
+        ship.engine_power,
+        true,
+        ship.drone_jamming,
+      );
+
+      if (showVectors) {
+        paintAccelerationVectors(view);
+      }
+    }
+  }
+
+  return {
+    resize,
+    draw,
+    hitTest,
+    screenToWorld,
+    worldToScreen,
+    isNearOwnShip,
+    computeThrustFromDrag,
+    panBy,
+    zoomBy,
+    setGalaxyOverview,
+    centerOnShip,
+    isFollowingShip: () => followShip,
+    getZoom: () => zoom,
+  };
+}
