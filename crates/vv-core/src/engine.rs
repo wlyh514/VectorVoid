@@ -224,6 +224,13 @@ impl GameWorld {
             rates: EconomyRates::default(),
         };
         econ.recompute_caps();
+        let active_slots = econ.active_slot_count();
+        econ.rates.active_population = econ.population * econ.active_ratio;
+        econ.rates.workers_per_slot = if active_slots > 0 {
+            econ.rates.active_population / active_slots as f64
+        } else {
+            0.0
+        };
 
         let mut tech = ShipTech::default();
         // Start with WidebandSensors queued so research ticks immediately (players can swap anytime).
@@ -382,6 +389,13 @@ impl GameWorld {
                         total: equip_time,
                     };
                     econ.recompute_caps();
+        let active_slots = econ.active_slot_count();
+        econ.rates.active_population = econ.population * econ.active_ratio;
+        econ.rates.workers_per_slot = if active_slots > 0 {
+            econ.rates.active_population / active_slots as f64
+        } else {
+            0.0
+        };
                 }
             }
             Command::UnequipSlot { slot_index } => {
@@ -396,6 +410,13 @@ impl GameWorld {
                         econ.inventory.push(module);
                         econ.slots[slot_index] = FacilitySlot::Empty;
                         econ.recompute_caps();
+        let active_slots = econ.active_slot_count();
+        econ.rates.active_population = econ.population * econ.active_ratio;
+        econ.rates.workers_per_slot = if active_slots > 0 {
+            econ.rates.active_population / active_slots as f64
+        } else {
+            0.0
+        };
                     }
                 }
             }
@@ -713,6 +734,13 @@ impl GameWorld {
             }
             if caps_dirty {
                 econ.recompute_caps();
+        let active_slots = econ.active_slot_count();
+        econ.rates.active_population = econ.population * econ.active_ratio;
+        econ.rates.workers_per_slot = if active_slots > 0 {
+            econ.rates.active_population / active_slots as f64
+        } else {
+            0.0
+        };
             }
 
             // Planet orbit resource extraction (Biomass from Habitable, Mineral from Rocky, trace Fuel from Ringed).
@@ -1758,5 +1786,96 @@ mod tests {
         w.physics[0].pos = w.galaxy.gates[0].pos + Vec2::new(200.0, 0.0);
         let view2 = w.build_player_view(0);
         assert!(matches!(view2.gates[0].status, Some(GateStatus::Active)));
+    }
+
+    #[test]
+    fn combat_mine_detonation_spawns_debris_and_allows_looting() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.techs[0].completed_mask |= TechId::ProximityMines.bit();
+        let launcher = w.alloc_item(BlueprintId::MineLauncher);
+        w.economies[0].slots[6] = FacilitySlot::Active {
+            module: launcher,
+            enabled: true,
+        };
+        // Position ship 0 and enemy ship 1 near origin in open space.
+        w.physics[0].pos = Vec2::new(0.0, 0.0);
+        w.physics[0].vel = Vec2::ZERO;
+        w.navs[0].route.clear();
+        w.navs[0].mode = NavMode::Manual;
+        w.physics[1].pos = Vec2::new(110.0, 0.0);
+        w.physics[1].vel = Vec2::ZERO;
+        w.navs[1].route.clear();
+        w.navs[1].mode = NavMode::Manual;
+        w.hulls[1].hp = 40.0;
+
+        // Deploy mine toward ship 1.
+        w.apply_command(0, Command::DeployMine { dir_x: 1.0, dir_y: 0.0 });
+        assert_eq!(w.mines.len(), 1);
+
+        // Advance 3 seconds -> mine arms, drifts into ship 1, detonates, kills ship 1 -> spawns debris.
+        w.step_ticks(180);
+        assert!(!w.physics[1].alive);
+        assert!(!w.debris.is_empty());
+
+        // Move ship 0 next to debris and verify resource siphon + module salvage.
+        w.economies[0].resources.mineral = 10.0;
+        let inv_before = w.economies[0].inventory.len();
+        w.physics[0].pos = w.debris[0].pos;
+        w.step_ticks(240); // 4 seconds > salvage time (3.2s)
+        assert!(w.economies[0].resources.mineral > 20.0);
+        assert!(w.economies[0].inventory.len() > inv_before);
+    }
+
+    #[test]
+    fn factory_queue_produces_module_and_planet_orbit_extracts() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        let hab = w
+            .galaxy
+            .planets
+            .iter()
+            .find(|p| p.kind == PlanetKind::Habitable)
+            .unwrap()
+            .clone();
+        let p_pos = w.galaxy.planet_position(hab.id, w.time);
+        w.physics[0].pos = p_pos + Vec2::new(hab.radius + 35.0, 0.0);
+        w.physics[0].vel = hab.velocity_at(w.time);
+        w.navs[0].route = vec![RouteStop::OrbitPlanet {
+            planet_id: hab.id,
+            radius: hab.radius + 35.0,
+            direction: 1,
+        }];
+        w.economies[0].resources.biomass = 50.0;
+        let inv_before = w.economies[0].inventory.len();
+        w.apply_command(
+            0,
+            Command::QueueFactory {
+                blueprint: BlueprintId::CargoHold,
+            },
+        );
+        assert_eq!(w.economies[0].factory_queue.len(), 1);
+
+        // Step 20 seconds -> factory finishes CargoHold & habitable planet replenishes biomass!
+        w.step_ticks(20 * 60);
+        assert!(w.economies[0].inventory.len() > inv_before);
+        assert!(w.economies[0].resources.biomass > 50.0);
+    }
+
+    #[test]
+    fn multi_minute_ai_match_stays_finite_and_active() {
+        let mut w = GameWorld::new(MatchConfig {
+            seed: 99123,
+            player_name: "Tester".into(),
+            player_color: "#74e2f2".into(),
+            ai_count: 5,
+        });
+        // Simulate 90 seconds of full 60Hz gameplay with 5 AI personalities.
+        w.step_ticks(90 * 60);
+        for phys in &w.physics {
+            assert!(phys.pos.x.is_finite() && phys.pos.y.is_finite());
+            assert!(phys.vel.x.is_finite() && phys.vel.y.is_finite());
+        }
+        // At least one AI civilization should have completed at least one tech in 90s.
+        let any_ai_researched = w.techs[1..].iter().any(|t| t.completed_mask != 0);
+        assert!(any_ai_researched);
     }
 }

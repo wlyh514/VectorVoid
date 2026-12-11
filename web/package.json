@@ -6,6 +6,7 @@
     "build:wasm": "cargo build --manifest-path ../Cargo.toml -p vv-wasm --target wasm32-unknown-unknown --release && mkdir -p public && cp ../target/wasm32-unknown-unknown/release/vv_wasm.wasm public/vv_wasm.wasm",
     "dev": "vite",
     "check": "tsc --noEmit",
+    "test": "node --test tests/wasm.test.mjs",
     "build": "pnpm build:wasm && pnpm check && vite build",
     "preview": "vite preview"
   },

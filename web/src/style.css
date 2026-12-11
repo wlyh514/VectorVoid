@@ -226,6 +226,7 @@ select:focus-visible {
   display: grid;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
   grid-template-columns: minmax(0, 1fr) 368px;
 }
 
@@ -1218,21 +1219,43 @@ select:focus-visible {
   }
 }
 
-@media (max-width: 480px) {
+@media (max-width: 540px) {
   .brand h1 {
-    font-size: 16px;
+    display: none;
+  }
+
+  .masthead {
+    flex-basis: 50px;
+    padding: 0 8px;
+    gap: 6px;
+  }
+
+  .status-pill {
+    padding: 0 7px;
+    font-size: 11px;
+  }
+
+  .meta-readout {
+    padding: 0 7px;
+    font-size: 11px;
   }
 
   .pill-button {
+    height: 30px;
     padding: 0 8px;
     font-size: 11px;
+  }
+
+  .icon-button {
+    width: 32px;
+    height: 32px;
   }
 
   .command-drawer {
     top: auto;
     left: 0;
     right: 0;
-    height: 72%;
+    height: 76%;
     width: 100%;
     border-left: 0;
     border-top: 1px solid #355070;
