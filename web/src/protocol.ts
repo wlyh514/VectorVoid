@@ -204,6 +204,24 @@ export interface WarpGateView {
   readonly status: GateStatus | null;
 }
 
+export interface ResourceFlows {
+  readonly fuel_in_solar: number;
+  readonly fuel_in_planet: number;
+  readonly fuel_in_debris: number;
+  readonly fuel_out_engines: number;
+  readonly fuel_out_facilities: number;
+  readonly fuel_out_weapons: number;
+  readonly biomass_in_planet: number;
+  readonly biomass_in_debris: number;
+  readonly biomass_out_crew: number;
+  readonly mineral_in_rocky: number;
+  readonly mineral_in_ringed: number;
+  readonly mineral_in_debris: number;
+  readonly factory_mineral_rate: number;
+  readonly factory_fuel_rate: number;
+  readonly factory_biomass_rate: number;
+}
+
 export interface EconomyRates {
   readonly fuel_net: number;
   readonly biomass_net: number;
@@ -217,6 +235,7 @@ export interface EconomyRates {
   readonly extracting_planet: number | null;
   readonly looting_debris: number | null;
   readonly docking_gate: number | null;
+  readonly flows: ResourceFlows;
 }
 
 export interface OwnShipView {

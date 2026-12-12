@@ -11,6 +11,9 @@ importers:
       '@storybook/html-vite':
         specifier: ^11.0.4
         version: 11.0.4(storybook@11.0.4(@types/react@19.3.3)(react@19.3.1))(vite@6.4.6)
+      '@tabler/icons':
+        specifier: ^3.57.0
+        version: 3.57.0
       '@types/react':
         specifier: ^19.3.3
         version: 19.3.3
@@ -606,6 +609,9 @@ packages:
     peerDependencies:
       react: ^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0
 
+  '@tabler/icons@3.57.0':
+    resolution: {integrity: sha512-hopwQR9//iYIT/f6eyoDuXRkE2T9HuaX7EnAWytzEXlzCDll4OC676pPLiUsnNwg0WuLO1YHPvkUlDZ3wwE3Ow==}
+
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
 
@@ -1088,6 +1094,8 @@ snapshots:
   '@storybook/icons@2.2.0(react@19.3.1)':
     dependencies:
       react: 19.3.1
+
+  '@tabler/icons@3.57.0': {}
 
   '@tybys/wasm-util@0.10.5':
     dependencies:

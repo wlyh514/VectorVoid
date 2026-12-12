@@ -8,11 +8,11 @@ import {
   tTech,
   tTechCategory,
 } from '../i18n/index.ts';
-import { patchHtml } from './domPatch.ts';
 import type {
   BlueprintSpec,
   ChartSelection,
   Command,
+  FacilityKind,
   GameEvent,
   PlayerView,
   RouteStop,
@@ -21,15 +21,64 @@ import type {
   TechId,
   TechSpec,
 } from '../protocol.ts';
+import { patchHtml } from './domPatch.ts';
+import {
+  eventIconName,
+  facilityIconName,
+  ICON_COLORS,
+  routeStopIconName,
+  techCategoryIconName,
+  ti,
+} from './icons.ts';
+import {
+  renderResourcesPanelHtml,
+  type ProjectionHorizon,
+  type ResourceFocus,
+} from './resourceCharts.ts';
 
-export type DrawerTab = 'ship' | 'tech' | 'nav' | 'combat' | 'log';
+export type WindowId = 'resources' | 'ship' | 'tech' | 'nav' | 'combat' | 'log';
+export type DrawerTab = WindowId;
+export type ShipSubTab = 'modules' | 'factory';
+export type BlueprintFilter = 'all' | 'econ' | 'combat' | 'util';
+export type TechSubTab = 'research' | 'completed';
+
+export interface PanelUiState {
+  readonly selectedSlot: number | null;
+  readonly resourceFocus: ResourceFocus;
+  readonly resourceHorizon: ProjectionHorizon;
+  readonly shipSubTab?: ShipSubTab;
+  readonly blueprintFilter?: BlueprintFilter;
+  readonly techSubTab?: TechSubTab;
+}
 
 export interface PanelCallbacks {
   send(cmd: Command): void;
   selectSlot(index: number | null): void;
   getSelectedSlot(): number | null;
   clearSelection(): void;
+  setResourceFocus?: (focus: ResourceFocus) => void;
+  setResourceHorizon?: (horizon: ProjectionHorizon) => void;
+  setShipSubTab?: (tab: ShipSubTab) => void;
+  setBlueprintFilter?: (filter: BlueprintFilter) => void;
+  setTechSubTab?: (tab: TechSubTab) => void;
 }
+
+const FACILITY_ACCENTS: Record<FacilityKind, string> = {
+  residential: '#5ce0a0',
+  research: '#b38cf7',
+  artillery: '#ef6c72',
+  drones: '#4fd1c5',
+  mine_launcher: '#f28c6d',
+  storage: '#c8a25a',
+  factory: '#df9b74',
+};
+
+const TECH_CAT_ACCENTS: Record<TechCategory, string> = {
+  extraction: '#e6b85c',
+  surveillance: '#4fd1c5',
+  efficiency: '#5ce0a0',
+  blueprints: '#b38cf7',
+};
 
 function esc(text: string): string {
   return text
@@ -65,6 +114,32 @@ function canResearch(mask: number, spec: TechSpec, catalog: StaticCatalog): bool
 
 function blueprintSpec(catalog: StaticCatalog, id: string): BlueprintSpec | undefined {
   return catalog.blueprints.find((b) => b.id === id);
+}
+
+function blueprintMatchesFilter(bp: BlueprintSpec, filter: BlueprintFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'combat') {
+    return bp.kind === 'artillery' || bp.kind === 'drones' || bp.kind === 'mine_launcher';
+  }
+  if (filter === 'econ') {
+    return bp.kind === 'residential' || bp.kind === 'research' || bp.kind === 'factory';
+  }
+  return bp.kind === 'storage';
+}
+
+function blueprintStatChips(bp: BlueprintSpec): string[] {
+  const stats: string[] = [];
+  if (bp.pop_cap_bonus > 0) stats.push(`+${bp.pop_cap_bonus} Pop`);
+  if (bp.research_per_worker > 0) stats.push(`${bp.research_per_worker.toFixed(2)} Sci/w`);
+  if (bp.factory_work_per_worker > 0) stats.push(`${bp.factory_work_per_worker.toFixed(2)} Fab/w`);
+  if (bp.storage_bonus.fuel > 0) {
+    stats.push(`+${bp.storage_bonus.fuel}/${bp.storage_bonus.biomass}/${bp.storage_bonus.mineral} Cap`);
+  }
+  if (bp.weapon) {
+    stats.push(`${Math.round(bp.weapon.range)}km · ${Math.round(bp.weapon.damage)} dmg`);
+  }
+  if (bp.fuel_upkeep > 0) stats.push(`-${bp.fuel_upkeep.toFixed(2)} F/s`);
+  return stats;
 }
 
 function formatRouteStop(stop: RouteStop, view: PlayerView): string {
@@ -115,107 +190,306 @@ function formatEventText(ev: GameEvent): string {
   }
 }
 
+function eventTone(kind: GameEvent['kind']): string {
+  switch (kind) {
+    case 'under_attack':
+    case 'ship_destroyed':
+    case 'biomass_depleted':
+    case 'wall_warning':
+      return 'danger';
+    case 'gate_activated':
+    case 'ship_extracted':
+    case 'tech_completed':
+      return 'good';
+    case 'module_built':
+    case 'loot_salvaged':
+      return 'info';
+  }
+}
+
 export function renderDrawerPanel(
   container: HTMLElement,
-  tab: DrawerTab,
+  tab: WindowId,
   view: PlayerView,
   catalog: StaticCatalog,
-  selectedSlot: number | null,
+  selectedSlotOrState: number | null | PanelUiState,
 ): void {
+  const uiState: PanelUiState =
+    typeof selectedSlotOrState === 'object' && selectedSlotOrState !== null
+      ? selectedSlotOrState
+      : {
+          selectedSlot: selectedSlotOrState,
+          resourceFocus: 'all',
+          resourceHorizon: 120,
+          shipSubTab: 'modules',
+          blueprintFilter: 'all',
+          techSubTab: 'research',
+        };
+  const selectedSlot = uiState.selectedSlot;
+  const shipSubTab: ShipSubTab = uiState.shipSubTab ?? 'modules';
+  const bpFilter: BlueprintFilter = uiState.blueprintFilter ?? 'all';
+  const techSubTab: TechSubTab = uiState.techSubTab ?? 'research';
   const ship = view.self_ship;
 
+  if (tab === 'resources') {
+    patchHtml(
+      container,
+      renderResourcesPanelHtml(view, catalog, uiState.resourceFocus, uiState.resourceHorizon),
+    );
+    return;
+  }
+
+  /* =========================================================
+     SHIP & FACILITIES (Stellaris Starbase Modules + Shipyard Queue)
+     ========================================================= */
   if (tab === 'ship') {
     const usedSlots = ship.slots.filter((s) => s.state !== 'empty').length;
     const popPct = Math.round(ship.active_ratio * 100);
 
-    const slotsHtml = ship.slots
-      .map((slot, i) => {
-        const sel = selectedSlot === i ? ' is-selected' : '';
-        if (slot.state === 'empty') {
-          return `<div class="slot-card is-empty${sel}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
-            <span class="slot-idx">${i + 1}</span>
-            <span class="slot-name">${esc(t('ship.slot_empty'))}</span>
-          </div>`;
-        }
-        if (slot.state === 'equipping') {
-          const pct = Math.round(((slot.total - slot.remaining) / Math.max(0.1, slot.total)) * 100);
-          return `<div class="slot-card is-equipping${sel}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
+    // Compute live factory output rate (work/sec) for exact build queue ETA
+    let factoryWorkRate = 0;
+    for (const slot of ship.slots) {
+      if (slot.state !== 'active' || !slot.enabled) continue;
+      const spec = blueprintSpec(catalog, slot.module.blueprint);
+      if (spec && spec.factory_work_per_worker > 0) {
+        factoryWorkRate += ship.rates.workers_per_slot * spec.factory_work_per_worker;
+      }
+    }
+
+    const activeBuildBp = ship.factory_queue[0];
+    const activeBuildSpec = activeBuildBp ? blueprintSpec(catalog, activeBuildBp) : undefined;
+    const activeBuildPct =
+      activeBuildSpec ? Math.min(100, Math.round((ship.factory_progress / activeBuildSpec.build_work) * 100)) : 0;
+
+    const subTabBarHtml = `
+      <div class="subtab-bar" data-key="ship-subtabs">
+        <button type="button" class="subtab-btn ${shipSubTab === 'modules' ? 'is-active' : ''}" data-action="set-ship-subtab" data-subtab="modules">
+          ${ti('engine', { size: 13 })}
+          <span>${esc(t('ship.subtab_modules'))}</span>
+          <span class="subtab-count">${usedSlots}/${ship.slots.length}</span>
+        </button>
+        <button type="button" class="subtab-btn ${shipSubTab === 'factory' ? 'is-active' : ''}" data-action="set-ship-subtab" data-subtab="factory">
+          ${ti('tool', { size: 13 })}
+          <span>${esc(t('ship.subtab_factory'))}</span>
+          ${
+            ship.factory_queue.length > 0
+              ? `<span class="subtab-count is-live">${ship.factory_queue.length} · ${activeBuildPct}%</span>`
+              : `<span class="subtab-count">0</span>`
+          }
+        </button>
+      </div>
+    `;
+
+    if (shipSubTab === 'modules') {
+      const slotsHtml = ship.slots
+        .map((slot, i) => {
+          const sel = selectedSlot === i ? ' is-selected' : '';
+          if (slot.state === 'empty') {
+            return `<div class="slot-card is-empty${sel}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
+              <span class="slot-idx">${i + 1}</span>
+              <span class="slot-name">${esc(t('ship.slot_empty'))}</span>
+            </div>`;
+          }
+          if (slot.state === 'equipping') {
+            const spec = blueprintSpec(catalog, slot.module.blueprint);
+            const accent = spec ? FACILITY_ACCENTS[spec.kind] : '#c8a25a';
+            const pct = Math.round(((slot.total - slot.remaining) / Math.max(0.1, slot.total)) * 100);
+            return `<div class="slot-card is-equipping${sel}" style="--slot-accent:${accent}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
+              <div class="slot-top">
+                <span class="slot-idx">${i + 1}</span>
+                ${spec ? ti(facilityIconName(spec.kind), { size: 14 }) : ''}
+                <span class="slot-name">${esc(tBlueprint(slot.module.blueprint))}</span>
+              </div>
+              <div class="slot-sub">${esc(t('ship.slot_equipping', { sec: slot.remaining.toFixed(1) }))}</div>
+              <div class="mini-bar striped"><span style="width:${pct}%"></span></div>
+            </div>`;
+          }
+          const spec = blueprintSpec(catalog, slot.module.blueprint);
+          const kindTag = spec ? tFacilityKind(spec.kind) : '';
+          const facIcon = spec ? facilityIconName(spec.kind) : 'box';
+          const accent = spec ? FACILITY_ACCENTS[spec.kind] : '#4fd1c5';
+          return `<div class="slot-card is-active ${slot.enabled ? '' : 'is-off'}${sel}" style="--slot-accent:${accent}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
             <div class="slot-top">
               <span class="slot-idx">${i + 1}</span>
+              ${ti(facIcon, { size: 14, title: kindTag })}
               <span class="slot-name">${esc(tBlueprint(slot.module.blueprint))}</span>
+              ${spec ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
             </div>
-            <div class="slot-sub">${esc(t('ship.slot_equipping', { sec: slot.remaining.toFixed(1) }))}</div>
-            <div class="mini-bar"><span style="width:${pct}%"></span></div>
+            <div class="slot-actions">
+              <button type="button" class="icon-chip-btn ${slot.enabled ? 'is-on' : ''}" data-key="toggle-${i}" data-action="toggle-slot" data-slot="${i}" data-enabled="${slot.enabled ? '0' : '1'}" title="${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}" aria-label="${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}">
+                ${ti(slot.enabled ? 'toggle-right' : 'toggle-left', { size: 15 })}
+              </button>
+              <button type="button" class="icon-chip-btn" data-key="unequip-${i}" data-action="unequip-slot" data-slot="${i}" title="${esc(t('ship.unequip'))}" aria-label="${esc(t('ship.unequip'))}">
+                ${ti('player-eject', { size: 13 })}
+              </button>
+            </div>
           </div>`;
-        }
-        const spec = blueprintSpec(catalog, slot.module.blueprint);
-        const kindTag = spec ? tFacilityKind(spec.kind) : '';
-        return `<div class="slot-card is-active ${slot.enabled ? '' : 'is-off'}${sel}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
-          <div class="slot-top">
-            <span class="slot-idx">${i + 1}</span>
-            <span class="slot-name">${esc(tBlueprint(slot.module.blueprint))}</span>
+        })
+        .join('');
+
+      const invHtml =
+        ship.inventory.length === 0
+          ? `<p class="muted-note" data-key="inv-empty">${esc(t('ship.inventory_empty'))}</p>`
+          : `<div class="item-list" data-key="inv-list">${ship.inventory
+              .map((item) => {
+                const spec = blueprintSpec(catalog, item.blueprint);
+                const kind = spec?.kind ?? 'storage';
+                return `<div class="item-row" style="--slot-accent:${FACILITY_ACCENTS[kind]}" data-key="item-${item.item_id}">
+                  <div class="row-title-with-icon">
+                    ${ti(facilityIconName(kind), { size: 15, title: tFacilityKind(kind) })}
+                    <strong>${esc(tBlueprint(item.blueprint))}</strong>
+                    ${spec ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
+                  </div>
+                  <button type="button" class="btn-sm primary icon-inline-btn" data-action="equip-item" data-item="${item.item_id}" title="${esc(t('ship.equip_prompt'))}">
+                    ${ti('circle-plus', { size: 13, color: '#4fd1c5' })}
+                    <span>${esc(t('ship.equip_prompt'))}</span>
+                  </button>
+                </div>`;
+              })
+              .join('')}</div>`;
+
+      patchHtml(
+        container,
+        `
+        ${subTabBarHtml}
+
+        <section class="panel-block" data-key="ship-pop">
+          <div class="block-head">
+            <h3 class="row-title-with-icon">${ti('user', { size: 14 })}${esc(t('ship.pop_title'))}</h3>
+            <span class="mono-val">${popPct}%</span>
           </div>
-          <div class="slot-sub">${esc(kindTag)}</div>
-          <div class="slot-actions">
-            <button type="button" class="chip-btn ${slot.enabled ? 'is-on' : ''}" data-key="toggle-${i}" data-action="toggle-slot" data-slot="${i}" data-enabled="${slot.enabled ? '0' : '1'}">${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}</button>
-            <button type="button" class="chip-btn" data-key="unequip-${i}" data-action="unequip-slot" data-slot="${i}">${esc(t('ship.unequip'))}</button>
+          <input class="range-input" type="range" min="0" max="100" step="5" value="${popPct}" data-range="pop-ratio" />
+          <div class="block-sub">${esc(
+            t('ship.pop_active', {
+              active: ship.rates.active_population.toFixed(1),
+              total: ship.population.toFixed(1),
+              perSlot: ship.rates.workers_per_slot.toFixed(1),
+            }),
+          )}</div>
+          ${ship.biomass_depleted ? `<div class="alert-banner danger row-title-with-icon" data-key="biomass-alert">${ti('alert-triangle', { size: 15 })}${esc(t('ship.biomass_depleted'))}</div>` : ''}
+        </section>
+
+        <section class="panel-block" data-key="ship-slots">
+          <div class="block-head">
+            <h3>${esc(t('ship.slots_title', { used: usedSlots, total: ship.slots.length }))}</h3>
+            ${
+              selectedSlot !== null
+                ? `<span class="meta-pill cyan">#${selectedSlot + 1}</span>`
+                : ''
+            }
           </div>
-        </div>`;
-      })
+          <div class="slot-grid">${slotsHtml}</div>
+        </section>
+
+        <section class="panel-block" data-key="ship-inventory">
+          <div class="block-head">
+            <h3 class="row-title-with-icon">${ti('package', { size: 14 })}${esc(t('ship.inventory_title', { count: ship.inventory.length }))}</h3>
+          </div>
+          ${invHtml}
+        </section>
+      `,
+      );
+      return;
+    }
+
+    // Sub-tab: Shipyard & Stellaris Build Queue
+    let queueHtml = '';
+    if (ship.factory_queue.length === 0) {
+      queueHtml = `<div class="queue-empty-box" data-key="queue-empty">
+        ${ti('tool', { size: 18, color: '#68809b' })}
+        <span>${esc(t('ship.factory_idle'))}</span>
+      </div>`;
+    } else {
+      const itemsHtml = ship.factory_queue
+        .map((bp, idx) => {
+          const spec = blueprintSpec(catalog, bp);
+          const kind = spec?.kind ?? 'storage';
+          const accent = FACILITY_ACCENTS[kind];
+          if (idx === 0 && spec) {
+            const remWork = Math.max(0, spec.build_work - ship.factory_progress);
+            const etaText =
+              factoryWorkRate > 0.02 && ship.resources.fuel > 0.1
+                ? t('ship.queue_eta', { sec: Math.max(1, Math.ceil(remWork / factoryWorkRate)) })
+                : t('ship.queue_stalled');
+            return `<div class="queue-active-card" style="--slot-accent:${accent}" data-key="queue-0-${bp}">
+              <div class="queue-active-icon">${ti(facilityIconName(kind), { size: 22 })}</div>
+              <div class="queue-active-main">
+                <div class="queue-active-head">
+                  <strong>${esc(tBlueprint(bp))} <span class="tier-tag">T${spec.tier}</span></strong>
+                  <span class="mono-val">${activeBuildPct}% · ${esc(etaText)}</span>
+                </div>
+                <div class="queue-progress-track">
+                  <span style="width:${activeBuildPct}%;background:${accent}"></span>
+                </div>
+              </div>
+              <button type="button" class="icon-chip-btn" data-action="cancel-queue" data-index="0" title="${esc(t('ship.factory_cancel'))}" aria-label="${esc(t('ship.factory_cancel'))}">
+                ${ti('circle-x', { size: 15 })}
+              </button>
+            </div>`;
+          }
+          return `<div class="queue-row" style="--slot-accent:${accent}" data-key="queue-${idx}-${bp}">
+            <span class="slot-idx">${idx + 1}</span>
+            <span class="row-title-with-icon route-label">${ti(facilityIconName(kind), { size: 14 })}<span>${esc(tBlueprint(bp))}</span></span>
+            <span class="muted-tiny">${esc(t('ship.queue_waiting', { num: idx + 1 }))}</span>
+            <button type="button" class="icon-chip-btn" data-action="cancel-queue" data-index="${idx}" title="${esc(t('ship.factory_cancel'))}" aria-label="${esc(t('ship.factory_cancel'))}">
+              ${ti('circle-x', { size: 14 })}
+            </button>
+          </div>`;
+        })
+        .join('');
+      queueHtml = `<div class="queue-list" data-key="queue-list">${itemsHtml}</div>`;
+    }
+
+    const bpFilters: Array<{ id: BlueprintFilter; label: string }> = [
+      { id: 'all', label: t('ship.bp_filter_all') },
+      { id: 'econ', label: t('ship.bp_filter_econ') },
+      { id: 'combat', label: t('ship.bp_filter_combat') },
+      { id: 'util', label: t('ship.bp_filter_util') },
+    ];
+    const bpFilterHtml = bpFilters
+      .map(
+        (f) => `<button type="button" class="res-filter-btn ${bpFilter === f.id ? 'is-active' : ''}" data-action="set-bp-filter" data-bp-filter="${f.id}">${esc(f.label)}</button>`,
+      )
       .join('');
 
-    const invHtml =
-      ship.inventory.length === 0
-        ? `<p class="muted-note" data-key="inv-empty">${esc(t('ship.inventory_empty'))}</p>`
-        : `<div class="item-list" data-key="inv-list">${ship.inventory
-            .map(
-              (item) => `<div class="item-row" data-key="item-${item.item_id}">
-                <div>
-                  <strong>${esc(tBlueprint(item.blueprint))}</strong>
-                  <span class="meta-pill">${esc(tFacilityKind(blueprintSpec(catalog, item.blueprint)?.kind ?? 'storage'))}</span>
-                </div>
-                <button type="button" class="btn-sm primary" data-action="equip-item" data-item="${item.item_id}">${esc(t('ship.equip_prompt'))}</button>
-              </div>`,
-            )
-            .join('')}</div>`;
-
-    const queueHtml =
-      ship.factory_queue.length === 0
-        ? `<p class="muted-note" data-key="queue-empty">${esc(t('ship.factory_idle'))}</p>`
-        : `<div class="queue-list" data-key="queue-list">${ship.factory_queue
-            .map((bp, idx) => {
-              const spec = blueprintSpec(catalog, bp);
-              const pct =
-                idx === 0 && spec ? Math.min(100, Math.round((ship.factory_progress / spec.build_work) * 100)) : 0;
-              return `<div class="queue-row" data-key="queue-${idx}-${bp}">
-                <div class="queue-main">
-                  <span>${esc(tBlueprint(bp))}</span>
-                  ${idx === 0 ? `<div class="mini-bar" data-key="queue-bar"><span style="width:${pct}%"></span></div>` : ''}
-                </div>
-                <button type="button" class="chip-btn" data-action="cancel-queue" data-index="${idx}">${esc(t('ship.factory_cancel'))}</button>
-              </div>`;
-            })
-            .join('')}</div>`;
-
     const blueprintsHtml = catalog.blueprints
+      .filter((bp) => blueprintMatchesFilter(bp, bpFilter))
       .map((bp) => {
         const unlocked = !bp.unlock_tech || hasTech(ship.completed_tech_mask, bp.unlock_tech, catalog);
-        const affordable =
-          ship.resources.mineral >= bp.build_cost.mineral &&
-          ship.resources.fuel >= bp.build_cost.fuel &&
-          ship.resources.biomass >= bp.build_cost.biomass;
-        const costParts: string[] = [];
-        if (bp.build_cost.mineral > 0) costParts.push(`${bp.build_cost.mineral}M`);
-        if (bp.build_cost.fuel > 0) costParts.push(`${bp.build_cost.fuel}F`);
-        if (bp.build_cost.biomass > 0) costParts.push(`${bp.build_cost.biomass}B`);
+        const hasMin = ship.resources.mineral >= bp.build_cost.mineral;
+        const hasFuel = ship.resources.fuel >= bp.build_cost.fuel;
+        const hasBio = ship.resources.biomass >= bp.build_cost.biomass;
+        const affordable = hasMin && hasFuel && hasBio;
+        const accent = FACILITY_ACCENTS[bp.kind];
 
-        return `<div class="bp-row ${unlocked ? '' : 'is-locked'}" data-key="bp-${bp.id}">
+        const costParts: string[] = [];
+        if (bp.build_cost.mineral > 0) {
+          costParts.push(`<span class="cost-chip ${hasMin ? '' : 'is-short'}">${ti('diamond', { size: 11 })}${bp.build_cost.mineral}</span>`);
+        }
+        if (bp.build_cost.fuel > 0) {
+          costParts.push(`<span class="cost-chip ${hasFuel ? '' : 'is-short'}">${ti('flame', { size: 11 })}${bp.build_cost.fuel}</span>`);
+        }
+        if (bp.build_cost.biomass > 0) {
+          costParts.push(`<span class="cost-chip ${hasBio ? '' : 'is-short'}">${ti('leaf', { size: 11 })}${bp.build_cost.biomass}</span>`);
+        }
+        const buildSec = factoryWorkRate > 0.02 ? Math.ceil(bp.build_work / factoryWorkRate) : bp.equip_time;
+        costParts.push(`<span class="cost-chip">${ti('clock', { size: 11 })}${buildSec}s</span>`);
+
+        const statsHtml = blueprintStatChips(bp)
+          .map((st) => `<span class="stat-pill">${esc(st)}</span>`)
+          .join('');
+
+        return `<div class="bp-row ${unlocked ? '' : 'is-locked'}" style="--slot-accent:${accent}" data-key="bp-${bp.id}">
+          <div class="bp-icon-tile">${ti(facilityIconName(bp.kind), { size: 18 })}</div>
           <div class="bp-info">
-            <div class="bp-title">${esc(tBlueprint(bp.id))} <span class="tier-tag">T${bp.tier}</span></div>
-            <div class="bp-meta">${esc(tFacilityKind(bp.kind))} · ${esc(costParts.join(' '))} · ${bp.equip_time}s</div>
+            <div class="bp-title">
+              <span>${esc(tBlueprint(bp.id))} <span class="tier-tag">T${bp.tier}</span></span>
+            </div>
+            <div class="bp-stats">${statsHtml}</div>
+            <div class="bp-meta cost-row">${costParts.join('')}</div>
           </div>
-          <button type="button" class="btn-sm" data-action="queue-bp" data-bp="${bp.id}" ${!unlocked || !affordable ? 'disabled' : ''}>
-            ${esc(unlocked ? t('ship.factory_build') : t('ship.factory_locked'))}
+          <button type="button" class="btn-sm primary icon-inline-btn" data-action="queue-bp" data-bp="${bp.id}" ${!unlocked || !affordable ? 'disabled' : ''} title="${esc(unlocked ? t('ship.factory_build') : t('ship.factory_locked'))}">
+            ${unlocked ? `${ti('circle-plus', { size: 12, color: '#4fd1c5' })}<span>${esc(t('ship.factory_build'))}</span>` : ti('lock', { size: 13 })}
           </button>
         </div>`;
       })
@@ -224,41 +498,21 @@ export function renderDrawerPanel(
     patchHtml(
       container,
       `
-      <section class="panel-block" data-key="ship-pop">
-        <div class="block-head">
-          <h3>${esc(t('ship.pop_title'))}</h3>
-          <span class="mono-val">${popPct}%</span>
-        </div>
-        <input class="range-input" type="range" min="0" max="100" step="5" value="${popPct}" data-range="pop-ratio" />
-        <div class="block-sub">${esc(
-          t('ship.pop_active', {
-            active: ship.rates.active_population.toFixed(1),
-            total: ship.population.toFixed(1),
-            perSlot: ship.rates.workers_per_slot.toFixed(1),
-          }),
-        )}</div>
-        ${ship.biomass_depleted ? `<div class="alert-banner danger" data-key="biomass-alert">${esc(t('ship.biomass_depleted'))}</div>` : ''}
-      </section>
+      ${subTabBarHtml}
 
-      <section class="panel-block" data-key="ship-slots">
+      <section class="panel-block" data-key="ship-factory-queue">
         <div class="block-head">
-          <h3>${esc(t('ship.slots_title', { used: usedSlots, total: ship.slots.length }))}</h3>
-        </div>
-        <div class="slot-grid">${slotsHtml}</div>
-      </section>
-
-      <section class="panel-block" data-key="ship-inventory">
-        <div class="block-head">
-          <h3>${esc(t('ship.inventory_title', { count: ship.inventory.length }))}</h3>
-        </div>
-        ${invHtml}
-      </section>
-
-      <section class="panel-block" data-key="ship-factory">
-        <div class="block-head">
-          <h3>${esc(t('ship.factory_title'))}</h3>
+          <h3 class="row-title-with-icon">${ti('tool', { size: 14 })}${esc(t('ship.factory_title'))}</h3>
+          <span class="mono-val">${ship.factory_queue.length}/8</span>
         </div>
         ${queueHtml}
+      </section>
+
+      <section class="panel-block" data-key="ship-factory-catalog">
+        <div class="block-head">
+          <h3>${esc(t('ship.bp_catalog'))}</h3>
+          <div class="res-filter-bar">${bpFilterHtml}</div>
+        </div>
         <div class="bp-list" data-key="bp-list">${blueprintsHtml}</div>
       </section>
     `,
@@ -266,133 +520,297 @@ export function renderDrawerPanel(
     return;
   }
 
+  /* =========================================================
+     RESEARCH (Simple Queue Slots + Scrollable Available Options + Completed Tab)
+     ========================================================= */
   if (tab === 'tech') {
-    const categories: TechCategory[] = ['extraction', 'surveillance', 'efficiency', 'blueprints'];
     const pulsarPct = Math.round(ship.rates.pulsar_bonus * 100);
+    const activeCount = Math.max(1, ship.active_projects.length);
+    const ratePerProject = ship.rates.research_rate / activeCount;
 
-    const groupsHtml = categories
-      .map((cat) => {
-        const items = catalog.techs.filter((item) => item.category === cat);
-        const cards = items
-          .map((spec) => {
-            const idx = catalog.techs.indexOf(spec);
-            const done = hasTech(ship.completed_tech_mask, spec.id, catalog);
-            const active = ship.active_projects.includes(spec.id);
-            const avail = canResearch(ship.completed_tech_mask, spec, catalog);
-            const prog = ship.tech_progress[idx] ?? 0;
-            const pct = done ? 100 : Math.min(100, Math.round((prog / Math.max(1, spec.cost)) * 100));
+    const techBadges = (spec: TechSpec): string[] => {
+      const badges: string[] = [];
+      if (spec.unlocks_gate_activation) badges.push(t('tech.gate_badge'));
+      if (spec.unlocks_blueprint) badges.push(t('tech.bp_badge', { bp: tBlueprint(spec.unlocks_blueprint) }));
+      if (spec.sensor_bonus > 0) badges.push(`+${spec.sensor_bonus} km`);
+      if (spec.fuel_efficiency_bonus > 0) badges.push(`+${Math.round(spec.fuel_efficiency_bonus * 100)}% fuel eff`);
+      if (spec.solar_refuel_bonus > 0) badges.push(`+${Math.round(spec.solar_refuel_bonus * 100)}% solar`);
+      if (spec.bio_efficiency_bonus > 0) badges.push(`+${Math.round(spec.bio_efficiency_bonus * 100)}% bio eff`);
+      if (spec.mining_bonus > 0) badges.push(`+${Math.round(spec.mining_bonus * 100)}% mining`);
+      if (spec.max_hp_bonus > 0) badges.push(`+${spec.max_hp_bonus} HP`);
+      if (spec.research_bonus > 0) badges.push(`+${Math.round(spec.research_bonus * 100)}% research`);
+      return badges;
+    };
 
-            const badges: string[] = [];
-            if (spec.unlocks_gate_activation) badges.push(t('tech.gate_badge'));
-            if (spec.unlocks_blueprint) badges.push(t('tech.bp_badge', { bp: tBlueprint(spec.unlocks_blueprint) }));
-            if (spec.sensor_bonus > 0) badges.push(`+${spec.sensor_bonus} km`);
-            if (spec.fuel_efficiency_bonus > 0) badges.push(`+${Math.round(spec.fuel_efficiency_bonus * 100)}% fuel eff`);
-            if (spec.solar_refuel_bonus > 0) badges.push(`+${Math.round(spec.solar_refuel_bonus * 100)}% solar`);
-            if (spec.bio_efficiency_bonus > 0) badges.push(`+${Math.round(spec.bio_efficiency_bonus * 100)}% bio eff`);
-            if (spec.mining_bonus > 0) badges.push(`+${Math.round(spec.mining_bonus * 100)}% mining`);
-            if (spec.max_hp_bonus > 0) badges.push(`+${spec.max_hp_bonus} HP`);
-            if (spec.research_bonus > 0) badges.push(`+${Math.round(spec.research_bonus * 100)}% research`);
+    const completedTechs = catalog.techs.filter((spec) =>
+      hasTech(ship.completed_tech_mask, spec.id, catalog),
+    );
+    const availableTechs = catalog.techs
+      .filter(
+        (spec) =>
+          canResearch(ship.completed_tech_mask, spec, catalog) &&
+          !ship.active_projects.includes(spec.id),
+      )
+      .sort((a, b) => {
+        const progA = ship.tech_progress[catalog.techs.indexOf(a)] ?? 0;
+        const progB = ship.tech_progress[catalog.techs.indexOf(b)] ?? 0;
+        if ((progA > 0) !== (progB > 0)) return progA > 0 ? -1 : 1;
+        if (a.tier !== b.tier) return a.tier - b.tier;
+        return catalog.techs.indexOf(a) - catalog.techs.indexOf(b);
+      });
 
-            const reqs: string[] = [];
-            if (spec.prereq_a && !hasTech(ship.completed_tech_mask, spec.prereq_a, catalog)) {
-              reqs.push(tTech(spec.prereq_a));
-            }
-            if (spec.prereq_b && !hasTech(ship.completed_tech_mask, spec.prereq_b, catalog)) {
-              reqs.push(tTech(spec.prereq_b));
-            }
+    const subTabBarHtml = `
+      <div class="subtab-bar tech-subtabs" data-key="tech-subtabs">
+        <button type="button" class="subtab-btn ${techSubTab === 'research' ? 'is-active' : ''}" data-action="set-tech-subtab" data-subtab="research">
+          ${ti('microscope', { size: 13 })}
+          <span>${esc(t('tech.subtab_research'))}</span>
+          <span class="subtab-count ${ship.active_projects.length > 0 ? 'is-live' : ''}">${ship.active_projects.length}/${ship.max_research_projects}</span>
+        </button>
+        <button type="button" class="subtab-btn ${techSubTab === 'completed' ? 'is-active' : ''}" data-action="set-tech-subtab" data-subtab="completed">
+          ${ti('circle-check', { size: 13 })}
+          <span>${esc(t('tech.subtab_completed'))}</span>
+          <span class="subtab-count">${completedTechs.length}/${catalog.techs.length}</span>
+        </button>
+      </div>
+    `;
 
-            return `<div class="tech-card ${done ? 'is-done' : active ? 'is-active' : avail ? '' : 'is-locked'} ${spec.unlocks_gate_activation ? 'is-special' : ''}" data-key="tech-${spec.id}">
-              <div class="tech-top">
-                <strong>${esc(tTech(spec.id))}</strong>
-                <span class="mono-val">${done ? '✓' : `${pct}%`}</span>
-              </div>
-              <div class="tech-badges">${badges.map((b) => `<span>${esc(b)}</span>`).join('')}</div>
-              ${reqs.length > 0 ? `<div class="tech-reqs" data-key="tech-reqs">${esc(t('tech.locked', { reqs: reqs.join(', ') }))}</div>` : ''}
-              <div class="mini-bar" data-key="tech-bar"><span style="width:${pct}%"></span></div>
-              ${
-                done
-                  ? ''
-                  : `<div class="tech-actions" data-key="tech-actions">
-                      <span class="muted-tiny">${prog.toFixed(0)} / ${spec.cost}</span>
-                      <button type="button" class="btn-sm ${active ? 'is-on' : 'primary'}" data-action="toggle-tech" data-tech="${spec.id}" ${!avail && !active ? 'disabled' : ''}>
-                        ${esc(active ? t('tech.stop') : t('tech.select'))}
-                      </button>
-                    </div>`
-              }
-            </div>`;
-          })
-          .join('');
+    if (techSubTab === 'completed') {
+      const doneCardsHtml =
+        completedTechs.length === 0
+          ? `<p class="muted-note tech-empty-note" data-key="tech-done-empty">${esc(t('tech.completed_empty'))}</p>`
+          : completedTechs
+              .map((spec) => {
+                const accent = TECH_CAT_ACCENTS[spec.category];
+                const catLabel = tTechCategory(spec.category);
+                const badgesHtml = techBadges(spec)
+                  .map((b) => `<span>${esc(b)}</span>`)
+                  .join('');
+                return `<div class="tech-option-card is-done ${spec.unlocks_gate_activation ? 'is-special' : ''}" style="--slot-accent:${accent}" data-key="tech-done-${spec.id}">
+                  <div class="tech-cat-tile" title="${esc(catLabel)}">
+                    ${ti(techCategoryIconName(spec.category), { size: 16, color: accent, title: catLabel })}
+                  </div>
+                  <div class="tech-card-main">
+                    <div class="tech-card-head">
+                      <span class="tech-card-name">${esc(tTech(spec.id))}</span>
+                      <span class="tier-tag">T${spec.tier}</span>
+                    </div>
+                    <div class="tech-badges">${badgesHtml}</div>
+                  </div>
+                  <span class="tech-done-mark">${ti('circle-check', { size: 16, title: t('tech.completed') })}</span>
+                </div>`;
+              })
+              .join('');
 
-        return `<section class="panel-block" data-key="tech-cat-${cat}">
-          <div class="block-head"><h3>${esc(tTechCategory(cat))}</h3></div>
-          <div class="tech-list">${cards}</div>
-        </section>`;
-      })
-      .join('');
+      patchHtml(
+        container,
+        `
+        <div class="tech-panel-layout" data-key="tech-layout">
+          ${subTabBarHtml}
+          <section class="tech-options-panel" data-key="tech-completed-panel">
+            <div class="block-head">
+              <h3 class="row-title-with-icon">${ti('circle-check', { size: 14 })}${esc(t('tech.subtab_completed'))}</h3>
+              <span class="mono-val">${completedTechs.length}/${catalog.techs.length}</span>
+            </div>
+            <div class="tech-options-scroll" data-key="tech-done-scroll">
+              ${doneCardsHtml}
+            </div>
+          </section>
+        </div>
+      `,
+      );
+      return;
+    }
+
+    // Active Queue Slots (compact rows pinned above the scrollable options list)
+    const queueSlotsHtml = Array.from({ length: Math.max(1, ship.max_research_projects) }, (_, slotIdx) => {
+      const tid = ship.active_projects[slotIdx];
+      if (!tid) {
+        return `<div class="tech-queue-slot is-idle" data-key="rslot-${slotIdx}">
+          <span class="slot-idx">${slotIdx + 1}</span>
+          ${ti('microscope', { size: 14, color: '#e6b85c' })}
+          <span class="tech-queue-idle-text">${esc(t('tech.slot_empty'))}</span>
+          <span class="muted-tiny">${esc(t('tech.slot_empty_hint'))}</span>
+        </div>`;
+      }
+      const spec = catalog.techs.find((item) => item.id === tid);
+      const tIdx = spec ? catalog.techs.indexOf(spec) : -1;
+      const prog = tIdx >= 0 ? (ship.tech_progress[tIdx] ?? 0) : 0;
+      const cost = spec?.cost ?? 1;
+      const pct = Math.min(100, Math.round((prog / Math.max(1, cost)) * 100));
+      const rem = Math.max(0, cost - prog);
+      const eta = ratePerProject > 0.01 ? t('tech.eta', { sec: Math.max(1, Math.ceil(rem / ratePerProject)) }) : '—';
+      const accent = spec ? TECH_CAT_ACCENTS[spec.category] : '#4fd1c5';
+      const catLabel = spec ? tTechCategory(spec.category) : '';
+      const catIcon = spec ? techCategoryIconName(spec.category) : 'microscope';
+
+      return `<div class="tech-queue-slot is-busy ${spec?.unlocks_gate_activation ? 'is-special' : ''}" style="--slot-accent:${accent}" data-key="rslot-${slotIdx}">
+        <div class="tech-cat-tile is-sm" title="${esc(catLabel)}">
+          ${ti(catIcon, { size: 14, color: accent, title: catLabel })}
+        </div>
+        <div class="tech-queue-main">
+          <div class="tech-queue-head">
+            <strong class="tech-card-name">${esc(tTech(tid))}</strong>
+            <span class="mono-val">${pct}% <span class="muted-tiny">· ${esc(eta)}</span></span>
+          </div>
+          <div class="queue-progress-track"><span style="width:${pct}%;background:${accent}"></span></div>
+        </div>
+        <button type="button" class="icon-chip-btn" data-action="toggle-tech" data-tech="${tid}" title="${esc(t('tech.stop'))}" aria-label="${esc(t('tech.stop'))}">
+          ${ti('circle-x', { size: 13 })}
+        </button>
+      </div>`;
+    }).join('');
+
+    // Available Next Options (unlocked, unfinished, not currently in queue slots)
+    const nextSlotDivisor = Math.min(ship.max_research_projects, ship.active_projects.length + 1);
+    const estOptionRate = ship.rates.research_rate / Math.max(1, nextSlotDivisor);
+
+    const availableCardsHtml =
+      availableTechs.length === 0
+        ? `<p class="muted-note tech-empty-note" data-key="tech-avail-empty">${esc(
+            completedTechs.length >= catalog.techs.length
+              ? t('tech.all_completed')
+              : t('tech.available_empty'),
+          )}</p>`
+        : availableTechs
+            .map((spec) => {
+              const idx = catalog.techs.indexOf(spec);
+              const prog = ship.tech_progress[idx] ?? 0;
+              const pct = Math.min(100, Math.round((prog / Math.max(1, spec.cost)) * 100));
+              const rem = Math.max(0, spec.cost - prog);
+              const eta =
+                estOptionRate > 0.01
+                  ? t('tech.eta', { sec: Math.max(1, Math.ceil(rem / estOptionRate)) })
+                  : null;
+              const accent = TECH_CAT_ACCENTS[spec.category];
+              const catLabel = tTechCategory(spec.category);
+              const badgesHtml = techBadges(spec)
+                .map((b) => `<span>${esc(b)}</span>`)
+                .join('');
+
+              return `<div class="tech-option-card ${spec.unlocks_gate_activation ? 'is-special' : ''}" style="--slot-accent:${accent}" data-key="tech-${spec.id}">
+                <div class="tech-cat-tile" title="${esc(catLabel)}">
+                  ${ti(techCategoryIconName(spec.category), { size: 16, color: accent, title: catLabel })}
+                </div>
+                <div class="tech-card-main">
+                  <div class="tech-card-head">
+                    <span class="tech-card-name">${esc(tTech(spec.id))}</span>
+                    <span class="tier-tag">T${spec.tier}</span>
+                    <span class="muted-tiny tech-card-cost">${Math.round(prog)}/${spec.cost}${eta ? ` · ${esc(eta)}` : ''}</span>
+                  </div>
+                  <div class="tech-badges">${badgesHtml}</div>
+                  ${prog > 0 ? `<div class="mini-bar" data-key="tech-bar-${spec.id}"><span style="width:${pct}%;background:${accent}"></span></div>` : ''}
+                </div>
+                <button type="button" class="btn-sm primary icon-inline-btn" data-action="toggle-tech" data-tech="${spec.id}">
+                  ${ti('player-play', { size: 12, color: '#4fd1c5' })}
+                  <span>${esc(t('tech.select'))}</span>
+                </button>
+              </div>`;
+            })
+            .join('');
 
     patchHtml(
       container,
       `
-      <section class="panel-block" data-key="tech-summary">
-        <div class="block-head">
-          <h3>${esc(t('tech.title', { active: ship.active_projects.length, max: ship.max_research_projects }))}</h3>
-          <span class="mono-val">${esc(t('tech.rate', { rate: ship.rates.research_rate.toFixed(2) }))}</span>
-        </div>
-        ${pulsarPct > 0 ? `<div class="alert-banner pulsar" data-key="pulsar-alert">${esc(t('tech.pulsar_boost', { pct: pulsarPct }))}</div>` : ''}
-      </section>
-      ${groupsHtml}
+      <div class="tech-panel-layout" data-key="tech-layout">
+        ${subTabBarHtml}
+        <section class="panel-block tech-queue-block" data-key="tech-summary">
+          <div class="block-head">
+            <h3 class="row-title-with-icon">${ti('microscope', { size: 14 })}${esc(t('tech.title', { active: ship.active_projects.length, max: ship.max_research_projects }))}</h3>
+            <div class="tech-rate-group">
+              ${pulsarPct > 0 ? `<span class="meta-pill pulsar-pill row-title-with-icon" data-key="pulsar-pill">${ti('sparkles', { size: 11 })}${esc(t('tech.pulsar_boost', { pct: pulsarPct }))}</span>` : ''}
+              <span class="mono-val">${esc(t('tech.rate', { rate: ship.rates.research_rate.toFixed(2) }))}</span>
+            </div>
+          </div>
+          <div class="tech-queue-list" data-key="rslots">${queueSlotsHtml}</div>
+        </section>
+        <section class="tech-options-panel" data-key="tech-options-panel">
+          <div class="block-head">
+            <h3>${esc(t('tech.available_title'))}</h3>
+            <span class="meta-pill">${availableTechs.length}</span>
+          </div>
+          <div class="tech-options-scroll" data-key="tech-options-scroll">
+            ${availableCardsHtml}
+          </div>
+        </section>
+      </div>
     `,
     );
     return;
   }
 
+  /* =========================================================
+     NAVIGATION (Stellaris Fleet Orders & Timeline)
+     ========================================================= */
   if (tab === 'nav') {
     const preview = view.route_preview;
     const stopsHtml =
       ship.route.length === 0
         ? `<p class="muted-note" data-key="route-empty">${esc(t('nav.route_empty'))}</p>`
-        : `<div class="route-list" data-key="route-list">${ship.route
+        : `<div class="route-timeline" data-key="route-list">${ship.route
             .map(
               (stop, idx) => `<div class="route-row" data-key="route-${idx}">
                 <span class="slot-idx">${idx + 1}</span>
+                ${ti(routeStopIconName(stop.kind), { size: 14 })}
                 <span class="route-label">${esc(formatRouteStop(stop, view))}</span>
-                <button type="button" class="chip-btn" data-action="remove-stop" data-index="${idx}">×</button>
+                <button type="button" class="icon-chip-btn" data-action="remove-stop" data-index="${idx}" title="${esc(t('ship.factory_cancel'))}" aria-label="${esc(t('ship.factory_cancel'))}">
+                  ${ti('circle-x', { size: 14 })}
+                </button>
               </div>`,
             )
             .join('')}</div>`;
+
+    const speedPresets = [
+      { label: t('nav.preset_eco'), speed: 56 },
+      { label: t('nav.preset_std'), speed: 104 },
+      { label: t('nav.preset_burn'), speed: 152 },
+    ];
+    const presetsHtml = speedPresets
+      .map(
+        (p) => `<button type="button" class="horizon-btn ${Math.abs(ship.cruise_speed - p.speed) <= 8 ? 'is-active' : ''}" data-action="set-speed-preset" data-speed="${p.speed}">${esc(p.label)}</button>`,
+      )
+      .join('');
 
     patchHtml(
       container,
       `
       <section class="panel-block" data-key="nav-ctrl">
         <div class="block-head">
-          <h3>${esc(t('nav.title'))}</h3>
+          <h3 class="row-title-with-icon">${ti('compass', { size: 14 })}${esc(t('nav.title'))}</h3>
           <span class="meta-pill ${ship.nav_mode === 'autopilot' ? 'cyan' : ''}">
             ${esc(ship.nav_mode === 'autopilot' ? t('nav.mode_autopilot') : t('nav.mode_manual'))}
           </span>
         </div>
 
-        <label class="range-label">
+        <div class="range-label">
           <span>${esc(t('nav.cruise_speed'))}</span>
-          <span class="mono-val">${Math.round(ship.cruise_speed)} km/s</span>
-        </label>
+          <div class="row-title-with-icon">
+            <span class="mono-val">${Math.round(ship.cruise_speed)} km/s</span>
+            <div class="horizon-group">${presetsHtml}</div>
+          </div>
+        </div>
         <input class="range-input" type="range" min="42" max="158" step="4" value="${Math.round(ship.cruise_speed)}" data-range="cruise-speed" />
 
-        <div class="metric-box ${preview.runs_out_of_fuel ? 'is-warn' : ''}">
-          <span>${esc(t('nav.fuel_est'))}</span>
-          <strong>${esc(
-            preview.runs_out_of_fuel
-              ? t('nav.fuel_warn', {
-                  cost: preview.estimated_fuel_cost.toFixed(1),
-                  eta: preview.estimated_time.toFixed(0),
-                })
-              : t('nav.fuel_ok', {
-                  cost: preview.estimated_fuel_cost.toFixed(1),
-                  eta: preview.estimated_time.toFixed(0),
-                }),
-          )}</strong>
+        <div class="nav-metrics-grid">
+          <div class="metric-card ${preview.runs_out_of_fuel ? 'is-warn' : ''}">
+            <span class="metric-card-lbl">${ti('flame', { size: 12 })}${esc(t('nav.fuel_est'))}</span>
+            <strong>${esc(
+              preview.runs_out_of_fuel
+                ? t('nav.fuel_warn', {
+                    cost: preview.estimated_fuel_cost.toFixed(1),
+                    eta: preview.estimated_time.toFixed(0),
+                  })
+                : t('nav.fuel_ok', {
+                    cost: preview.estimated_fuel_cost.toFixed(1),
+                    eta: preview.estimated_time.toFixed(0),
+                  }),
+            )}</strong>
+          </div>
+          <div class="metric-card ${preview.fuel_after < ship.caps.fuel * 0.18 ? 'is-warn' : ''}">
+            <span class="metric-card-lbl">${ti('gauge', { size: 12 })}${esc(t('nav.fuel_after'))}</span>
+            <strong>${preview.fuel_after.toFixed(1)} <span class="tel-sub">/${Math.round(ship.caps.fuel)}</span></strong>
+          </div>
         </div>
-        ${preview.impact_hazard ? `<div class="alert-banner danger" data-key="hazard-alert">${esc(t('nav.hazard_warn'))}</div>` : ''}
+        ${preview.impact_hazard ? `<div class="alert-banner danger row-title-with-icon" data-key="hazard-alert">${ti('alert-triangle', { size: 15 })}${esc(t('nav.hazard_warn'))}</div>` : ''}
       </section>
 
       <section class="panel-block" data-key="nav-route">
@@ -400,7 +818,7 @@ export function renderDrawerPanel(
           <h3>${esc(t('nav.route_stops', { count: ship.route.length }))}</h3>
           ${
             ship.route.length > 0
-              ? `<button type="button" class="chip-btn" data-key="clear-route-btn" data-action="clear-route">${esc(t('nav.clear_route'))}</button>`
+              ? `<button type="button" class="icon-chip-btn" data-key="clear-route-btn" data-action="clear-route" title="${esc(t('nav.clear_route'))}" aria-label="${esc(t('nav.clear_route'))}">${ti('trash', { size: 14 })}</button>`
               : ''
           }
         </div>
@@ -411,6 +829,9 @@ export function renderDrawerPanel(
     return;
   }
 
+  /* =========================================================
+     COMBAT (Stellaris Fire Control, Battery Grid & Contacts)
+     ========================================================= */
   if (tab === 'combat') {
     const lockedContact = view.contacts.find((c) => c.id === ship.target_ship);
     const weaponRows: string[] = [];
@@ -423,18 +844,20 @@ export function renderDrawerPanel(
       const cd = ship.weapon_cooldowns[i] ?? 0;
       const pct = cd <= 0 ? 100 : Math.max(0, Math.round((1 - cd / spec.weapon.cooldown) * 100));
       if (spec.kind === 'mine_launcher' && slot.enabled && cd <= 0) hasReadyMine = true;
+      const accent = FACILITY_ACCENTS[spec.kind];
 
-      weaponRows.push(`<div class="weapon-row" data-key="weapon-${i}">
-        <div class="weapon-main">
-          <div class="weapon-title">
-            <strong>${esc(tBlueprint(slot.module.blueprint))}</strong>
-            <span class="mono-val">${cd <= 0 ? esc(t('combat.ready')) : `${cd.toFixed(1)}s`}</span>
-          </div>
-          <div class="mini-bar"><span style="width:${pct}%"></span></div>
+      weaponRows.push(`<div class="weapon-card ${slot.enabled ? '' : 'is-off'}" style="--slot-accent:${accent}" data-key="weapon-${i}">
+        <div class="weapon-title">
+          <strong class="row-title-with-icon">${ti(facilityIconName(spec.kind), { size: 14 })}${esc(tBlueprint(slot.module.blueprint))}</strong>
+          <button type="button" class="icon-chip-btn ${slot.enabled ? 'is-on' : ''}" data-action="toggle-slot" data-slot="${i}" data-enabled="${slot.enabled ? '0' : '1'}" title="${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}" aria-label="${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}">
+            ${ti(slot.enabled ? 'toggle-right' : 'toggle-left', { size: 15 })}
+          </button>
         </div>
-        <button type="button" class="chip-btn ${slot.enabled ? 'is-on' : ''}" data-action="toggle-slot" data-slot="${i}" data-enabled="${slot.enabled ? '0' : '1'}">
-          ${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}
-        </button>
+        <div class="weapon-sub">
+          <span>${Math.round(spec.weapon.range)}km · ${Math.round(spec.weapon.damage)} dmg</span>
+          <span class="mono-val">${cd <= 0 ? ti('circle-check', { size: 13, title: t('combat.ready') }) : `${cd.toFixed(1)}s`}</span>
+        </div>
+        <div class="mini-bar"><span style="width:${pct}%;background:${accent}"></span></div>
       </div>`);
     });
 
@@ -445,32 +868,41 @@ export function renderDrawerPanel(
             .map((c) => {
               const dist = Math.hypot(c.pos.x - ship.pos.x, c.pos.y - ship.pos.y);
               const locked = ship.target_ship === c.id;
-              return `<div class="contact-card ${locked ? 'is-locked-target' : ''}" data-key="contact-${c.id}">
+              const hpPct = Math.max(0, Math.min(100, Math.round((c.hp / Math.max(1, c.max_hp)) * 100)));
+              return `<div class="contact-card ${locked ? 'is-locked-target' : ''}" style="--slot-accent:${esc(c.color)}" data-key="contact-${c.id}">
                 <div class="contact-top">
                   <span class="civ-dot" style="background:${esc(c.color)}"></span>
                   <strong>${esc(c.name)}</strong>
                   <span class="mono-val">${Math.round(dist)} km</span>
                 </div>
                 <div class="contact-meta">
-                  <span>HP ${Math.round(c.hp)}/${Math.round(c.max_hp)}</span>
+                  <span class="cost-chip">${ti('shield-half', { size: 12, color: hpPct < 35 ? '#ef6c72' : '#5ce0a0' })}${Math.round(c.hp)}/${Math.round(c.max_hp)}</span>
                   ${c.personality ? `<span data-key="pers">${esc(tPersonality(c.personality))}</span>` : ''}
-                  ${c.exposed_by_pulsar ? `<span class="pulsar-tag" data-key="pulsar">${esc(t('combat.pulsar_tag'))}</span>` : ''}
+                  ${c.exposed_by_pulsar ? `<span class="pulsar-tag row-title-with-icon" data-key="pulsar">${ti('sparkles', { size: 12 })}${esc(t('combat.pulsar_tag'))}</span>` : ''}
                 </div>
+                <div class="mini-bar"><span style="width:${hpPct}%;background:${hpPct < 35 ? '#ef6c72' : '#5ce0a0'}"></span></div>
                 <div class="contact-actions">
-                  <button type="button" class="btn-sm ${locked ? 'danger' : 'primary'}" data-action="lock-target" data-ship="${c.id}">${esc(t('combat.lock'))}</button>
-                  <button type="button" class="btn-sm" data-action="follow-ship" data-ship="${c.id}">${esc(t('combat.follow'))}</button>
+                  <button type="button" class="btn-sm icon-inline-btn ${locked ? 'danger' : 'primary'}" data-action="lock-target" data-ship="${c.id}">
+                    ${ti('target', { size: 12, color: locked ? '#ef6c72' : '#4fd1c5' })}
+                    <span>${esc(t('combat.lock'))}</span>
+                  </button>
+                  <button type="button" class="btn-sm icon-inline-btn" data-action="follow-ship" data-ship="${c.id}">
+                    ${ti('navigation', { size: 12 })}
+                    <span>${esc(t('combat.follow'))}</span>
+                  </button>
                 </div>
               </div>`;
             })
             .join('')}</div>`;
 
+    const jamPct = Math.round(ship.drone_jamming * 100);
     patchHtml(
       container,
       `
       <section class="panel-block" data-key="combat-ctrl">
         <div class="block-head">
-          <h3>${esc(t('combat.title'))}</h3>
-          <span class="meta-pill">${esc(t('combat.jamming', { pct: Math.round(ship.drone_jamming * 100) }))}</span>
+          <h3 class="row-title-with-icon">${ti('target', { size: 14 })}${esc(t('combat.title'))}</h3>
+          <span class="meta-pill cyan">${ti('radar', { size: 11 })} ${jamPct}%</span>
         </div>
 
         <label class="toggle-row">
@@ -478,8 +910,11 @@ export function renderDrawerPanel(
           <span>${esc(t('combat.auto_engage'))}</span>
         </label>
 
-        <div class="metric-box">
-          <span>${esc(lockedContact ? t('combat.target_locked', { name: lockedContact.name }) : t('combat.target_none'))}</span>
+        <div class="metric-box ${lockedContact ? 'is-target-box' : ''}">
+          <span class="row-title-with-icon">
+            ${lockedContact ? `<span class="civ-dot" style="background:${esc(lockedContact.color)}"></span>` : ''}
+            ${esc(lockedContact ? t('combat.target_locked', { name: lockedContact.name }) : t('combat.target_none'))}
+          </span>
           ${
             ship.target_ship !== null
               ? `<button type="button" class="chip-btn" data-key="clear-target-btn" data-action="clear-target">${esc(t('combat.clear_target'))}</button>`
@@ -491,9 +926,12 @@ export function renderDrawerPanel(
       <section class="panel-block" data-key="combat-weapons">
         <div class="block-head">
           <h3>${esc(t('combat.weapons_title'))}</h3>
-          <button type="button" class="btn-sm primary" data-action="deploy-mine" ${hasReadyMine ? '' : 'disabled'}>${esc(t('combat.deploy_mine'))}</button>
+          <button type="button" class="btn-sm primary icon-inline-btn" data-action="deploy-mine" ${hasReadyMine ? '' : 'disabled'}>
+            ${ti('bomb', { size: 13 })}
+            <span>${esc(t('combat.deploy_mine'))}</span>
+          </button>
         </div>
-        ${weaponRows.length > 0 ? `<div class="weapon-list" data-key="weapon-list">${weaponRows.join('')}</div>` : `<p class="muted-note" data-key="weapons-empty">${esc(t('combat.no_weapons'))}</p>`}
+        ${weaponRows.length > 0 ? `<div class="weapon-grid" data-key="weapon-list">${weaponRows.join('')}</div>` : `<p class="muted-note" data-key="weapons-empty">${esc(t('combat.no_weapons'))}</p>`}
       </section>
 
       <section class="panel-block" data-key="combat-contacts">
@@ -507,15 +945,25 @@ export function renderDrawerPanel(
     return;
   }
 
-  // Log & Civilizations tab
-  const civsHtml = view.civs
+  /* =========================================================
+     EMPIRE & SITUATION LOG
+     ========================================================= */
+  const sortedCivs = [...view.civs].sort((a, b) => {
+    const rank = (c: typeof a) => (c.is_self ? 0 : c.extracted ? 1 : c.alive ? 2 : 3);
+    return rank(a) - rank(b);
+  });
+  const civsHtml = sortedCivs
     .map((c) => {
       const stateText = c.extracted ? t('log.extracted') : c.alive ? t('log.alive') : t('log.destroyed');
-      const cls = c.extracted ? 'cyan' : c.alive ? '' : 'danger';
-      return `<div class="civ-row" data-key="civ-${c.id}">
+      const statusIcon = c.extracted
+        ? ti('sparkles', { size: 15, color: '#4fd1c5', title: stateText })
+        : c.alive
+          ? ti('circle-check', { size: 15, color: '#5ce0a0', title: stateText })
+          : ti('skull', { size: 15, color: '#ef6c72', title: stateText });
+      return `<div class="civ-row ${c.alive ? '' : 'is-dead'}" style="--slot-accent:${esc(c.color)}" data-key="civ-${c.id}">
         <span class="civ-dot" style="background:${esc(c.color)}"></span>
         <span class="civ-name">${esc(c.name)}</span>
-        <span class="meta-pill ${cls}">${esc(stateText)}</span>
+        ${statusIcon}
       </div>`;
     })
     .join('');
@@ -523,22 +971,29 @@ export function renderDrawerPanel(
   const eventsHtml = [...view.events]
     .reverse()
     .map(
-      (ev, revIdx) => `<div class="event-row" data-key="ev-${view.events.length - 1 - revIdx}">
+      (ev, revIdx) => `<div class="event-row tone-${eventTone(ev.kind)}" data-key="ev-${view.events.length - 1 - revIdx}">
         <span class="mono-val">${formatTime(ev.time)}</span>
+        ${ti(eventIconName(ev.kind), { size: 13 })}
         <span>${esc(formatEventText(ev))}</span>
       </div>`,
     )
     .join('');
 
+  const aliveCount = view.civs.filter((c) => c.alive && !c.extracted).length;
   patchHtml(
     container,
     `
     <section class="panel-block" data-key="log-civs">
-      <div class="block-head"><h3>${esc(t('log.civs_title'))}</h3></div>
+      <div class="block-head">
+        <h3 class="row-title-with-icon">${ti('flag', { size: 14 })}${esc(t('log.civs_title'))}</h3>
+        <span class="mono-val">${aliveCount}/${view.civs.length}</span>
+      </div>
       <div class="civ-list">${civsHtml}</div>
     </section>
     <section class="panel-block" data-key="log-events">
-      <div class="block-head"><h3>${esc(t('log.title'))}</h3></div>
+      <div class="block-head">
+        <h3 class="row-title-with-icon">${ti('world', { size: 14 })}${esc(t('log.title'))}</h3>
+      </div>
       <div class="event-list">${eventsHtml || '<p class="muted-note" data-key="events-empty">—</p>'}</div>
     </section>
   `,
@@ -569,9 +1024,10 @@ export function renderContextInspector(
       el,
       `
       <div class="inspect-head" data-key="inspect-head">
+        ${ti(s.is_pulsar ? 'sparkles' : 'sun', { size: 16 })}
         <strong>${esc(s.name)}</strong>
         <span class="mono-val">${Math.round(dist)} km</span>
-        <button type="button" class="close-x" data-action="close-inspect">×</button>
+        <button type="button" class="close-x" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 15, color: '#9ab0c9' })}</button>
       </div>
       <p class="inspect-desc" data-key="inspect-desc">${esc(s.is_pulsar ? t('inspect.star_pulsar') : t('inspect.star_normal'))}</p>
       <div class="inspect-actions" data-key="inspect-actions-star">
@@ -595,9 +1051,10 @@ export function renderContextInspector(
       el,
       `
       <div class="inspect-head" data-key="inspect-head">
+        ${ti(p.kind === 'habitable' ? 'leaf' : p.kind === 'rocky' ? 'diamond' : 'world', { size: 16 })}
         <strong>${esc(p.name)}</strong>
         <span class="mono-val">${Math.round(dist)} km</span>
-        <button type="button" class="close-x" data-action="close-inspect">×</button>
+        <button type="button" class="close-x" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 15, color: '#9ab0c9' })}</button>
       </div>
       <p class="inspect-desc" data-key="inspect-desc">${esc(tPlanetKind(p.kind))}</p>
       <div class="inspect-actions" data-key="inspect-actions-planet">
@@ -626,9 +1083,10 @@ export function renderContextInspector(
       el,
       `
       <div class="inspect-head" data-key="inspect-head">
+        ${ti('aperture', { size: 16, color: g.status?.state === 'active' ? '#5ce0a0' : ICON_COLORS.aperture })}
         <strong>${esc(g.name)}</strong>
         <span class="mono-val">${Math.round(dist)} km</span>
-        <button type="button" class="close-x" data-action="close-inspect">×</button>
+        <button type="button" class="close-x" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 15, color: '#9ab0c9' })}</button>
       </div>
       <p class="inspect-desc" data-key="inspect-desc">${esc(desc)}</p>
       <div class="inspect-actions" data-key="inspect-actions-gate">
@@ -651,9 +1109,10 @@ export function renderContextInspector(
       el,
       `
       <div class="inspect-head" data-key="inspect-head">
+        ${ti('target', { size: 16 })}
         <strong>${esc(c.name)}</strong>
-        <span class="mono-val">${Math.round(dist)} km · HP ${Math.round(c.hp)}/${Math.round(c.max_hp)}</span>
-        <button type="button" class="close-x" data-action="close-inspect">×</button>
+        <span class="mono-val cost-row">${Math.round(dist)} km <span class="cost-chip">${ti('shield-half', { size: 12 })}${Math.round(c.hp)}/${Math.round(c.max_hp)}</span></span>
+        <button type="button" class="close-x" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 15, color: '#9ab0c9' })}</button>
       </div>
       <p class="inspect-desc" data-key="inspect-desc">${esc(c.personality ? tPersonality(c.personality) : 'Civilization')}</p>
       <div class="inspect-actions" data-key="inspect-actions-contact">
@@ -676,18 +1135,17 @@ export function renderContextInspector(
       el,
       `
       <div class="inspect-head" data-key="inspect-head">
+        ${ti('package', { size: 16 })}
         <strong>${esc(d.original_ship_name)}</strong>
         <span class="mono-val">${Math.round(dist)} km</span>
-        <button type="button" class="close-x" data-action="close-inspect">×</button>
+        <button type="button" class="close-x" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 15, color: '#9ab0c9' })}</button>
       </div>
-      <p class="inspect-desc" data-key="inspect-desc">${esc(
-        t('inspect.debris_info', {
-          f: Math.round(d.resources.fuel),
-          b: Math.round(d.resources.biomass),
-          m: Math.round(d.resources.mineral),
-          mod: d.module_count,
-        }),
-      )}</p>
+      <div class="inspect-desc cost-row" data-key="inspect-desc">
+        <span class="cost-chip">${ti('flame', { size: 12 })}${Math.round(d.resources.fuel)}</span>
+        <span class="cost-chip">${ti('leaf', { size: 12 })}${Math.round(d.resources.biomass)}</span>
+        <span class="cost-chip">${ti('diamond', { size: 12 })}${Math.round(d.resources.mineral)}</span>
+        <span class="cost-chip">${ti('package', { size: 12 })}${d.module_count}</span>
+      </div>
       <div class="inspect-actions" data-key="inspect-actions-debris">
         <button type="button" class="btn-sm primary" data-action="order-loot" data-id="${d.id}">${esc(t('inspect.loot_debris'))}</button>
       </div>
@@ -772,6 +1230,11 @@ export function bindPanelActions(
         cb.send({ type: 'set_route', stops: next });
         break;
       }
+      case 'set-speed-preset': {
+        const spd = Number(btn.dataset['speed']);
+        if (Number.isFinite(spd)) cb.send({ type: 'set_cruise_speed', speed: spd });
+        break;
+      }
       case 'lock-target': {
         const sid = Number(btn.dataset['ship']);
         const next = view.self_ship.target_ship === sid ? null : sid;
@@ -823,6 +1286,33 @@ export function bindPanelActions(
       case 'order-loot': {
         const id = Number(btn.dataset['id']);
         cb.send({ type: 'set_route', stops: [{ kind: 'loot_debris', debris_id: id }] });
+        break;
+      }
+      case 'set-res-focus': {
+        const focus = btn.dataset['focus'] as ResourceFocus | undefined;
+        if (focus && cb.setResourceFocus) cb.setResourceFocus(focus);
+        break;
+      }
+      case 'set-res-horizon': {
+        const h = Number(btn.dataset['horizon']);
+        if ((h === 60 || h === 120 || h === 300) && cb.setResourceHorizon) {
+          cb.setResourceHorizon(h);
+        }
+        break;
+      }
+      case 'set-ship-subtab': {
+        const st = btn.dataset['subtab'] as ShipSubTab | undefined;
+        if (st && cb.setShipSubTab) cb.setShipSubTab(st);
+        break;
+      }
+      case 'set-bp-filter': {
+        const f = btn.dataset['bpFilter'] as BlueprintFilter | undefined;
+        if (f && cb.setBlueprintFilter) cb.setBlueprintFilter(f);
+        break;
+      }
+      case 'set-tech-subtab': {
+        const st = btn.dataset['subtab'] as TechSubTab | undefined;
+        if (st && cb.setTechSubTab) cb.setTechSubTab(st);
         break;
       }
     }

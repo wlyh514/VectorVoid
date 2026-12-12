@@ -17,14 +17,21 @@ import type {
   StaticCatalog,
 } from './protocol.ts';
 import { createStarChart } from './render/chart.ts';
+import { createAlertTray, type AlertAction } from './ui/alerts.ts';
+import { hydrateTablerIcons, setIconSlot } from './ui/icons.ts';
 import {
   bindPanelActions,
   formatSigned,
   formatTime,
   renderContextInspector,
-  renderDrawerPanel,
-  type DrawerTab,
+  type BlueprintFilter,
+  type PanelUiState,
+  type ShipSubTab,
+  type TechSubTab,
+  type WindowId,
 } from './ui/panels.ts';
+import type { ProjectionHorizon, ResourceFocus } from './ui/resourceCharts.ts';
+import { createWindowManager, WINDOW_ORDER } from './ui/windowManager.ts';
 
 const SIM_HZ = 60;
 const SIM_DT = 1 / SIM_HZ;
@@ -39,9 +46,9 @@ const $ = <T extends HTMLElement>(id: string): T => {
 const canvas = $<HTMLCanvasElement>('chart');
 const chart = createStarChart(canvas);
 
-const drawer = $<HTMLElement>('command-drawer');
-const drawerBody = $<HTMLElement>('drawer-body');
-const drawerToggleBtn = $<HTMLButtonElement>('drawer-toggle-btn');
+const dockNav = $<HTMLElement>('dock-nav');
+const windowLayer = $<HTMLElement>('window-layer');
+const alertTrayEl = $<HTMLElement>('alert-tray');
 const contextInspector = $<HTMLElement>('context-inspector');
 const vectorLegend = $<HTMLElement>('vector-legend');
 const endOverlay = $<HTMLElement>('end-overlay');
@@ -61,8 +68,12 @@ let catalog: StaticCatalog | null = null;
 let latestView: PlayerView | null = null;
 let unsubSnapshot: (() => void) | null = null;
 
-let activeTab: DrawerTab = 'ship';
 let selectedSlot: number | null = null;
+let resourceFocus: ResourceFocus = 'all';
+let resourceHorizon: ProjectionHorizon = 120;
+let shipSubTab: ShipSubTab = 'modules';
+let blueprintFilter: BlueprintFilter = 'all';
+let techSubTab: TechSubTab = 'research';
 let selection: ChartSelection = { kind: 'none' };
 let showVectors = false;
 let activePanelPointer = false;
@@ -78,15 +89,15 @@ let lastConfig: MatchConfig = {
 let lastKernelMode: KernelMode = 'wasm';
 let lastRemoteUrl = 'ws://localhost:8787/ws';
 
-function applyStaticTranslations(): void {
-  document.title = t('app.title');
-  document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => {
-    const key = el.dataset['i18n'] as MessageKey | undefined;
-    if (key) el.textContent = t(key);
-  });
-  $('locale-btn').textContent = getLocale() === 'en' ? 'EN' : '中文';
-  $('kernel-btn').textContent =
-    lastKernelMode === 'wasm' ? t('kernel.local') : t('kernel.remote');
+function getUiState(): PanelUiState {
+  return {
+    selectedSlot,
+    resourceFocus,
+    resourceHorizon,
+    shipSubTab,
+    blueprintFilter,
+    techSubTab,
+  };
 }
 
 function sendCommand(cmd: Command): void {
@@ -107,9 +118,100 @@ function sendCommand(cmd: Command): void {
   forceRefreshPanels();
 }
 
+const panelCallbacks = {
+  send: sendCommand,
+  selectSlot(idx: number | null) {
+    selectedSlot = idx;
+    forceRefreshPanels();
+  },
+  getSelectedSlot: () => selectedSlot,
+  clearSelection() {
+    selection = { kind: 'none' };
+    if (latestView) renderContextInspector(contextInspector, selection, latestView);
+  },
+  setResourceFocus(focus: ResourceFocus) {
+    resourceFocus = focus;
+    forceRefreshPanels();
+  },
+  setResourceHorizon(horizon: ProjectionHorizon) {
+    resourceHorizon = horizon;
+    forceRefreshPanels();
+  },
+  setShipSubTab(tab: ShipSubTab) {
+    shipSubTab = tab;
+    forceRefreshPanels();
+  },
+  setBlueprintFilter(filter: BlueprintFilter) {
+    blueprintFilter = filter;
+    forceRefreshPanels();
+  },
+  setTechSubTab(tab: TechSubTab) {
+    techSubTab = tab;
+    forceRefreshPanels();
+  },
+};
+
+const alertTray = createAlertTray(alertTrayEl, (action: AlertAction) => {
+  switch (action.kind) {
+    case 'open-window':
+      winMgr.open(action.windowId);
+      break;
+    case 'open-resources':
+      resourceFocus = action.focus;
+      winMgr.open('resources');
+      break;
+    case 'open-ship':
+      shipSubTab = action.subTab;
+      winMgr.open('ship');
+      break;
+    case 'open-nav-center':
+      chart.centerOnShip();
+      winMgr.open('nav');
+      break;
+  }
+  forceRefreshPanels();
+});
+
+const winMgr = createWindowManager({
+  dockEl: dockNav,
+  layerEl: windowLayer,
+  getView: () => latestView,
+  callbacks: panelCallbacks,
+  onPointerActive: (active) => {
+    activePanelPointer = active;
+  },
+  onLayoutChange: () => {
+    forceRefreshPanels();
+  },
+});
+
+function applyStaticTranslations(): void {
+  document.title = t('app.title');
+  document.querySelectorAll<HTMLElement>('[data-i18n]').forEach((el) => {
+    const key = el.dataset['i18n'] as MessageKey | undefined;
+    if (key) el.textContent = t(key);
+  });
+  document.querySelectorAll<HTMLElement>('[data-i18n-title]').forEach((el) => {
+    const key = el.dataset['i18nTitle'] as MessageKey | undefined;
+    if (key) el.title = t(key);
+  });
+  $('locale-label').textContent = getLocale() === 'en' ? 'EN' : '中文';
+  $('kernel-label').textContent =
+    lastKernelMode === 'wasm' ? t('kernel.local') : t('kernel.remote');
+  setIconSlot(
+    $('kernel-icon-slot'),
+    'server',
+    14,
+    lastKernelMode === 'wasm' ? '#4fd1c5' : '#b38cf7',
+  );
+  winMgr.refreshLabels();
+}
+
 function forceRefreshPanels(): void {
   if (!latestView || !catalog) return;
-  renderDrawerPanel(drawerBody, activeTab, latestView, catalog, selectedSlot);
+  winMgr.renderOpenWindows(latestView, catalog, getUiState());
+  winMgr.syncDockBadges(latestView);
+  alertTray.update(latestView, catalog);
   renderContextInspector(contextInspector, selection, latestView);
   updateHud(latestView);
   lastPanelRenderAt = performance.now();
@@ -118,7 +220,7 @@ function forceRefreshPanels(): void {
 function updateHud(view: PlayerView): void {
   const s = view.self_ship;
 
-  // Masthead status
+  // Match status & clock cluster
   const statusPill = $('match-status-pill');
   statusPill.dataset['phase'] = view.match_state.phase;
   const statusText =
@@ -129,32 +231,40 @@ function updateHud(view: PlayerView): void {
         : view.match_state.phase === 'extracted'
           ? t('status.extracted')
           : t('status.defeated');
-  $('match-status-text').textContent = statusText;
+  statusPill.title = `${statusText} · ${formatTime(view.time)}`;
   $('match-clock').textContent = formatTime(view.time);
 
-  const wallEl = $('wall-readout');
+  const wallPill = $('wall-pill');
   const wallDist = Math.min(
     s.pos.x - view.walls.min_x,
     view.walls.max_x - s.pos.x,
     s.pos.y - view.walls.min_y,
     view.walls.max_y - s.pos.y,
   );
-  wallEl.textContent = view.walls.active
+  const wallAlert = s.taking_wall_damage || wallDist < 420;
+  $('wall-readout').textContent = view.walls.active ? `${Math.round(wallDist)} km` : '—';
+  wallPill.title = view.walls.active
     ? `${t('status.wall_closing')} (${Math.round(wallDist)} km)`
     : t('status.wall_grace');
-  wallEl.classList.toggle('is-alert', s.taking_wall_damage || wallDist < 420);
+  wallPill.classList.toggle('is-alert', wallAlert);
+  setIconSlot($('wall-icon'), 'barrier-block', 13, wallAlert ? '#ef6c72' : '#f2b66d');
 
   const aliveCount = view.civs.filter((c) => c.alive && !c.extracted).length;
-  $('civs-readout').textContent = t('status.civs_alive', {
+  $('civs-readout').textContent = `${aliveCount}/${view.civs.length}`;
+  $('civs-pill').title = t('status.civs_alive', {
     alive: aliveCount,
     total: view.civs.length,
   });
 
   // Pause icon
-  $('pause-icon').setAttribute(
-    'd',
-    view.match_state.phase === 'paused' ? 'M8 5.5 19 12 8 18.5Z' : 'M8 5v14M16 5v14',
+  const isPaused = view.match_state.phase === 'paused';
+  setIconSlot(
+    $('pause-icon-slot'),
+    isPaused ? 'player-play' : 'player-pause',
+    13,
+    isPaused ? '#5ce0a0' : '#e6b85c',
   );
+  $('pause-btn').title = `${isPaused ? t('action.resume') : t('action.pause')} (Space)`;
 
   // Nearest star badge + live activity indicator
   let nearestStar = view.stars[0];
@@ -168,7 +278,12 @@ function updateHud(view: PlayerView): void {
   }
   if (nearestStar) {
     $('nearest-star-name').textContent = `${nearestStar.name} (${Math.round(bestD)} km)`;
-    $('nearest-star-dot').style.background = nearestStar.is_pulsar ? '#b794ff' : '#f7be7c';
+    setIconSlot(
+      $('nearest-star-icon'),
+      nearestStar.is_pulsar ? 'sparkles' : 'sun',
+      16,
+      nearestStar.is_pulsar ? '#b38cf7' : '#f2b66d',
+    );
   }
   const activityParts: string[] = [];
   if (s.rates.refueling_star !== null) activityParts.push(`${t('telemetry.fuel')} +`);
@@ -183,21 +298,22 @@ function updateHud(view: PlayerView): void {
   if (s.rates.docking_gate !== null) activityParts.push('Warp Gate');
   $('status-activity').textContent = activityParts.join(' · ');
 
-  // Coordinates
+  // Coordinates & Speed
   const fx = `${s.pos.x >= 0 ? '+' : '-'}${String(Math.round(Math.abs(s.pos.x))).padStart(4, '0')}`;
   const fy = `${s.pos.y >= 0 ? '+' : '-'}${String(Math.round(Math.abs(s.pos.y))).padStart(4, '0')}`;
   $('coords').textContent = `${fx} / ${fy}`;
 
-  // Telemetry readouts
   const speed = Math.hypot(s.vel.x, s.vel.y);
+  $('tel-speed').textContent = speed.toFixed(0);
+  $('bar-power').style.width = `${Math.round(s.engine_power * 100)}%`;
+
+  // Top Ribbon Hull + Resource Readouts
   $('tel-hull').textContent = String(Math.ceil(s.hp));
   $('tel-hull-max').textContent = `/${Math.round(s.max_hp)}`;
   const hullPct = Math.max(0, Math.min(100, (s.hp / Math.max(1, s.max_hp)) * 100));
   $('bar-hull').style.width = `${hullPct}%`;
   $('bar-hull').parentElement?.classList.toggle('is-low', hullPct < 35);
-
-  $('tel-speed').textContent = speed.toFixed(0);
-  $('bar-power').style.width = `${Math.round(s.engine_power * 100)}%`;
+  setIconSlot($('hull-icon'), 'shield-half', 14, hullPct < 35 ? '#ef6c72' : '#5ce0a0');
 
   $('tel-fuel').textContent = s.resources.fuel.toFixed(0);
   $('tel-fuel-cap').textContent = `/${Math.round(s.caps.fuel)}`;
@@ -217,6 +333,8 @@ function updateHud(view: PlayerView): void {
   $('tel-pop').textContent = s.rates.active_population.toFixed(0);
   $('tel-pop-cap').textContent = `/${s.population.toFixed(0)}`;
   $('bar-pop').style.width = `${Math.min(100, (s.population / Math.max(1, s.max_population)) * 100)}%`;
+
+  $('tel-sci').textContent = `+${s.rates.research_rate.toFixed(1)}/s`;
 
   // End-of-match overlay
   const ms = view.match_state;
@@ -245,7 +363,7 @@ function updateHud(view: PlayerView): void {
 }
 
 function setRate(el: HTMLElement, value: number): void {
-  el.textContent = `${formatSigned(value)}/s`;
+  el.textContent = `${formatSigned(value)}`;
   el.classList.toggle('pos', value > 0.05);
   el.classList.toggle('neg', value < -0.05);
 }
@@ -266,6 +384,7 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
   lastRemoteUrl = remoteUrl;
   selection = { kind: 'none' };
   selectedSlot = null;
+  alertTray.resetDismissed();
   activePanelPointer = false;
   refreshOnNextSnapshot = false;
 
@@ -282,31 +401,15 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
   forceRefreshPanels();
 }
 
-// Wire panel & context inspector interactions
-const panelCallbacks = {
-  send: sendCommand,
-  selectSlot(idx: number | null) {
-    selectedSlot = idx;
-    forceRefreshPanels();
-  },
-  getSelectedSlot: () => selectedSlot,
-  clearSelection() {
-    selection = { kind: 'none' };
-    renderContextInspector(contextInspector, selection, latestView!);
-  },
-};
-
-bindPanelActions(drawerBody, () => latestView, panelCallbacks);
+// Wire context inspector interactions
 bindPanelActions(contextInspector, () => latestView, panelCallbacks);
 
-const markPanelPointerDown = () => {
-  activePanelPointer = true;
-};
 const clearPanelPointerDown = () => {
   activePanelPointer = false;
 };
-drawerBody.addEventListener('pointerdown', markPanelPointerDown);
-contextInspector.addEventListener('pointerdown', markPanelPointerDown);
+contextInspector.addEventListener('pointerdown', () => {
+  activePanelPointer = true;
+});
 window.addEventListener('pointerup', clearPanelPointerDown);
 window.addEventListener('pointercancel', clearPanelPointerDown);
 window.addEventListener('blur', () => {
@@ -314,21 +417,25 @@ window.addEventListener('blur', () => {
   heldKeys.clear();
 });
 
-// Tab switching
-document.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
+// Top ribbon clickable resource chips -> open Resources window focused on that resource
+document.querySelectorAll<HTMLButtonElement>('[data-res-open]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    const tab = btn.dataset['tab'] as DrawerTab | undefined;
-    if (!tab) return;
-    activeTab = tab;
-    document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
-    forceRefreshPanels();
+    const focus = btn.dataset['resOpen'] as ResourceFocus | undefined;
+    if (!focus) return;
+    if (winMgr.isOpen('resources') && resourceFocus === focus) {
+      winMgr.close('resources');
+      return;
+    }
+    resourceFocus = focus;
+    winMgr.open('resources');
   });
 });
 
-// Mobile drawer toggle
-drawerToggleBtn.addEventListener('click', () => {
-  const open = drawer.classList.toggle('is-open');
-  drawerToggleBtn.setAttribute('aria-expanded', String(open));
+document.querySelectorAll<HTMLButtonElement>('[data-win-open]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const id = btn.dataset['winOpen'] as WindowId | undefined;
+    if (id) winMgr.open(id, { toggle: true });
+  });
 });
 
 // Masthead controls
@@ -487,7 +594,7 @@ canvas.addEventListener(
   { passive: false },
 );
 
-// Keyboard flight & camera shortcuts
+// Keyboard flight, camera, and dock window shortcuts (1-6, Esc)
 const heldKeys = new Set<string>();
 function updateKeyboardThrust(): void {
   let tx = 0;
@@ -507,6 +614,21 @@ window.addEventListener('keydown', (e) => {
     document.activeElement instanceof HTMLInputElement ||
     document.activeElement instanceof HTMLSelectElement
   ) {
+    return;
+  }
+  if (e.key === 'Escape') {
+    if (!sessionModal.hidden) {
+      sessionModal.hidden = true;
+    } else if (!winMgr.closeTopmost() && selection.kind !== 'none') {
+      selection = { kind: 'none' };
+      if (latestView) renderContextInspector(contextInspector, selection, latestView);
+    }
+    return;
+  }
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key >= '1' && e.key <= '6') {
+    const idx = Number(e.key) - 1;
+    const winId = WINDOW_ORDER[idx];
+    if (winId) winMgr.open(winId, { toggle: true });
     return;
   }
   if (e.code === 'Space') {
@@ -581,7 +703,9 @@ function frame(now: number): void {
     chart.draw(latestView, selection, showVectors, dt);
     updateHud(latestView);
     if (catalog && !activePanelPointer && now - lastPanelRenderAt >= PANEL_REFRESH_MS) {
-      renderDrawerPanel(drawerBody, activeTab, latestView, catalog, selectedSlot);
+      winMgr.renderOpenWindows(latestView, catalog, getUiState());
+      winMgr.syncDockBadges(latestView);
+      alertTray.update(latestView, catalog);
       if (selection.kind !== 'none') {
         renderContextInspector(contextInspector, selection, latestView);
       }
@@ -593,6 +717,7 @@ function frame(now: number): void {
 }
 
 // Boot immediately into single-player Local WASM match!
+hydrateTablerIcons(document);
 applyStaticTranslations();
 if (import.meta.env.DEV) {
   void import('./dev/agentation.ts').then(({ mountAgentation }) => mountAgentation());

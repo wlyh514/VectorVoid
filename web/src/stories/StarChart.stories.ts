@@ -6,6 +6,7 @@ import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
 
 interface ChartStoryArgs {
   overview: boolean;
+  zoomScale: number;
   showVectors: boolean;
   selectedKind: ChartSelection['kind'];
 }
@@ -49,7 +50,7 @@ function renderChartStory(args: ChartStoryArgs): HTMLElement {
       chart.setGalaxyOverview(MOCK_CATALOG.map_half_size);
     } else {
       chart.centerOnShip();
-      chart.zoomBy(0.95);
+      chart.zoomBy(args.zoomScale);
     }
 
     renderContextInspector(inspector, selection, view);
@@ -86,6 +87,7 @@ const meta: Meta<ChartStoryArgs> = {
   title: 'Canvas/Star Chart',
   argTypes: {
     overview: { control: 'boolean' },
+    zoomScale: { control: { type: 'range', min: 0.15, max: 2.0, step: 0.05 } },
     showVectors: { control: 'boolean' },
     selectedKind: {
       control: 'select',
@@ -94,6 +96,7 @@ const meta: Meta<ChartStoryArgs> = {
   },
   args: {
     overview: false,
+    zoomScale: 0.95,
     showVectors: false,
     selectedKind: 'contact',
   },
@@ -104,13 +107,17 @@ export default meta;
 type Story = StoryObj<ChartStoryArgs>;
 
 export const TacticalCombatAndPulsar: Story = {
-  args: { overview: false, showVectors: false, selectedKind: 'contact' },
+  args: { overview: false, zoomScale: 0.95, showVectors: false, selectedKind: 'contact' },
+};
+
+export const CompactPlanetResourceIcons: Story = {
+  args: { overview: false, zoomScale: 0.38, showVectors: false, selectedKind: 'planet' },
 };
 
 export const AccelerationVectorsOverlay: Story = {
-  args: { overview: false, showVectors: true, selectedKind: 'none' },
+  args: { overview: false, zoomScale: 0.95, showVectors: true, selectedKind: 'none' },
 };
 
 export const FullGalaxyOverview: Story = {
-  args: { overview: true, showVectors: false, selectedKind: 'gate' },
+  args: { overview: true, zoomScale: 0.95, showVectors: false, selectedKind: 'gate' },
 };

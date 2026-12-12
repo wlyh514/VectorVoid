@@ -3,73 +3,138 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#070d18" />
+    <meta name="theme-color" content="#050a12" />
     <title>Vector Void</title>
     <link rel="icon" type="image/svg+xml" href="./vector-void.svg" />
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
-    <header class="masthead">
-      <div class="brand">
-        <img src="./vector-void.svg" alt="" width="34" height="34" />
+    <header class="top-ribbon" aria-label="Empire status and resources">
+      <div class="ribbon-brand">
+        <img src="./vector-void.svg" alt="" width="26" height="26" />
         <h1 data-i18n="app.title">Vector Void</h1>
-        <span class="brand-context" data-i18n="app.subtitle">Orbital extraction</span>
       </div>
 
-      <div class="masthead-meta">
-        <div class="status-pill" id="match-status-pill" data-phase="running">
-          <span class="status-lamp"></span>
-          <span id="match-status-text">Live</span>
-        </div>
-        <span class="meta-readout" id="match-clock">00:00</span>
-        <span class="meta-readout wall-pill" id="wall-readout">Walls open</span>
-        <span class="meta-readout" id="civs-readout">6/6 civs</span>
-      </div>
-
-      <div class="masthead-actions">
-        <button class="pill-button" id="kernel-btn" type="button">Local WASM</button>
-        <button class="pill-button" id="locale-btn" type="button" aria-label="Switch language">EN</button>
-        <button class="icon-button" id="pause-btn" type="button" title="Pause (Space)">
-          <svg viewBox="0 0 24 24"><path id="pause-icon" d="M8 5v14M16 5v14" /></svg>
+      <div class="resource-strip" role="toolbar" aria-label="Ship resources">
+        <button class="res-chip res-fuel" type="button" data-res-open="fuel" data-i18n-title="telemetry.fuel" title="Fuel">
+          <span data-ti="flame" data-ti-size="14"></span>
+          <span class="res-chip-val" id="tel-fuel">92</span>
+          <span class="res-chip-cap" id="tel-fuel-cap">/120</span>
+          <span class="rate-num" id="rate-fuel">+0.0</span>
+          <span class="res-chip-bar"><span id="bar-fuel" style="width:76%"></span></span>
         </button>
-        <button class="icon-button drawer-toggle-btn" id="drawer-toggle-btn" type="button" aria-expanded="false">
-          <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+
+        <button class="res-chip res-bio" type="button" data-res-open="biomass" data-i18n-title="telemetry.biomass" title="Biomass">
+          <span data-ti="leaf" data-ti-size="14"></span>
+          <span class="res-chip-val" id="tel-bio">80</span>
+          <span class="res-chip-cap" id="tel-bio-cap">/120</span>
+          <span class="rate-num" id="rate-bio">+0.0</span>
+          <span class="res-chip-bar"><span id="bar-bio" style="width:66%"></span></span>
+        </button>
+
+        <button class="res-chip res-min" type="button" data-res-open="mineral" data-i18n-title="telemetry.mineral" title="Minerals">
+          <span data-ti="diamond" data-ti-size="14"></span>
+          <span class="res-chip-val" id="tel-min">62</span>
+          <span class="res-chip-cap" id="tel-min-cap">/120</span>
+          <span class="rate-num" id="rate-min">+0.0</span>
+          <span class="res-chip-bar"><span id="bar-min" style="width:51%"></span></span>
+        </button>
+
+        <button class="res-chip res-pop" type="button" data-res-open="population" data-i18n-title="telemetry.pop" title="Population">
+          <span data-ti="user" data-ti-size="14"></span>
+          <span class="res-chip-val" id="tel-pop">38</span>
+          <span class="res-chip-cap" id="tel-pop-cap">/80</span>
+          <span class="res-chip-bar"><span id="bar-pop" style="width:47%"></span></span>
+        </button>
+
+        <button class="res-chip res-sci" type="button" data-win-open="tech" data-i18n-title="dock.tech" title="Research">
+          <span data-ti="microscope" data-ti-size="14"></span>
+          <span class="res-chip-val" id="tel-sci">+0.0/s</span>
+        </button>
+      </div>
+
+      <div class="ribbon-right">
+        <div class="hull-chip" data-i18n-title="telemetry.hull" title="Hull">
+          <span id="hull-icon" data-ti="shield-half" data-ti-size="14"></span>
+          <span class="hull-chip-val"><span id="tel-hull">180</span><span class="res-chip-cap" id="tel-hull-max">/180</span></span>
+          <span class="hull-chip-bar"><span id="bar-hull" style="width:100%"></span></span>
+        </div>
+
+        <span class="meta-readout wall-pill" id="wall-pill" title="Void Walls">
+          <span id="wall-icon" data-ti="barrier-block" data-ti-size="13"></span>
+          <span id="wall-readout">—</span>
+        </span>
+
+        <span class="meta-readout civs-pill" id="civs-pill" title="Active civilizations">
+          <span data-ti="flag" data-ti-size="13"></span>
+          <span id="civs-readout">6/6</span>
+        </span>
+
+        <div class="clock-cluster" id="match-status-pill" data-phase="running" title="Match clock">
+          <span class="status-lamp"></span>
+          <span class="clock-text" id="match-clock">00:00</span>
+          <button class="clock-pause-btn" id="pause-btn" type="button" title="Pause (Space)" aria-label="Pause">
+            <span id="pause-icon-slot" data-ti="player-pause" data-ti-size="13"></span>
+          </button>
+        </div>
+
+        <button class="pill-button icon-pill-btn" id="kernel-btn" type="button" title="Session setup">
+          <span id="kernel-icon-slot" data-ti="server" data-ti-size="14"></span>
+          <span class="pill-btn-text" id="kernel-label">Local WASM</span>
+        </button>
+        <button class="pill-button icon-pill-btn" id="locale-btn" type="button" aria-label="Switch language" title="Switch language">
+          <span data-ti="message-language" data-ti-size="14"></span>
+          <span id="locale-label">EN</span>
         </button>
       </div>
     </header>
 
-    <main class="workspace">
+    <main class="stage-root">
       <section class="viewport" aria-label="Galaxy star chart">
         <canvas id="chart" tabindex="0">Canvas 2D is required.</canvas>
         <div class="chart-frame" aria-hidden="true"></div>
 
-        <div class="chart-top-left">
+        <aside class="command-dock" id="command-dock" aria-label="Command dock">
+          <nav class="dock-nav" id="dock-nav"></nav>
+          <div class="dock-footer">
+            <button class="dock-cut-btn" id="cut-btn" type="button" data-i18n-title="action.cut_thrust" title="Cut thrust (X)" aria-label="Cut thrust">
+              <span data-ti="player-stop" data-ti-size="16"></span>
+              <kbd>X</kbd>
+            </button>
+          </div>
+        </aside>
+
+        <div class="window-layer" id="window-layer"></div>
+
+        <div class="alert-tray" id="alert-tray" role="region" aria-label="Alerts" hidden></div>
+
+        <div class="chart-top-right">
           <div class="system-badge">
-            <span class="system-dot" id="nearest-star-dot"></span>
-            <div>
+            <span id="nearest-star-icon" data-ti="sun" data-ti-size="16"></span>
+            <div class="system-meta">
               <div class="system-name" id="nearest-star-name">—</div>
               <div class="system-sub" id="status-activity"></div>
             </div>
           </div>
-        </div>
 
-        <div class="chart-tools">
-          <button class="icon-button" id="vectors-btn" type="button" aria-pressed="false" title="Acceleration vectors (V)">
-            <svg viewBox="0 0 24 24"><path d="M5 18h14m-4-4 4 4-4 4M5 18l9-12m-5 1 5-1 1 5" /></svg>
-          </button>
-          <button class="icon-button" id="snap-btn" type="button" title="Center on ship (C)">
-            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" /><path d="M12 2v4m0 12v4M2 12h4m12 0h4" /></svg>
-          </button>
-          <button class="icon-button" id="galaxy-btn" type="button" title="Full galaxy view (G)">
-            <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" /><circle cx="9" cy="10" r="1.5" /><circle cx="15" cy="14" r="1.5" /><circle cx="15" cy="8" r="1" /></svg>
-          </button>
-          <div class="zoom-group">
-            <button class="icon-button" id="zoom-in-btn" type="button" title="Zoom in (+)">
-              <svg viewBox="0 0 24 24"><path d="M6 12h12m-6-6v12" /></svg>
+          <div class="chart-tools">
+            <button class="icon-button" id="vectors-btn" type="button" aria-pressed="false" data-i18n-title="action.vectors" title="Acceleration vectors (V)" aria-label="Acceleration vectors">
+              <span data-ti="direction-arrows" data-ti-size="16"></span>
             </button>
-            <button class="icon-button" id="zoom-out-btn" type="button" title="Zoom out (-)">
-              <svg viewBox="0 0 24 24"><path d="M6 12h12" /></svg>
+            <button class="icon-button" id="snap-btn" type="button" data-i18n-title="action.snap_ship" title="Center on ship (C)" aria-label="Center on ship">
+              <span data-ti="navigation" data-ti-size="16"></span>
             </button>
+            <button class="icon-button" id="galaxy-btn" type="button" data-i18n-title="action.galaxy_view" title="Full galaxy view (G)" aria-label="Full galaxy view">
+              <span data-ti="map" data-ti-size="16"></span>
+            </button>
+            <div class="zoom-group">
+              <button class="icon-button" id="zoom-in-btn" type="button" data-i18n-title="action.zoom_in" title="Zoom in (+)" aria-label="Zoom in">
+                <span data-ti="circle-plus" data-ti-size="16"></span>
+              </button>
+              <button class="icon-button" id="zoom-out-btn" type="button" data-i18n-title="action.zoom_out" title="Zoom out (-)" aria-label="Zoom out">
+                <span data-ti="circle-minus" data-ti-size="16"></span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -84,7 +149,15 @@
 
         <div class="chart-footer">
           <span class="chart-hint" data-i18n="chart.hint">Drag ship: thrust · Drag map: pan · Click object: order · Shift+Click: waypoint · Scroll: zoom</span>
-          <span class="coords" id="coords">+0000 / +0000</span>
+          <div class="flight-pill">
+            <span data-ti="gauge" data-ti-size="14"></span>
+            <span class="flight-speed"><span id="tel-speed">0</span> <span class="flight-unit">km/s</span></span>
+            <span class="flight-throttle"><span id="bar-power" style="width:0%"></span></span>
+            <span class="coords-wrap">
+              <span data-ti="map-pin" data-ti-size="12" data-ti-color="#849bb5"></span>
+              <span class="coords" id="coords">+0000 / +0000</span>
+            </span>
+          </div>
         </div>
 
         <div class="overlay-screen" id="end-overlay" hidden>
@@ -95,56 +168,7 @@
           </div>
         </div>
       </section>
-
-      <aside class="command-drawer" id="command-drawer" aria-label="Command deck">
-        <nav class="drawer-tabs" role="tablist">
-          <button type="button" class="tab-btn is-active" data-tab="ship" data-i18n="tab.ship">Ship</button>
-          <button type="button" class="tab-btn" data-tab="tech" data-i18n="tab.tech">Tech</button>
-          <button type="button" class="tab-btn" data-tab="nav" data-i18n="tab.nav">Nav</button>
-          <button type="button" class="tab-btn" data-tab="combat" data-i18n="tab.combat">Combat</button>
-          <button type="button" class="tab-btn" data-tab="log" data-i18n="tab.log">Log</button>
-        </nav>
-        <div class="drawer-body" id="drawer-body"></div>
-      </aside>
     </main>
-
-    <footer class="telemetry" aria-label="Ship telemetry">
-      <div class="tel-item">
-        <div class="tel-label" data-i18n="telemetry.hull">Hull</div>
-        <div class="tel-val"><span id="tel-hull">180</span><span class="tel-sub" id="tel-hull-max">/180</span></div>
-        <div class="tel-bar hull"><span id="bar-hull" style="width:100%"></span></div>
-      </div>
-      <div class="tel-item">
-        <div class="tel-label" data-i18n="telemetry.speed">Speed</div>
-        <div class="tel-val"><span id="tel-speed">0</span><span class="tel-sub">km/s</span></div>
-        <div class="tel-bar cyan"><span id="bar-power" style="width:0%"></span></div>
-      </div>
-      <div class="tel-item">
-        <div class="tel-label"><span data-i18n="telemetry.fuel">Fuel</span> <span class="rate-num" id="rate-fuel"></span></div>
-        <div class="tel-val"><span id="tel-fuel">92</span><span class="tel-sub" id="tel-fuel-cap">/120</span></div>
-        <div class="tel-bar amber"><span id="bar-fuel" style="width:76%"></span></div>
-      </div>
-      <div class="tel-item">
-        <div class="tel-label"><span data-i18n="telemetry.biomass">Biomass</span> <span class="rate-num" id="rate-bio"></span></div>
-        <div class="tel-val"><span id="tel-bio">80</span><span class="tel-sub" id="tel-bio-cap">/120</span></div>
-        <div class="tel-bar bio"><span id="bar-bio" style="width:66%"></span></div>
-      </div>
-      <div class="tel-item">
-        <div class="tel-label"><span data-i18n="telemetry.mineral">Minerals</span> <span class="rate-num" id="rate-min"></span></div>
-        <div class="tel-val"><span id="tel-min">62</span><span class="tel-sub" id="tel-min-cap">/120</span></div>
-        <div class="tel-bar min"><span id="bar-min" style="width:51%"></span></div>
-      </div>
-      <div class="tel-item">
-        <div class="tel-label" data-i18n="telemetry.pop">Population</div>
-        <div class="tel-val"><span id="tel-pop">38</span><span class="tel-sub" id="tel-pop-cap">/80</span></div>
-        <div class="tel-bar pop"><span id="bar-pop" style="width:47%"></span></div>
-      </div>
-      <div class="tel-actions">
-        <button class="cut-btn" id="cut-btn" type="button" title="Cut thrust (X)">
-          <kbd>X</kbd><span data-i18n="action.cut_thrust">Cut thrust</span>
-        </button>
-      </div>
-    </footer>
 
     <div class="overlay-screen" id="session-modal" hidden>
       <div class="modal-card session-card">

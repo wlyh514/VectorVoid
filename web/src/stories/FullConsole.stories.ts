@@ -2,188 +2,277 @@ import type { Meta, StoryObj } from '@storybook/html-vite';
 import { t } from '../i18n/index.ts';
 import type { ChartSelection } from '../protocol.ts';
 import { createStarChart } from '../render/chart.ts';
+import { createAlertTray, type AlertAction } from '../ui/alerts.ts';
+import { ti } from '../ui/icons.ts';
 import {
   bindPanelActions,
   formatSigned,
   renderContextInspector,
-  renderDrawerPanel,
-  type DrawerTab,
+  type BlueprintFilter,
+  type PanelUiState,
+  type ShipSubTab,
+  type TechSubTab,
+  type WindowId,
 } from '../ui/panels.ts';
+import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
+import { createWindowManager } from '../ui/windowManager.ts';
 import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
 
 interface ConsoleStoryArgs {
-  initialTab: DrawerTab;
+  initialWindow: WindowId | 'none';
+  secondaryWindow: WindowId | 'none';
   galaxyOverview: boolean;
   showVectors: boolean;
-  mobileDrawerOpen: boolean;
+  lowFuel: boolean;
 }
 
 const meta: Meta<ConsoleStoryArgs> = {
   title: 'Screens/Full Console',
   argTypes: {
-    initialTab: { control: 'select', options: ['ship', 'tech', 'nav', 'combat', 'log'] },
+    initialWindow: {
+      control: 'select',
+      options: ['none', 'resources', 'ship', 'tech', 'nav', 'combat', 'log'],
+    },
+    secondaryWindow: {
+      control: 'select',
+      options: ['none', 'resources', 'ship', 'tech', 'nav', 'combat', 'log'],
+    },
     galaxyOverview: { control: 'boolean' },
     showVectors: { control: 'boolean' },
-    mobileDrawerOpen: { control: 'boolean' },
+    lowFuel: { control: 'boolean' },
   },
   args: {
-    initialTab: 'ship',
+    initialWindow: 'resources',
+    secondaryWindow: 'none',
     galaxyOverview: false,
     showVectors: false,
-    mobileDrawerOpen: false,
+    lowFuel: false,
   },
   render: (args) => {
-    const view = createMockPlayerView();
+    const view = createMockPlayerView({ lowFuel: args.lowFuel });
     const s = view.self_ship;
-    let activeTab: DrawerTab = args.initialTab;
-    let selectedSlot: number | null = null;
+    let uiState: PanelUiState = {
+      selectedSlot: null,
+      resourceFocus: args.lowFuel ? 'fuel' : 'all',
+      resourceHorizon: 120,
+      shipSubTab: 'factory',
+      blueprintFilter: 'all',
+      techSubTab: 'research',
+    };
     let selection: ChartSelection = { kind: 'gate', gateId: 0 };
 
     const root = document.createElement('div');
     root.className = 'sb-full-console';
 
     root.innerHTML = `
-      <header class="masthead">
-        <div class="brand">
-          <img src="./vector-void.svg" alt="" width="34" height="34" />
+      <header class="top-ribbon">
+        <div class="ribbon-brand">
+          <img src="./vector-void.svg" alt="" width="26" height="26" />
           <h1>${t('app.title')}</h1>
-          <span class="brand-context">${t('app.subtitle')}</span>
         </div>
-        <div class="masthead-meta">
-          <div class="status-pill" data-phase="running"><span class="status-lamp"></span><span>${t('status.running')}</span></div>
-          <span class="meta-readout">03:08</span>
-          <span class="meta-readout wall-pill">${t('status.wall_closing')} (2340 km)</span>
-          <span class="meta-readout">${t('status.civs_alive', { alive: 5, total: 6 })}</span>
+        <div class="resource-strip">
+          <button class="res-chip res-fuel" type="button" data-res-open="fuel" title="${t('telemetry.fuel')}">
+            ${ti('flame', { size: 14 })}
+            <span class="res-chip-val">${s.resources.fuel}</span>
+            <span class="res-chip-cap">/${s.caps.fuel}</span>
+            <span class="rate-num ${s.rates.fuel_net >= 0 ? 'pos' : 'neg'}">${formatSigned(s.rates.fuel_net)}</span>
+            <span class="res-chip-bar"><span style="width:${Math.round((s.resources.fuel / s.caps.fuel) * 100)}%"></span></span>
+          </button>
+          <button class="res-chip res-bio" type="button" data-res-open="biomass" title="${t('telemetry.biomass')}">
+            ${ti('leaf', { size: 14 })}
+            <span class="res-chip-val">${s.resources.biomass}</span>
+            <span class="res-chip-cap">/${s.caps.biomass}</span>
+            <span class="rate-num pos">${formatSigned(s.rates.biomass_net)}</span>
+            <span class="res-chip-bar"><span style="width:55%"></span></span>
+          </button>
+          <button class="res-chip res-min" type="button" data-res-open="mineral" title="${t('telemetry.mineral')}">
+            ${ti('diamond', { size: 14 })}
+            <span class="res-chip-val">${s.resources.mineral}</span>
+            <span class="res-chip-cap">/${s.caps.mineral}</span>
+            <span class="rate-num pos">${formatSigned(s.rates.mineral_net)}</span>
+            <span class="res-chip-bar"><span style="width:48%"></span></span>
+          </button>
+          <button class="res-chip res-pop" type="button" data-res-open="population" title="${t('telemetry.pop')}">
+            ${ti('user', { size: 14 })}
+            <span class="res-chip-val">46</span>
+            <span class="res-chip-cap">/54</span>
+            <span class="res-chip-bar"><span style="width:47%"></span></span>
+          </button>
+          <button class="res-chip res-sci" type="button" data-win-open="tech" title="${t('dock.tech')}">
+            ${ti('microscope', { size: 14 })}
+            <span class="res-chip-val">+${s.rates.research_rate.toFixed(1)}/s</span>
+          </button>
         </div>
-        <div class="masthead-actions">
-          <button class="pill-button" type="button">${t('kernel.local')}</button>
-          <button class="pill-button" type="button">EN</button>
-          <button class="icon-button" type="button"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg></button>
-          <button class="icon-button drawer-toggle-btn" type="button" data-role="toggle-drawer"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" /></svg></button>
+        <div class="ribbon-right">
+          <div class="hull-chip" title="${t('telemetry.hull')}">
+            ${ti('shield-half', { size: 14 })}
+            <span class="hull-chip-val">${s.hp}<span class="res-chip-cap">/${s.max_hp}</span></span>
+            <span class="hull-chip-bar"><span style="width:${Math.round((s.hp / s.max_hp) * 100)}%"></span></span>
+          </div>
+          <span class="meta-readout wall-pill" title="${t('status.wall_closing')}">${ti('barrier-block', { size: 13 })}<span>2340 km</span></span>
+          <span class="meta-readout civs-pill" title="${t('status.civs_alive', { alive: 5, total: 6 })}">${ti('flag', { size: 13 })}<span>5/6</span></span>
+          <div class="clock-cluster" data-phase="running">
+            <span class="status-lamp"></span>
+            <span class="clock-text">03:08</span>
+            <button class="clock-pause-btn" type="button" title="${t('action.pause')}">${ti('player-pause', { size: 13 })}</button>
+          </div>
+          <button class="pill-button icon-pill-btn" type="button">${ti('server', { size: 14 })}<span class="pill-btn-text">${t('kernel.local')}</span></button>
+          <button class="pill-button icon-pill-btn" type="button">${ti('message-language', { size: 14 })}<span>EN</span></button>
         </div>
       </header>
 
-      <main class="workspace">
+      <main class="stage-root">
         <section class="viewport">
           <canvas id="chart"></canvas>
           <div class="chart-frame"></div>
-          <div class="chart-top-left">
+
+          <aside class="command-dock">
+            <nav class="dock-nav" data-role="dock-nav"></nav>
+            <div class="dock-footer">
+              <button class="dock-cut-btn" type="button" title="${t('action.cut_thrust')}">
+                ${ti('player-stop', { size: 16 })}
+                <kbd>X</kbd>
+              </button>
+            </div>
+          </aside>
+
+          <div class="window-layer" data-role="window-layer"></div>
+
+          <div class="alert-tray" data-role="alert-tray"></div>
+
+          <div class="chart-top-right">
             <div class="system-badge">
-              <span class="system-dot" style="background:#b794ff"></span>
-              <div>
+              ${ti('sparkles', { size: 16 })}
+              <div class="system-meta">
                 <div class="system-name">Vela-X Pulsar (840 km)</div>
                 <div class="system-sub">${t('tech.pulsar_boost', { pct: 140 })} · Solis Opal</div>
               </div>
             </div>
-          </div>
-          <div class="chart-tools">
-            <button class="icon-button" type="button" aria-pressed="${args.showVectors}" data-role="vectors"><svg viewBox="0 0 24 24"><path d="M5 18h14m-4-4 4 4-4 4M5 18l9-12m-5 1 5-1 1 5" /></svg></button>
-            <button class="icon-button" type="button" data-role="snap"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" /><path d="M12 2v4m0 12v4M2 12h4m12 0h4" /></svg></button>
-            <button class="icon-button" type="button" data-role="galaxy"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" /><circle cx="9" cy="10" r="1.5" /><circle cx="15" cy="14" r="1.5" /><circle cx="15" cy="8" r="1" /></svg></button>
-            <div class="zoom-group">
-              <button class="icon-button" type="button" data-role="zin"><svg viewBox="0 0 24 24"><path d="M6 12h12m-6-6v12" /></svg></button>
-              <button class="icon-button" type="button" data-role="zout"><svg viewBox="0 0 24 24"><path d="M6 12h12" /></svg></button>
+            <div class="chart-tools">
+              <button class="icon-button" type="button" aria-pressed="${args.showVectors}" data-role="vectors">${ti('direction-arrows', { size: 16 })}</button>
+              <button class="icon-button" type="button" data-role="snap">${ti('navigation', { size: 16 })}</button>
+              <button class="icon-button" type="button" data-role="galaxy">${ti('map', { size: 16 })}</button>
+              <div class="zoom-group">
+                <button class="icon-button" type="button" data-role="zin">${ti('circle-plus', { size: 16 })}</button>
+                <button class="icon-button" type="button" data-role="zout">${ti('circle-minus', { size: 16 })}</button>
+              </div>
             </div>
           </div>
+
           <aside class="context-inspector" data-role="inspector"></aside>
+
           <div class="chart-footer">
             <span class="chart-hint">${t('chart.hint')}</span>
-            <span class="coords">+1840 / -1120</span>
+            <div class="flight-pill">
+              ${ti('gauge', { size: 14 })}
+              <span class="flight-speed">77 <span class="flight-unit">km/s</span></span>
+              <span class="flight-throttle"><span style="width:72%"></span></span>
+              <span class="coords-wrap">
+                ${ti('map-pin', { size: 12, color: '#849bb5' })}
+                <span class="coords">+1840 / -1120</span>
+              </span>
+            </div>
           </div>
         </section>
-
-        <aside class="command-drawer ${args.mobileDrawerOpen ? 'is-open' : ''}" data-role="drawer">
-          <nav class="drawer-tabs">
-            ${(['ship', 'tech', 'nav', 'combat', 'log'] as const)
-              .map(
-                (tb) =>
-                  `<button type="button" class="tab-btn ${tb === activeTab ? 'is-active' : ''}" data-tab="${tb}">${t(`tab.${tb}`)}</button>`,
-              )
-              .join('')}
-          </nav>
-          <div class="drawer-body" data-role="drawer-body"></div>
-        </aside>
       </main>
-
-      <footer class="telemetry">
-        <div class="tel-item">
-          <div class="tel-label">${t('telemetry.hull')}</div>
-          <div class="tel-val"><span>${s.hp}</span><span class="tel-sub">/${s.max_hp}</span></div>
-          <div class="tel-bar hull"><span style="width:${Math.round((s.hp / s.max_hp) * 100)}%"></span></div>
-        </div>
-        <div class="tel-item">
-          <div class="tel-label">${t('telemetry.speed')}</div>
-          <div class="tel-val"><span>77</span><span class="tel-sub">km/s</span></div>
-          <div class="tel-bar cyan"><span style="width:72%"></span></div>
-        </div>
-        <div class="tel-item">
-          <div class="tel-label"><span>${t('telemetry.fuel')}</span><span class="rate-num pos">${formatSigned(s.rates.fuel_net)}/s</span></div>
-          <div class="tel-val"><span>${s.resources.fuel}</span><span class="tel-sub">/${s.caps.fuel}</span></div>
-          <div class="tel-bar amber"><span style="width:66%"></span></div>
-        </div>
-        <div class="tel-item">
-          <div class="tel-label"><span>${t('telemetry.biomass')}</span><span class="rate-num pos">${formatSigned(s.rates.biomass_net)}/s</span></div>
-          <div class="tel-val"><span>${s.resources.biomass}</span><span class="tel-sub">/${s.caps.biomass}</span></div>
-          <div class="tel-bar bio"><span style="width:55%"></span></div>
-        </div>
-        <div class="tel-item">
-          <div class="tel-label"><span>${t('telemetry.mineral')}</span><span class="rate-num pos">${formatSigned(s.rates.mineral_net)}/s</span></div>
-          <div class="tel-val"><span>${s.resources.mineral}</span><span class="tel-sub">/${s.caps.mineral}</span></div>
-          <div class="tel-bar min"><span style="width:48%"></span></div>
-        </div>
-        <div class="tel-item">
-          <div class="tel-label">${t('telemetry.pop')}</div>
-          <div class="tel-val"><span>46</span><span class="tel-sub">/54</span></div>
-          <div class="tel-bar pop"><span style="width:47%"></span></div>
-        </div>
-        <div class="tel-actions">
-          <button class="cut-btn" type="button"><kbd>X</kbd><span>${t('action.cut_thrust')}</span></button>
-        </div>
-      </footer>
     `;
 
-    const drawer = root.querySelector<HTMLElement>('[data-role="drawer"]')!;
-    const drawerBody = root.querySelector<HTMLElement>('[data-role="drawer-body"]')!;
+    const dockNav = root.querySelector<HTMLElement>('[data-role="dock-nav"]')!;
+    const windowLayer = root.querySelector<HTMLElement>('[data-role="window-layer"]')!;
+    const alertTrayEl = root.querySelector<HTMLElement>('[data-role="alert-tray"]')!;
     const inspector = root.querySelector<HTMLElement>('[data-role="inspector"]')!;
     const canvas = root.querySelector<HTMLCanvasElement>('#chart')!;
 
-    const rerenderDrawer = () => {
-      renderDrawerPanel(drawerBody, activeTab, view, MOCK_CATALOG, selectedSlot);
+    const refresh = () => {
+      winMgr.renderOpenWindows(view, MOCK_CATALOG, uiState);
+      winMgr.syncDockBadges(view);
+      alertTray.update(view, MOCK_CATALOG);
     };
 
-    root.querySelector<HTMLButtonElement>('[data-role="toggle-drawer"]')?.addEventListener('click', () => {
-      drawer.classList.toggle('is-open');
+    const alertTray = createAlertTray(alertTrayEl, (action: AlertAction) => {
+      if (action.kind === 'open-window') winMgr.open(action.windowId);
+      else if (action.kind === 'open-resources') {
+        uiState = { ...uiState, resourceFocus: action.focus };
+        winMgr.open('resources');
+      } else if (action.kind === 'open-ship') {
+        uiState = { ...uiState, shipSubTab: action.subTab };
+        winMgr.open('ship');
+      } else {
+        winMgr.open('nav');
+      }
+      refresh();
     });
 
-    root.querySelectorAll<HTMLButtonElement>('.tab-btn').forEach((btn) => {
+    const winMgr = createWindowManager({
+      dockEl: dockNav,
+      layerEl: windowLayer,
+      getView: () => view,
+      callbacks: {
+        send() {},
+        selectSlot(i) {
+          uiState = { ...uiState, selectedSlot: i };
+          refresh();
+        },
+        getSelectedSlot: () => uiState.selectedSlot,
+        clearSelection() {},
+        setResourceFocus(focus: ResourceFocus) {
+          uiState = { ...uiState, resourceFocus: focus };
+          refresh();
+        },
+        setResourceHorizon(horizon: ProjectionHorizon) {
+          uiState = { ...uiState, resourceHorizon: horizon };
+          refresh();
+        },
+        setShipSubTab(subTab: ShipSubTab) {
+          uiState = { ...uiState, shipSubTab: subTab };
+          refresh();
+        },
+        setBlueprintFilter(filter: BlueprintFilter) {
+          uiState = { ...uiState, blueprintFilter: filter };
+          refresh();
+        },
+        setTechSubTab(subTab: TechSubTab) {
+          uiState = { ...uiState, techSubTab: subTab };
+          refresh();
+        },
+      },
+      onLayoutChange: refresh,
+    });
+
+    root.querySelectorAll<HTMLButtonElement>('[data-res-open]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        activeTab = (btn.dataset['tab'] as DrawerTab) ?? 'ship';
-        root.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('is-active', b === btn));
-        rerenderDrawer();
+        const focus = btn.dataset['resOpen'] as ResourceFocus | undefined;
+        if (!focus) return;
+        uiState = { ...uiState, resourceFocus: focus };
+        winMgr.open('resources');
+        refresh();
       });
     });
 
-    bindPanelActions(drawerBody, () => view, {
-      send() {},
-      selectSlot(i) {
-        selectedSlot = i;
-        rerenderDrawer();
-      },
-      getSelectedSlot: () => selectedSlot,
-      clearSelection() {},
+    root.querySelectorAll<HTMLButtonElement>('[data-win-open]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset['winOpen'] as WindowId | undefined;
+        if (id) winMgr.open(id, { toggle: true });
+      });
     });
 
     bindPanelActions(inspector, () => view, {
       send() {},
       selectSlot() {},
-      getSelectedSlot: () => selectedSlot,
+      getSelectedSlot: () => uiState.selectedSlot,
       clearSelection() {
         selection = { kind: 'none' };
         renderContextInspector(inspector, selection, view);
       },
     });
 
-    rerenderDrawer();
+    if (args.initialWindow !== 'none') {
+      winMgr.open(args.initialWindow);
+    }
+    if (args.secondaryWindow !== 'none' && args.secondaryWindow !== args.initialWindow) {
+      winMgr.open(args.secondaryWindow);
+    }
+    refresh();
     renderContextInspector(inspector, selection, view);
 
     requestAnimationFrame(() => {
@@ -226,14 +315,18 @@ const meta: Meta<ConsoleStoryArgs> = {
 export default meta;
 type Story = StoryObj<ConsoleStoryArgs>;
 
-export const DesktopConsole: Story = {
-  args: { initialTab: 'ship', galaxyOverview: false, showVectors: false },
+export const ResourcesWindowOpen: Story = {
+  args: { initialWindow: 'resources', secondaryWindow: 'none', galaxyOverview: false, showVectors: false },
 };
 
-export const GalaxyOverviewMode: Story = {
-  args: { initialTab: 'nav', galaxyOverview: true, showVectors: false },
+export const MultiWindowWorkspace: Story = {
+  args: { initialWindow: 'resources', secondaryWindow: 'ship', galaxyOverview: false, showVectors: false },
+};
+
+export const CleanFullscreenChart: Story = {
+  args: { initialWindow: 'none', secondaryWindow: 'none', galaxyOverview: true, showVectors: false },
 };
 
 export const CombatConsole: Story = {
-  args: { initialTab: 'combat', galaxyOverview: false, showVectors: true },
+  args: { initialWindow: 'combat', secondaryWindow: 'nav', galaxyOverview: false, showVectors: true },
 };

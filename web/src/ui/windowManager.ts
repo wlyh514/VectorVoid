@@ -1,0 +1,477 @@
+import { t, type MessageKey } from '../i18n/index.ts';
+import type { PlayerView, StaticCatalog } from '../protocol.ts';
+import { ti, type TablerIconName } from './icons.ts';
+import {
+  bindPanelActions,
+  renderDrawerPanel,
+  type PanelCallbacks,
+  type PanelUiState,
+  type WindowId,
+} from './panels.ts';
+
+export interface WindowMeta {
+  readonly id: WindowId;
+  readonly shortKey: MessageKey;
+  readonly titleKey: MessageKey;
+  readonly hotkey: string;
+  readonly defaultWidth: number;
+  readonly icon: TablerIconName;
+  readonly color: string;
+}
+
+export const WINDOW_ORDER: readonly WindowId[] = [
+  'resources',
+  'ship',
+  'tech',
+  'nav',
+  'combat',
+  'log',
+];
+
+export const WINDOW_META: Record<WindowId, WindowMeta> = {
+  resources: {
+    id: 'resources',
+    shortKey: 'tab.resources',
+    titleKey: 'dock.resources',
+    hotkey: '1',
+    defaultWidth: 560,
+    icon: 'chart-pie',
+    color: '#e6b85c',
+  },
+  ship: {
+    id: 'ship',
+    shortKey: 'tab.ship',
+    titleKey: 'dock.ship',
+    hotkey: '2',
+    defaultWidth: 480,
+    icon: 'engine',
+    color: '#4fd1c5',
+  },
+  tech: {
+    id: 'tech',
+    shortKey: 'tab.tech',
+    titleKey: 'dock.tech',
+    hotkey: '3',
+    defaultWidth: 480,
+    icon: 'microscope',
+    color: '#b38cf7',
+  },
+  nav: {
+    id: 'nav',
+    shortKey: 'tab.nav',
+    titleKey: 'dock.nav',
+    hotkey: '4',
+    defaultWidth: 400,
+    icon: 'compass',
+    color: '#60b8ff',
+  },
+  combat: {
+    id: 'combat',
+    shortKey: 'tab.combat',
+    titleKey: 'dock.combat',
+    hotkey: '5',
+    defaultWidth: 410,
+    icon: 'target',
+    color: '#ef6c72',
+  },
+  log: {
+    id: 'log',
+    shortKey: 'tab.log',
+    titleKey: 'dock.log',
+    hotkey: '6',
+    defaultWidth: 400,
+    icon: 'world',
+    color: '#f2b66d',
+  },
+};
+
+interface ManagedWindow {
+  readonly id: WindowId;
+  readonly el: HTMLElement;
+  readonly titleEl: HTMLElement;
+  readonly bodyEl: HTMLElement;
+  open: boolean;
+  zIndex: number;
+  x: number | null;
+  y: number | null;
+}
+
+export interface WindowManagerOptions {
+  readonly dockEl: HTMLElement;
+  readonly layerEl: HTMLElement;
+  readonly getView: () => PlayerView | null;
+  readonly callbacks: PanelCallbacks;
+  readonly onPointerActive?: (active: boolean) => void;
+  readonly onLayoutChange?: () => void;
+}
+
+export interface WindowManager {
+  open(id: WindowId, opts?: { toggle?: boolean }): void;
+  close(id: WindowId): void;
+  closeTopmost(): boolean;
+  isOpen(id: WindowId): boolean;
+  getOpenIds(): WindowId[];
+  renderOpenWindows(view: PlayerView, catalog: StaticCatalog, uiState: PanelUiState): void;
+  syncDockBadges(view: PlayerView): void;
+  refreshLabels(): void;
+}
+
+const MOBILE_BREAKPOINT = 720;
+
+export function createWindowManager(options: WindowManagerOptions): WindowManager {
+  const { dockEl, layerEl, getView, callbacks, onPointerActive, onLayoutChange } = options;
+  const windows = new Map<WindowId, ManagedWindow>();
+  const dockButtons = new Map<WindowId, HTMLButtonElement>();
+  let zCounter = 30;
+  let focusedId: WindowId | null = null;
+
+  const isCompactViewport = () => window.innerWidth <= MOBILE_BREAKPOINT;
+
+  function setFocused(id: WindowId | null): void {
+    focusedId = id;
+    for (const [wid, win] of windows) {
+      win.el.classList.toggle('is-focused', win.open && wid === focusedId);
+    }
+  }
+
+  function raiseWindow(win: ManagedWindow): void {
+    zCounter += 1;
+    win.zIndex = zCounter;
+    win.el.style.zIndex = String(win.zIndex);
+    setFocused(win.id);
+  }
+
+  function focusNextTopmost(): void {
+    const openWins = Array.from(windows.values()).filter((w) => w.open);
+    if (openWins.length === 0) {
+      setFocused(null);
+      return;
+    }
+    openWins.sort((a, b) => b.zIndex - a.zIndex);
+    setFocused(openWins[0]?.id ?? null);
+  }
+
+  // Build icon-first Stellaris dock buttons with filled colored Tabler icons
+  for (const id of WINDOW_ORDER) {
+    const meta = WINDOW_META[id];
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'dock-btn';
+    btn.dataset['window'] = id;
+    btn.setAttribute('aria-pressed', 'false');
+    btn.setAttribute('aria-label', `${t(meta.titleKey)} (${meta.hotkey})`);
+    btn.title = `${t(meta.titleKey)} (${meta.hotkey})`;
+    btn.style.setProperty('--dock-accent', meta.color);
+    btn.innerHTML = `
+      <span class="dock-indicator" aria-hidden="true"></span>
+      ${ti(meta.icon, { size: 22, color: meta.color, className: 'dock-ti' })}
+      <span class="dock-hotkey" aria-hidden="true">${meta.hotkey}</span>
+      <span class="dock-pip" hidden></span>
+    `;
+    btn.addEventListener('click', () => {
+      api.open(id, { toggle: true });
+    });
+    dockButtons.set(id, btn);
+    dockEl.appendChild(btn);
+  }
+
+  // Create floating window DOM shells (multiple can remain open simultaneously on desktop)
+  for (const id of WINDOW_ORDER) {
+    const meta = WINDOW_META[id];
+    const winEl = document.createElement('section');
+    winEl.className = `cmd-window cmd-window-${id}`;
+    winEl.dataset['window'] = id;
+    winEl.hidden = true;
+    winEl.style.width = `${meta.defaultWidth}px`;
+    winEl.style.setProperty('--win-accent', meta.color);
+    winEl.setAttribute('role', 'dialog');
+    winEl.setAttribute('aria-label', t(meta.titleKey));
+
+    winEl.innerHTML = `
+      <header class="win-header" data-drag-handle="1">
+        <div class="win-title-group">
+          ${ti(meta.icon, { size: 17, color: meta.color, className: 'win-ti' })}
+          <h2 class="win-title">${t(meta.titleKey)}</h2>
+        </div>
+        <div class="win-controls">
+          <button type="button" class="win-ctrl-btn win-close-btn" data-role="close" title="${t('window.close')}" aria-label="${t('window.close')}">
+            ${ti('circle-x', { size: 15, color: '#9ab0c9' })}
+          </button>
+        </div>
+      </header>
+      <div class="win-body" data-role="body"></div>
+    `;
+
+    const titleEl = winEl.querySelector<HTMLElement>('.win-title')!;
+    const closeBtn = winEl.querySelector<HTMLButtonElement>('[data-role="close"]')!;
+    const bodyEl = winEl.querySelector<HTMLElement>('[data-role="body"]')!;
+    const headerEl = winEl.querySelector<HTMLElement>('.win-header')!;
+
+    const managed: ManagedWindow = {
+      id,
+      el: winEl,
+      titleEl,
+      bodyEl,
+      open: false,
+      zIndex: zCounter,
+      x: null,
+      y: null,
+    };
+
+    winEl.addEventListener('pointerdown', () => {
+      raiseWindow(managed);
+      onPointerActive?.(true);
+    });
+
+    closeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      api.close(id);
+    });
+
+    // Dragging by header on desktop viewports
+    let dragging = false;
+    let dragOffsetX = 0;
+    let dragOffsetY = 0;
+
+    headerEl.addEventListener('pointerdown', (e) => {
+      if (isCompactViewport()) return;
+      if ((e.target as Element).closest('button')) return;
+      if (e.button !== 0) return;
+      dragging = true;
+      raiseWindow(managed);
+      headerEl.setPointerCapture(e.pointerId);
+      const rect = winEl.getBoundingClientRect();
+      const layerRect = layerEl.getBoundingClientRect();
+      dragOffsetX = e.clientX - rect.left;
+      dragOffsetY = e.clientY - rect.top;
+      managed.x = rect.left - layerRect.left;
+      managed.y = rect.top - layerRect.top;
+      winEl.classList.add('is-dragging');
+    });
+
+    headerEl.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      const layerRect = layerEl.getBoundingClientRect();
+      const winW = winEl.offsetWidth || meta.defaultWidth;
+      const winH = Math.min(winEl.offsetHeight || 240, layerRect.height);
+      const nextX = Math.max(8, Math.min(layerRect.width - Math.min(winW, 180), e.clientX - layerRect.left - dragOffsetX));
+      const nextY = Math.max(8, Math.min(layerRect.height - Math.min(winH, 96), e.clientY - layerRect.top - dragOffsetY));
+      managed.x = nextX;
+      managed.y = nextY;
+      winEl.style.left = `${nextX}px`;
+      winEl.style.top = `${nextY}px`;
+    });
+
+    const endDrag = (e: PointerEvent) => {
+      if (!dragging) return;
+      dragging = false;
+      if (headerEl.hasPointerCapture(e.pointerId)) {
+        headerEl.releasePointerCapture(e.pointerId);
+      }
+      winEl.classList.remove('is-dragging');
+    };
+    headerEl.addEventListener('pointerup', endDrag);
+    headerEl.addEventListener('pointercancel', endDrag);
+
+    bindPanelActions(bodyEl, getView, callbacks);
+    layerEl.appendChild(winEl);
+    windows.set(id, managed);
+  }
+
+  function syncDockState(): void {
+    for (const [id, win] of windows) {
+      const btn = dockButtons.get(id);
+      if (!btn) continue;
+      btn.classList.toggle('is-active', win.open);
+      btn.classList.toggle('is-focused', win.open && id === focusedId);
+      btn.setAttribute('aria-pressed', String(win.open));
+    }
+  }
+
+  function positionWindow(win: ManagedWindow): void {
+    if (isCompactViewport()) {
+      win.el.style.left = '';
+      win.el.style.top = '';
+      return;
+    }
+    const layerWidth = layerEl.clientWidth || window.innerWidth - 52;
+    const layerHeight = layerEl.clientHeight || window.innerHeight - 46;
+    const myW = WINDOW_META[win.id].defaultWidth;
+
+    if (win.x !== null && win.y !== null) {
+      const clampedX = Math.max(8, Math.min(layerWidth - Math.min(myW, 180), win.x));
+      const clampedY = Math.max(8, Math.min(layerHeight - 120, win.y));
+      win.x = clampedX;
+      win.y = clampedY;
+      win.el.style.left = `${clampedX}px`;
+      win.el.style.top = `${clampedY}px`;
+      return;
+    }
+
+    // Tile side-by-side beside already open windows below the Stellaris alert ribbon
+    const others = Array.from(windows.values()).filter((w) => w.open && w.id !== win.id);
+    const defaultTop = 54;
+    let left = 12;
+    let top = defaultTop;
+
+    if (others.length > 0) {
+      const rightMost = Math.max(
+        ...others.map((w) => (w.x ?? 12) + (w.el.offsetWidth || WINDOW_META[w.id].defaultWidth) + 12),
+      );
+      if (rightMost + myW <= layerWidth - 68) {
+        left = rightMost;
+        top = defaultTop;
+      } else {
+        const step = 30;
+        const idx = others.length;
+        left = Math.min(Math.max(12, layerWidth - myW - 68), 12 + idx * step);
+        top = Math.min(Math.max(defaultTop, layerHeight - 280), defaultTop + idx * step);
+      }
+    }
+
+    win.x = left;
+    win.y = top;
+    win.el.style.left = `${left}px`;
+    win.el.style.top = `${top}px`;
+  }
+
+  const api: WindowManager = {
+    open(id, opts) {
+      const target = windows.get(id);
+      if (!target) return;
+
+      const compact = isCompactViewport();
+      if (target.open && opts?.toggle) {
+        // If buried behind another open window on desktop, bring to front first; if already focused, close it
+        if (!compact && focusedId !== id) {
+          raiseWindow(target);
+          syncDockState();
+          return;
+        }
+        api.close(id);
+        return;
+      }
+
+      // On compact mobile screens, keep single bottom-sheet focus; on desktop, allow multiple open windows!
+      if (compact) {
+        for (const other of windows.values()) {
+          if (other.id !== id) {
+            other.open = false;
+            other.el.hidden = true;
+          }
+        }
+      }
+
+      const wasOpen = target.open;
+      target.open = true;
+      target.el.hidden = false;
+      if (!wasOpen) {
+        positionWindow(target);
+      }
+      raiseWindow(target);
+      syncDockState();
+      onLayoutChange?.();
+    },
+
+    close(id) {
+      const target = windows.get(id);
+      if (!target || !target.open) return;
+      target.open = false;
+      target.el.hidden = true;
+      target.el.classList.remove('is-focused');
+      focusNextTopmost();
+      syncDockState();
+      onLayoutChange?.();
+    },
+
+    closeTopmost() {
+      const openWins = Array.from(windows.values()).filter((w) => w.open);
+      if (openWins.length === 0) return false;
+      openWins.sort((a, b) => b.zIndex - a.zIndex);
+      const top = openWins[0];
+      if (!top) return false;
+      api.close(top.id);
+      return true;
+    },
+
+    isOpen(id) {
+      return windows.get(id)?.open ?? false;
+    },
+
+    getOpenIds() {
+      return Array.from(windows.values())
+        .filter((w) => w.open)
+        .map((w) => w.id);
+    },
+
+    renderOpenWindows(view, catalog, uiState) {
+      for (const win of windows.values()) {
+        if (!win.open) continue;
+        renderDrawerPanel(win.bodyEl, win.id, view, catalog, uiState);
+      }
+    },
+
+    syncDockBadges(view) {
+      const s = view.self_ship;
+      const setPip = (id: WindowId, text: string | null, tone: 'alert' | 'info' | 'pulsar' = 'info') => {
+        const btn = dockButtons.get(id);
+        const pip = btn?.querySelector<HTMLElement>('.dock-pip');
+        if (!pip) return;
+        if (!text) {
+          pip.hidden = true;
+          pip.textContent = '';
+          pip.dataset['tone'] = '';
+        } else {
+          pip.hidden = false;
+          pip.textContent = text;
+          pip.dataset['tone'] = tone;
+        }
+      };
+
+      if (s.biomass_depleted || s.resources.fuel < s.caps.fuel * 0.16) {
+        setPip('resources', '!', 'alert');
+      } else {
+        setPip('resources', null);
+      }
+
+      if (s.inventory.length > 0) {
+        setPip('ship', String(s.inventory.length), 'info');
+      } else {
+        setPip('ship', null);
+      }
+
+      if (s.rates.pulsar_bonus > 0.05) {
+        setPip('tech', '★', 'pulsar');
+      } else if (s.active_projects.length < s.max_research_projects) {
+        setPip('tech', '!', 'alert');
+      } else {
+        setPip('tech', null);
+      }
+
+      setPip('nav', s.route.length > 0 ? String(s.route.length) : null, 'info');
+      setPip('combat', view.contacts.length > 0 ? String(view.contacts.length) : null, 'alert');
+      setPip('log', null);
+    },
+
+    refreshLabels() {
+      for (const id of WINDOW_ORDER) {
+        const meta = WINDOW_META[id];
+        const btn = dockButtons.get(id);
+        if (btn) {
+          const label = `${t(meta.titleKey)} (${meta.hotkey})`;
+          btn.title = label;
+          btn.setAttribute('aria-label', label);
+        }
+        const win = windows.get(id);
+        if (win) {
+          win.titleEl.textContent = t(meta.titleKey);
+          win.el.setAttribute('aria-label', t(meta.titleKey));
+          const closeBtn = win.el.querySelector<HTMLButtonElement>('[data-role="close"]');
+          if (closeBtn) closeBtn.title = t('window.close');
+        }
+      }
+    },
+  };
+
+  return api;
+}

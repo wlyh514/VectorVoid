@@ -1,0 +1,372 @@
+import { t, tBlueprint, tTech } from '../i18n/index.ts';
+import type { PlayerView, StaticCatalog, TechId, TechSpec } from '../protocol.ts';
+import { patchHtml } from './domPatch.ts';
+import { ti, type TablerIconName } from './icons.ts';
+import type { ShipSubTab, WindowId } from './panels.ts';
+import type { ResourceFocus } from './resourceCharts.ts';
+
+export type AlertTone = 'danger' | 'warn' | 'info' | 'pulsar' | 'good';
+
+export type AlertAction =
+  | { readonly kind: 'open-window'; readonly windowId: WindowId }
+  | { readonly kind: 'open-resources'; readonly focus: ResourceFocus }
+  | { readonly kind: 'open-ship'; readonly subTab: ShipSubTab }
+  | { readonly kind: 'open-nav-center' };
+
+export interface AlertBubble {
+  readonly id: string;
+  readonly tone: AlertTone;
+  readonly icon: TablerIconName;
+  readonly iconColor: string;
+  readonly badge: string | null;
+  readonly title: string;
+  readonly desc: string;
+  readonly action: AlertAction;
+  readonly urgent: boolean;
+}
+
+function esc(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+function hasTech(mask: number, tech: TechId, catalog: StaticCatalog): boolean {
+  const idx = catalog.techs.findIndex((item) => item.id === tech);
+  return idx >= 0 && (mask & (1 << idx)) !== 0;
+}
+
+function canResearchTech(mask: number, spec: TechSpec, catalog: StaticCatalog): boolean {
+  if (hasTech(mask, spec.id, catalog)) return false;
+  if (spec.prereq_a && !hasTech(mask, spec.prereq_a, catalog)) return false;
+  if (spec.prereq_b && !hasTech(mask, spec.prereq_b, catalog)) return false;
+  return true;
+}
+
+/**
+ * Evaluates live `PlayerView` + `StaticCatalog` and returns prioritized
+ * Stellaris-style notification bubbles for events requiring player attention.
+ */
+export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBubble[] {
+  const s = view.self_ship;
+  if (!s.alive || s.extracted) return [];
+
+  const alerts: AlertBubble[] = [];
+
+  // 1. Under active attack (recent event within 10s)
+  const recentAttack = [...view.events]
+    .reverse()
+    .find((ev) => ev.kind === 'under_attack' && view.time - ev.time <= 10);
+  if (recentAttack && recentAttack.kind === 'under_attack') {
+    alerts.push({
+      id: 'under-attack',
+      tone: 'danger',
+      icon: 'bolt',
+      iconColor: '#ff7b82',
+      badge: '!',
+      title: t('alert.under_attack_title'),
+      desc: t('alert.under_attack_desc', { attacker: recentAttack.attacker_name }),
+      action: { kind: 'open-window', windowId: 'combat' },
+      urgent: true,
+    });
+  }
+
+  // 2. Critical hull
+  const hullPct = Math.round((s.hp / Math.max(1, s.max_hp)) * 100);
+  if (hullPct < 35) {
+    alerts.push({
+      id: 'critical-hull',
+      tone: 'danger',
+      icon: 'shield-half',
+      iconColor: '#ff7b82',
+      badge: `${hullPct}%`,
+      title: t('alert.hull_title'),
+      desc: t('alert.hull_desc', { pct: hullPct }),
+      action: { kind: 'open-window', windowId: 'combat' },
+      urgent: true,
+    });
+  }
+
+  // 3. Void Wall proximity / damage
+  const wallDist = Math.min(
+    s.pos.x - view.walls.min_x,
+    view.walls.max_x - s.pos.x,
+    s.pos.y - view.walls.min_y,
+    view.walls.max_y - s.pos.y,
+  );
+  if (s.taking_wall_damage || (view.walls.active && wallDist < 420)) {
+    alerts.push({
+      id: 'wall-hazard',
+      tone: 'danger',
+      icon: 'barrier-block',
+      iconColor: '#ff7b82',
+      badge: '!',
+      title: t('alert.wall_title'),
+      desc: t('alert.wall_desc', { dist: Math.max(0, Math.round(wallDist)) }),
+      action: { kind: 'open-nav-center' },
+      urgent: true,
+    });
+  }
+
+  // 4. Biomass depleted or critically draining
+  if (s.biomass_depleted || (s.resources.biomass < 14 && s.rates.biomass_net < -0.05)) {
+    alerts.push({
+      id: 'biomass-critical',
+      tone: 'danger',
+      icon: 'leaf',
+      iconColor: '#ff7b82',
+      badge: '!',
+      title: t('alert.biomass_title'),
+      desc: t('alert.biomass_desc'),
+      action: { kind: 'open-resources', focus: 'biomass' },
+      urgent: true,
+    });
+  }
+
+  // 5. Low fuel reserves
+  if (s.resources.fuel < s.caps.fuel * 0.18 && s.rates.fuel_net < 0.05) {
+    alerts.push({
+      id: 'low-fuel',
+      tone: 'danger',
+      icon: 'flame',
+      iconColor: '#ff926b',
+      badge: '!',
+      title: t('alert.fuel_title'),
+      desc: t('alert.fuel_desc', {
+        fuel: Math.round(s.resources.fuel),
+        cap: Math.round(s.caps.fuel),
+      }),
+      action: { kind: 'open-resources', focus: 'fuel' },
+      urgent: true,
+    });
+  }
+
+  // 6. Idle research slot(s)
+  const availableTechs = catalog.techs.filter(
+    (spec) => canResearchTech(s.completed_tech_mask, spec, catalog) && !s.active_projects.includes(spec.id),
+  );
+  const idleResearchSlots = Math.max(0, s.max_research_projects - s.active_projects.length);
+  if (idleResearchSlots > 0 && availableTechs.length > 0) {
+    alerts.push({
+      id: 'idle-research',
+      tone: 'warn',
+      icon: 'microscope',
+      iconColor: '#e6b85c',
+      badge: String(idleResearchSlots),
+      title: t('alert.idle_research_title'),
+      desc: t('alert.idle_research_desc', { idle: idleResearchSlots }),
+      action: { kind: 'open-window', windowId: 'tech' },
+      urgent: false,
+    });
+  }
+
+  // 7. Idle factory build queue
+  const hasWorkingFactory = s.slots.some((slot) => {
+    if (slot.state !== 'active' || !slot.enabled) return false;
+    const spec = catalog.blueprints.find((b) => b.id === slot.module.blueprint);
+    return spec?.kind === 'factory';
+  });
+  if (hasWorkingFactory && s.factory_queue.length === 0) {
+    alerts.push({
+      id: 'idle-factory',
+      tone: 'warn',
+      icon: 'tool',
+      iconColor: '#f2b66d',
+      badge: null,
+      title: t('alert.idle_factory_title'),
+      desc: t('alert.idle_factory_desc'),
+      action: { kind: 'open-ship', subTab: 'factory' },
+      urgent: false,
+    });
+  }
+
+  // 8. Unequipped cargo modules ready to install into open facility slots
+  const emptySlots = s.slots.filter((slot) => slot.state === 'empty').length;
+  if (s.inventory.length > 0 && emptySlots > 0) {
+    alerts.push({
+      id: 'cargo-ready',
+      tone: 'info',
+      icon: 'package',
+      iconColor: '#4fd1c5',
+      badge: String(s.inventory.length),
+      title: t('alert.cargo_ready_title'),
+      desc: t('alert.cargo_ready_desc', { count: s.inventory.length }),
+      action: { kind: 'open-ship', subTab: 'modules' },
+      urgent: false,
+    });
+  }
+
+  // 9. Hostile contacts on sensors (if not already showing under-attack)
+  if (view.contacts.length > 0 && !recentAttack) {
+    alerts.push({
+      id: 'hostile-contacts',
+      tone: 'warn',
+      icon: 'target',
+      iconColor: '#ef6c72',
+      badge: String(view.contacts.length),
+      title: t('alert.contact_title'),
+      desc: t('alert.contact_desc', { count: view.contacts.length }),
+      action: { kind: 'open-window', windowId: 'combat' },
+      urgent: false,
+    });
+  }
+
+  // 10. Pulsar research boost active
+  if (s.rates.pulsar_bonus > 0.05) {
+    alerts.push({
+      id: 'pulsar-boost',
+      tone: 'pulsar',
+      icon: 'sparkles',
+      iconColor: '#b38cf7',
+      badge: `+${Math.round(s.rates.pulsar_bonus * 100)}%`,
+      title: t('alert.pulsar_title'),
+      desc: t('alert.pulsar_desc', { pct: Math.round(s.rates.pulsar_bonus * 100) }),
+      action: { kind: 'open-window', windowId: 'tech' },
+      urgent: false,
+    });
+  }
+
+  // 11. Warp gate ready / active extraction
+  const hasActiveGate = view.gates.some((g) => g.status?.state === 'active');
+  const hasGateTech = hasTech(s.completed_tech_mask, 'warp_gate_activation', catalog);
+  if (hasActiveGate || hasGateTech) {
+    alerts.push({
+      id: 'gate-ready',
+      tone: 'good',
+      icon: 'aperture',
+      iconColor: '#5ce0a0',
+      badge: null,
+      title: t('alert.gate_ready_title'),
+      desc: t('alert.gate_ready_desc'),
+      action: { kind: 'open-window', windowId: 'nav' },
+      urgent: false,
+    });
+  }
+
+  // 12. Transient recent completions (within last 14s)
+  const recentTech = [...view.events]
+    .reverse()
+    .find((ev) => ev.kind === 'tech_completed' && view.time - ev.time <= 14);
+  if (recentTech && recentTech.kind === 'tech_completed') {
+    alerts.push({
+      id: `tech-done-${recentTech.tech}`,
+      tone: 'good',
+      icon: 'circle-check',
+      iconColor: '#5ce0a0',
+      badge: null,
+      title: t('alert.tech_done_title'),
+      desc: tTech(recentTech.tech),
+      action: { kind: 'open-window', windowId: 'tech' },
+      urgent: false,
+    });
+  }
+
+  const recentModule = [...view.events]
+    .reverse()
+    .find((ev) => ev.kind === 'module_built' && view.time - ev.time <= 14);
+  if (recentModule && recentModule.kind === 'module_built') {
+    alerts.push({
+      id: `mod-done-${recentModule.blueprint}-${Math.floor(recentModule.time)}`,
+      tone: 'good',
+      icon: 'tool',
+      iconColor: '#4fd1c5',
+      badge: null,
+      title: t('alert.module_done_title'),
+      desc: tBlueprint(recentModule.blueprint),
+      action: { kind: 'open-ship', subTab: 'modules' },
+      urgent: false,
+    });
+  }
+
+  return alerts;
+}
+
+export interface AlertTrayController {
+  update(view: PlayerView, catalog: StaticCatalog): void;
+  resetDismissed(): void;
+}
+
+export function createAlertTray(
+  container: HTMLElement,
+  onAction: (action: AlertAction) => void,
+): AlertTrayController {
+  const dismissed = new Set<string>();
+  let currentAlerts: AlertBubble[] = [];
+  let lastView: PlayerView | null = null;
+  let lastCatalog: StaticCatalog | null = null;
+
+  const render = () => {
+    if (currentAlerts.length === 0) {
+      container.hidden = true;
+      patchHtml(container, '');
+      return;
+    }
+    container.hidden = false;
+    const html = currentAlerts
+      .map(
+        (al) => `<div class="alert-bubble-wrap" data-key="al-${al.id}">
+          <button
+            type="button"
+            class="alert-bubble tone-${al.tone} ${al.urgent ? 'is-urgent' : ''}"
+            data-alert-id="${al.id}"
+            aria-label="${esc(al.title)}: ${esc(al.desc)}"
+          >
+            ${ti(al.icon, { size: 17, color: al.iconColor })}
+            ${al.badge ? `<span class="alert-badge">${esc(al.badge)}</span>` : ''}
+          </button>
+          <div class="alert-popover" role="tooltip">
+            <div class="alert-pop-head">
+              ${ti(al.icon, { size: 14, color: al.iconColor })}
+              <strong>${esc(al.title)}</strong>
+            </div>
+            <p class="alert-pop-desc">${esc(al.desc)}</p>
+            <span class="alert-pop-hint">${esc(t('alert.dismiss_hint'))}</span>
+          </div>
+        </div>`,
+      )
+      .join('');
+    patchHtml(container, html);
+  };
+
+  container.addEventListener('click', (e) => {
+    const btn = (e.target as Element | null)?.closest<HTMLButtonElement>('[data-alert-id]');
+    if (!btn) return;
+    const id = btn.dataset['alertId'];
+    const found = currentAlerts.find((a) => a.id === id);
+    if (found) onAction(found.action);
+  });
+
+  container.addEventListener('contextmenu', (e) => {
+    const btn = (e.target as Element | null)?.closest<HTMLButtonElement>('[data-alert-id]');
+    if (!btn) return;
+    e.preventDefault();
+    const id = btn.dataset['alertId'];
+    if (!id) return;
+    dismissed.add(id);
+    if (lastView && lastCatalog) {
+      controller.update(lastView, lastCatalog);
+    }
+  });
+
+  const controller: AlertTrayController = {
+    update(view, catalog) {
+      lastView = view;
+      lastCatalog = catalog;
+      const raw = computeAlerts(view, catalog);
+      const activeIds = new Set(raw.map((a) => a.id));
+      // Clear dismissed keys once the condition resolves so future alerts reappear
+      for (const id of dismissed) {
+        if (!activeIds.has(id)) dismissed.delete(id);
+      }
+      currentAlerts = raw.filter((a) => !dismissed.has(a.id));
+      render();
+    },
+    resetDismissed() {
+      dismissed.clear();
+    },
+  };
+
+  return controller;
+}

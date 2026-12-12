@@ -13,14 +13,41 @@ import {
 import type {
   ChartSelection,
   ContactShipView,
+  PlanetKind,
   PlayerView,
   StarStyle,
   Vec2,
 } from '../protocol.ts';
+import {
+  getIconPathStrings,
+  ICON_COLORS,
+  type TablerIconName,
+} from '../ui/icons.ts';
 
 const THRUST_DRAG_RANGE = 110;
 const MIN_ZOOM = 0.048;
 const MAX_ZOOM = 2.1;
+const PLANET_ICON_ZOOM_THRESHOLD = 0.22;
+
+interface MapResourceIcon {
+  readonly icon: TablerIconName;
+  readonly color: string;
+}
+
+const STAR_FUEL_ICONS: readonly MapResourceIcon[] = [
+  { icon: 'flame', color: ICON_COLORS.flame },
+];
+const STAR_PULSAR_ICONS: readonly MapResourceIcon[] = [
+  { icon: 'microscope', color: ICON_COLORS.microscope },
+];
+const PLANET_RESOURCE_ICONS: Record<PlanetKind, readonly MapResourceIcon[]> = {
+  habitable: [{ icon: 'leaf', color: ICON_COLORS.leaf }],
+  rocky: [{ icon: 'diamond', color: ICON_COLORS.diamond }],
+  ringed: [
+    { icon: 'flame', color: ICON_COLORS.flame },
+    { icon: 'diamond', color: ICON_COLORS.diamond },
+  ],
+};
 
 const wrap = (n: number, len: number) => ((n % len) + len) % len;
 
@@ -55,7 +82,87 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   ]);
   const starSprites = new Map<string, HTMLCanvasElement>();
   const coronas = new Map<StarStyle, HTMLCanvasElement>();
+  const iconPaths = new Map<TablerIconName, readonly Path2D[]>();
   const skyStars: SkyStar[] = makeSkyStars(90210);
+
+  function getCanvasIconPaths(name: TablerIconName): readonly Path2D[] {
+    let cached = iconPaths.get(name);
+    if (!cached) {
+      cached = getIconPathStrings(name).map((d) => new Path2D(d));
+      iconPaths.set(name, cached);
+    }
+    return cached;
+  }
+
+  function tracePillPath(px: number, py: number, w: number, h: number): void {
+    const rad = h * 0.5;
+    if (w <= h + 0.5) {
+      ctx.beginPath();
+      ctx.arc(px, py, rad, 0, TAU);
+      return;
+    }
+    const halfStraight = (w - h) * 0.5;
+    ctx.beginPath();
+    ctx.arc(px - halfStraight, py, rad, Math.PI * 0.5, Math.PI * 1.5);
+    ctx.arc(px + halfStraight, py, rad, -Math.PI * 0.5, Math.PI * 0.5);
+    ctx.closePath();
+  }
+
+  function resourceBadgeSize(count: number, iconSize: number): { w: number; h: number } {
+    const pad = Math.max(2.6, iconSize * 0.28);
+    const gap = Math.max(2, iconSize * 0.22);
+    const h = iconSize + pad * 2;
+    const w = count <= 1 ? h : count * iconSize + (count - 1) * gap + pad * 2 + 2;
+    return { w, h };
+  }
+
+  function paintResourceBadge(
+    px: number,
+    py: number,
+    icons: readonly MapResourceIcon[],
+    opts: {
+      readonly iconSize: number;
+      readonly alpha?: number;
+      readonly selected?: boolean;
+      readonly borderColor?: string;
+    },
+  ): { w: number; h: number } {
+    const { iconSize, alpha = 1, selected = false, borderColor } = opts;
+    const { w, h } = resourceBadgeSize(icons.length, iconSize);
+    const gap = Math.max(2, iconSize * 0.22);
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    tracePillPath(px, py, w, h);
+    ctx.fillStyle = 'rgba(7, 15, 27, 0.88)';
+    ctx.fill();
+    ctx.strokeStyle = selected
+      ? '#ffcc9c'
+      : borderColor ?? (icons.length === 1 ? `${icons[0]!.color}99` : 'rgba(226, 178, 122, 0.65)');
+    ctx.lineWidth = selected ? 1.8 : 1.1;
+    ctx.stroke();
+
+    const totalIconsW = icons.length * iconSize + (icons.length - 1) * gap;
+    const startX = px - totalIconsW * 0.5;
+    const scale = iconSize / 24;
+
+    for (let i = 0; i < icons.length; i++) {
+      const entry = icons[i]!;
+      const ix = startX + i * (iconSize + gap);
+      const iy = py - iconSize * 0.5;
+      ctx.save();
+      ctx.translate(ix, iy);
+      ctx.scale(scale, scale);
+      ctx.fillStyle = entry.color;
+      for (const path of getCanvasIconPaths(entry.icon)) {
+        ctx.fill(path);
+      }
+      ctx.restore();
+    }
+
+    ctx.restore();
+    return { w, h };
+  }
 
   let width = 800;
   let height = 600;
@@ -187,9 +294,20 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     }
     // 4. Discovered Planets
     for (const p of view.planets) {
-      const r = Math.max(14, p.radius * zoom + 7);
-      if (Math.hypot(pt.x - sx(p.pos.x), pt.y - sy(p.pos.y)) <= r) {
-        return { kind: 'planet', planetId: p.id };
+      const px = sx(p.pos.x);
+      const py = sy(p.pos.y);
+      if (zoom <= PLANET_ICON_ZOOM_THRESHOLD) {
+        const iconCount = PLANET_RESOURCE_ICONS[p.kind].length;
+        const hitX = iconCount > 1 ? 20 : 15;
+        const hitY = 15;
+        if (Math.abs(pt.x - px) <= hitX && Math.abs(pt.y - py) <= hitY) {
+          return { kind: 'planet', planetId: p.id };
+        }
+      } else {
+        const r = Math.max(14, p.radius * zoom + 7);
+        if (Math.hypot(pt.x - px, pt.y - py) <= r) {
+          return { kind: 'planet', planetId: p.id };
+        }
       }
     }
     // 5. Stars
@@ -895,6 +1013,15 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.stroke();
       }
 
+      // Star resource icon badge (Fuel for normal stars, Research microscope for pulsars)
+      const starIcons = star.is_pulsar ? STAR_PULSAR_ICONS : STAR_FUEL_ICONS;
+      const starIconSize = zoom <= PLANET_ICON_ZOOM_THRESHOLD ? 10.5 : 12;
+      const starBadgeH = resourceBadgeSize(starIcons.length, starIconSize).h;
+      paintResourceBadge(x, y - r - starBadgeH * 0.5 - 4, starIcons, {
+        iconSize: starIconSize,
+        borderColor: star.is_pulsar ? '#b38cf7aa' : `${ICON_COLORS.flame}99`,
+      });
+
       // Star label
       if (zoom > 0.065 || star.is_pulsar || selected) {
         ctx.save();
@@ -911,6 +1038,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     }
 
     // 2. Memoized / visible planets
+    const compactPlanets = zoom <= PLANET_ICON_ZOOM_THRESHOLD;
     for (const p of view.planets) {
       const x = sx(p.pos.x);
       const y = sy(p.pos.y);
@@ -919,6 +1047,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
       const selected = selection.kind === 'planet' && selection.planetId === p.id;
       const star = view.stars.find((s) => s.id === p.star_id);
+      const planetIcons = PLANET_RESOURCE_ICONS[p.kind];
+      const badgeAlpha = p.currently_visible ? 1 : 0.62;
 
       // Faint orbit ring around parent star
       if (star && zoom > 0.14) {
@@ -929,31 +1059,60 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.stroke();
       }
 
-      ctx.save();
-      if (!p.currently_visible) ctx.globalAlpha = 0.56; // Memoized memory state!
-      if (p.kind === 'ringed') paintRings(ctx, x, y, r, -0.34, false);
-      const sprite = getSprite(`planet-${p.id}`, p.kind, false, p.radius, p.seed);
-      ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2);
-      if (p.kind === 'ringed') paintRings(ctx, x, y, r, -0.34, true);
-      ctx.restore();
+      if (compactPlanets) {
+        // Zoomed out past threshold: render resource icon(s) instead of the planet sphere
+        const iconSize = Math.max(10, Math.min(12.5, 9.5 + zoom * 14));
+        const badge = paintResourceBadge(x, y, planetIcons, {
+          iconSize,
+          alpha: badgeAlpha,
+          selected,
+        });
 
-      if (selected) {
-        ctx.strokeStyle = '#ffcc9c';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(x, y, r + 6, 0, TAU);
-        ctx.stroke();
-      }
-
-      if (zoom > 0.24 || selected) {
+        if (selected) {
+          ctx.save();
+          ctx.font = '500 10px "Space Grotesk", sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillStyle = '#ffcc9c';
+          ctx.shadowColor = '#060c18';
+          ctx.shadowBlur = 4;
+          ctx.fillText(p.name, x + badge.w * 0.5 + 6, y + 3);
+          ctx.restore();
+        }
+      } else {
         ctx.save();
-        ctx.font = '500 10px "Space Grotesk", sans-serif';
-        ctx.textAlign = 'left';
-        ctx.fillStyle = selected ? '#ffcc9c' : BODY_LOOKS[p.kind].ink;
-        ctx.shadowColor = '#060c18';
-        ctx.shadowBlur = 4;
-        ctx.fillText(p.name, x + r + 7, y + 3);
+        if (!p.currently_visible) ctx.globalAlpha = 0.56; // Memoized memory state!
+        if (p.kind === 'ringed') paintRings(ctx, x, y, r, -0.34, false);
+        const sprite = getSprite(`planet-${p.id}`, p.kind, false, p.radius, p.seed);
+        ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2);
+        if (p.kind === 'ringed') paintRings(ctx, x, y, r, -0.34, true);
         ctx.restore();
+
+        if (selected) {
+          ctx.strokeStyle = '#ffcc9c';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(x, y, r + 6, 0, TAU);
+          ctx.stroke();
+        }
+
+        // Resource icon(s) around the planet
+        const iconSize = 11;
+        const badgeH = resourceBadgeSize(planetIcons.length, iconSize).h;
+        paintResourceBadge(x, y - r - badgeH * 0.5 - 4, planetIcons, {
+          iconSize,
+          alpha: badgeAlpha,
+        });
+
+        if (zoom > 0.24 || selected) {
+          ctx.save();
+          ctx.font = '500 10px "Space Grotesk", sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillStyle = selected ? '#ffcc9c' : BODY_LOOKS[p.kind].ink;
+          ctx.shadowColor = '#060c18';
+          ctx.shadowBlur = 4;
+          ctx.fillText(p.name, x + r + 7, y + 3);
+          ctx.restore();
+        }
       }
     }
 

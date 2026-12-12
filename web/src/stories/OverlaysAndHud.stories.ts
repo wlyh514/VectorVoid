@@ -1,8 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
 import { t } from '../i18n/index.ts';
 import type { ChartSelection } from '../protocol.ts';
+import { createAlertTray } from '../ui/alerts.ts';
+import { ti } from '../ui/icons.ts';
 import { formatSigned, renderContextInspector } from '../ui/panels.ts';
-import { createMockPlayerView } from './fixtures.ts';
+import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
 
 const meta: Meta = {
   title: 'UI/HUD & Overlays',
@@ -10,40 +12,92 @@ const meta: Meta = {
 
 export default meta;
 
-export const MastheadStates: StoryObj = {
+export const TopRibbonStates: StoryObj = {
   render: () => {
     const stage = document.createElement('div');
     stage.className = 'sb-stage';
 
-    const variants = [
-      { phase: 'running', status: t('status.running'), clock: '03:08', wall: `${t('status.wall_closing')} (1840 km)`, alert: false, civs: t('status.civs_alive', { alive: 5, total: 6 }) },
-      { phase: 'paused', status: t('status.paused'), clock: '05:42', wall: `${t('status.wall_closing')} (210 km)`, alert: true, civs: t('status.civs_alive', { alive: 3, total: 6 }) },
+      const variants = [
+      {
+        critical: false,
+        phase: 'running',
+        clock: '03:08',
+        wall: '1840 km',
+        alert: false,
+        civs: '5/6',
+      },
+      {
+        critical: true,
+        phase: 'paused',
+        clock: '05:42',
+        wall: '210 km',
+        alert: true,
+        civs: '3/6',
+      },
     ];
 
     for (const v of variants) {
+      const view = createMockPlayerView({ criticalHull: v.critical, lowFuel: v.critical });
+      const s = view.self_ship;
+      const hullPct = Math.round((s.hp / s.max_hp) * 100);
       const wrap = document.createElement('div');
       wrap.className = 'sb-wide-frame';
       wrap.innerHTML = `
-        <header class="masthead">
-          <div class="brand">
-            <img src="./vector-void.svg" alt="" width="34" height="34" />
+        <header class="top-ribbon">
+          <div class="ribbon-brand">
+            <img src="./vector-void.svg" alt="" width="26" height="26" />
             <h1>${t('app.title')}</h1>
-            <span class="brand-context">${t('app.subtitle')}</span>
           </div>
-          <div class="masthead-meta">
-            <div class="status-pill" data-phase="${v.phase}">
-              <span class="status-lamp"></span><span>${v.status}</span>
-            </div>
-            <span class="meta-readout">${v.clock}</span>
-            <span class="meta-readout wall-pill ${v.alert ? 'is-alert' : ''}">${v.wall}</span>
-            <span class="meta-readout">${v.civs}</span>
-          </div>
-          <div class="masthead-actions">
-            <button class="pill-button" type="button">${t('kernel.local')}</button>
-            <button class="pill-button" type="button">EN</button>
-            <button class="icon-button" type="button">
-              <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg>
+          <div class="resource-strip">
+            <button class="res-chip res-fuel" type="button">
+              ${ti('flame', { size: 14 })}
+              <span class="res-chip-val">${s.resources.fuel}</span>
+              <span class="res-chip-cap">/${s.caps.fuel}</span>
+              <span class="rate-num ${s.rates.fuel_net >= 0 ? 'pos' : 'neg'}">${formatSigned(s.rates.fuel_net)}</span>
+              <span class="res-chip-bar"><span style="width:${Math.round((s.resources.fuel / s.caps.fuel) * 100)}%"></span></span>
             </button>
+            <button class="res-chip res-bio" type="button">
+              ${ti('leaf', { size: 14 })}
+              <span class="res-chip-val">${s.resources.biomass}</span>
+              <span class="res-chip-cap">/${s.caps.biomass}</span>
+              <span class="rate-num pos">${formatSigned(s.rates.biomass_net)}</span>
+              <span class="res-chip-bar"><span style="width:${Math.round((s.resources.biomass / s.caps.biomass) * 100)}%"></span></span>
+            </button>
+            <button class="res-chip res-min" type="button">
+              ${ti('diamond', { size: 14 })}
+              <span class="res-chip-val">${s.resources.mineral}</span>
+              <span class="res-chip-cap">/${s.caps.mineral}</span>
+              <span class="rate-num pos">${formatSigned(s.rates.mineral_net)}</span>
+              <span class="res-chip-bar"><span style="width:${Math.round((s.resources.mineral / s.caps.mineral) * 100)}%"></span></span>
+            </button>
+            <button class="res-chip res-pop" type="button">
+              ${ti('user', { size: 14 })}
+              <span class="res-chip-val">${Math.round(s.rates.active_population)}</span>
+              <span class="res-chip-cap">/${Math.round(s.population)}</span>
+              <span class="res-chip-bar"><span style="width:${Math.round((s.population / s.max_population) * 100)}%"></span></span>
+            </button>
+            <button class="res-chip res-sci" type="button">
+              ${ti('microscope', { size: 14 })}
+              <span class="res-chip-val">+${s.rates.research_rate.toFixed(1)}/s</span>
+            </button>
+          </div>
+          <div class="ribbon-right">
+            <div class="hull-chip">
+              ${ti('shield-half', { size: 14, color: hullPct < 35 ? '#ef6c72' : '#5ce0a0' })}
+              <span class="hull-chip-val">${Math.round(s.hp)}<span class="res-chip-cap">/${s.max_hp}</span></span>
+              <span class="hull-chip-bar ${hullPct < 35 ? 'is-low' : ''}"><span style="width:${hullPct}%"></span></span>
+            </div>
+            <span class="meta-readout wall-pill ${v.alert ? 'is-alert' : ''}">${ti('barrier-block', { size: 13, color: v.alert ? '#ef6c72' : '#f2b66d' })}<span>${v.wall}</span></span>
+            <span class="meta-readout civs-pill">${ti('flag', { size: 13 })}<span>${v.civs}</span></span>
+            <div class="clock-cluster" data-phase="${v.phase}">
+              <span class="status-lamp"></span>
+              <span class="clock-text">${v.clock}</span>
+              <button class="clock-pause-btn" type="button">
+                ${ti(v.phase === 'paused' ? 'player-play' : 'player-pause', { size: 13 })}
+              </button>
+            </div>
+            <button class="pill-button icon-pill-btn" type="button">${ti('server', { size: 14 })}<span class="pill-btn-text">${t('kernel.local')}</span></button>
+            <button class="pill-button icon-pill-btn" type="button">${ti('message-language', { size: 14 })}<span>EN</span></button>
           </div>
         </header>
       `;
@@ -54,57 +108,38 @@ export const MastheadStates: StoryObj = {
   },
 };
 
-export const TelemetryBar: StoryObj = {
+export const AlertNotificationBubbles: StoryObj = {
   render: () => {
     const stage = document.createElement('div');
     stage.className = 'sb-stage';
 
-    for (const critical of [false, true]) {
-      const view = createMockPlayerView({ criticalHull: critical, lowFuel: critical });
-      const s = view.self_ship;
-      const hullPct = Math.round((s.hp / s.max_hp) * 100);
-      const wrap = document.createElement('div');
-      wrap.className = 'sb-wide-frame';
-      wrap.innerHTML = `
-        <footer class="telemetry">
-          <div class="tel-item">
-            <div class="tel-label">${t('telemetry.hull')}</div>
-            <div class="tel-val"><span>${Math.round(s.hp)}</span><span class="tel-sub">/${s.max_hp}</span></div>
-            <div class="tel-bar hull ${hullPct < 35 ? 'is-low' : ''}"><span style="width:${hullPct}%"></span></div>
-          </div>
-          <div class="tel-item">
-            <div class="tel-label">${t('telemetry.speed')}</div>
-            <div class="tel-val"><span>${Math.round(Math.hypot(s.vel.x, s.vel.y))}</span><span class="tel-sub">km/s</span></div>
-            <div class="tel-bar cyan"><span style="width:${Math.round(s.engine_power * 100)}%"></span></div>
-          </div>
-          <div class="tel-item">
-            <div class="tel-label"><span>${t('telemetry.fuel')}</span><span class="rate-num ${s.rates.fuel_net >= 0 ? 'pos' : 'neg'}">${formatSigned(s.rates.fuel_net)}/s</span></div>
-            <div class="tel-val"><span>${s.resources.fuel}</span><span class="tel-sub">/${s.caps.fuel}</span></div>
-            <div class="tel-bar amber"><span style="width:${Math.round((s.resources.fuel / s.caps.fuel) * 100)}%"></span></div>
-          </div>
-          <div class="tel-item">
-            <div class="tel-label"><span>${t('telemetry.biomass')}</span><span class="rate-num ${s.rates.biomass_net >= 0 ? 'pos' : 'neg'}">${formatSigned(s.rates.biomass_net)}/s</span></div>
-            <div class="tel-val"><span>${s.resources.biomass}</span><span class="tel-sub">/${s.caps.biomass}</span></div>
-            <div class="tel-bar bio"><span style="width:${Math.round((s.resources.biomass / s.caps.biomass) * 100)}%"></span></div>
-          </div>
-          <div class="tel-item">
-            <div class="tel-label"><span>${t('telemetry.mineral')}</span><span class="rate-num pos">${formatSigned(s.rates.mineral_net)}/s</span></div>
-            <div class="tel-val"><span>${s.resources.mineral}</span><span class="tel-sub">/${s.caps.mineral}</span></div>
-            <div class="tel-bar min"><span style="width:${Math.round((s.resources.mineral / s.caps.mineral) * 100)}%"></span></div>
-          </div>
-          <div class="tel-item">
-            <div class="tel-label">${t('telemetry.pop')}</div>
-            <div class="tel-val"><span>${Math.round(s.rates.active_population)}</span><span class="tel-sub">/${Math.round(s.population)}</span></div>
-            <div class="tel-bar pop"><span style="width:${Math.round((s.population / s.max_population) * 100)}%"></span></div>
-          </div>
-          <div class="tel-actions">
-            <button class="cut-btn" type="button"><kbd>X</kbd><span>${t('action.cut_thrust')}</span></button>
-          </div>
-        </footer>
-      `;
-      stage.appendChild(wrap);
-    }
+    const base = createMockPlayerView({ lowFuel: true, criticalHull: true, pulsarBoost: true });
+    // Also trigger idle research & idle factory so all Stellaris alert tones appear together!
+    const view = {
+      ...base,
+      self_ship: {
+        ...base.self_ship,
+        active_projects: [],
+        factory_queue: [],
+      },
+    };
 
+    const trayWrap = document.createElement('div');
+    trayWrap.style.position = 'relative';
+    trayWrap.style.width = '100%';
+    trayWrap.style.minHeight = '160px';
+    trayWrap.style.border = '1px solid var(--line)';
+    trayWrap.style.borderRadius = '4px';
+    trayWrap.style.background = 'var(--deck)';
+    trayWrap.style.padding = '16px';
+
+    const tray = document.createElement('div');
+    tray.className = 'alert-tray';
+    trayWrap.appendChild(tray);
+
+    const ctrl = createAlertTray(tray, () => {});
+    ctrl.update(view, MOCK_CATALOG);
+    stage.appendChild(trayWrap);
     return stage;
   },
 };

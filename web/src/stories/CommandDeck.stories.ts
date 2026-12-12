@@ -1,11 +1,26 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
 import { t } from '../i18n/index.ts';
 import type { Command, PlayerView } from '../protocol.ts';
-import { bindPanelActions, renderDrawerPanel, type DrawerTab } from '../ui/panels.ts';
+import { ti } from '../ui/icons.ts';
+import {
+  bindPanelActions,
+  renderDrawerPanel,
+  type BlueprintFilter,
+  type PanelUiState,
+  type ShipSubTab,
+  type TechSubTab,
+  type WindowId,
+} from '../ui/panels.ts';
+import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
+import { WINDOW_META, WINDOW_ORDER } from '../ui/windowManager.ts';
 import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
 
-interface DrawerStoryArgs {
-  tab: DrawerTab;
+interface WindowStoryArgs {
+  windowId: WindowId;
+  shipSubTab: ShipSubTab;
+  techSubTab: TechSubTab;
+  resourceFocus: ResourceFocus;
+  resourceHorizon: ProjectionHorizon;
   biomassDepleted: boolean;
   lowFuel: boolean;
   pulsarBoost: boolean;
@@ -16,13 +31,20 @@ function applyMockCommand(view: PlayerView, cmd: Command): PlayerView {
   if (cmd.type === 'set_active_pop_ratio') {
     const activePop = s.population * cmd.ratio;
     const activeSlots = s.slots.filter((sl) => sl.state === 'active' && sl.enabled).length || 1;
+    const bioOut = activePop * 0.042;
     return {
       ...view,
       self_ship: {
         ...s,
         active_ratio: cmd.ratio,
         biomass_depleted: cmd.ratio === 0 && s.resources.biomass <= 0,
-        rates: { ...s.rates, active_population: activePop, workers_per_slot: activePop / activeSlots },
+        rates: {
+          ...s.rates,
+          active_population: activePop,
+          workers_per_slot: activePop / activeSlots,
+          biomass_net: s.rates.flows.biomass_in_planet - bioOut,
+          flows: { ...s.rates.flows, biomass_out_crew: bioOut },
+        },
       },
     };
   }
@@ -50,51 +72,87 @@ function applyMockCommand(view: PlayerView, cmd: Command): PlayerView {
   return view;
 }
 
-function createDrawerStory(args: DrawerStoryArgs): HTMLElement {
+function createWindowStory(args: WindowStoryArgs): HTMLElement {
   let state = createMockPlayerView({
     biomassDepleted: args.biomassDepleted,
     lowFuel: args.lowFuel,
     pulsarBoost: args.pulsarBoost,
   });
-  let currentTab: DrawerTab = args.tab;
-  let selectedSlot: number | null = 10;
+  let currentWindow: WindowId = args.windowId;
+  let uiState: PanelUiState = {
+    selectedSlot: 10,
+    resourceFocus: args.resourceFocus,
+    resourceHorizon: args.resourceHorizon,
+    shipSubTab: args.shipSubTab,
+    blueprintFilter: 'all',
+    techSubTab: args.techSubTab,
+  };
 
   const stage = document.createElement('div');
   stage.className = 'sb-stage';
 
-  const frame = document.createElement('aside');
-  frame.className = 'sb-drawer-frame command-drawer';
-  frame.style.position = 'static';
-  frame.style.transform = 'none';
+  const row = document.createElement('div');
+  row.className = 'sb-dock-preview';
 
-  const tabsNav = document.createElement('nav');
-  tabsNav.className = 'drawer-tabs';
-  const tabs: DrawerTab[] = ['ship', 'tech', 'nav', 'combat', 'log'];
-  const tabBtns = new Map<DrawerTab, HTMLButtonElement>();
+  const dock = document.createElement('aside');
+  dock.className = 'command-dock sb-static-dock';
+  const dockNav = document.createElement('nav');
+  dockNav.className = 'dock-nav';
+  dock.appendChild(dockNav);
 
-  for (const tb of tabs) {
+  const winFrame = document.createElement('section');
+  winFrame.className = 'cmd-window sb-window-frame';
+
+  const header = document.createElement('header');
+  header.className = 'win-header';
+  const body = document.createElement('div');
+  body.className = 'win-body';
+  winFrame.append(header, body);
+
+  const syncHeader = () => {
+    const meta = WINDOW_META[currentWindow];
+    winFrame.className = `cmd-window cmd-window-${currentWindow} sb-window-frame is-focused`;
+    winFrame.style.width = `min(${meta.defaultWidth}px, 100%)`;
+    winFrame.style.setProperty('--win-accent', meta.color);
+    header.innerHTML = `
+      <div class="win-title-group">
+        ${ti(meta.icon, { size: 17, color: meta.color, className: 'win-ti' })}
+        <h2 class="win-title">${t(meta.titleKey)}</h2>
+      </div>
+    `;
+  };
+
+  const dockBtns = new Map<WindowId, HTMLButtonElement>();
+  for (const id of WINDOW_ORDER) {
+    const meta = WINDOW_META[id];
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `tab-btn ${tb === currentTab ? 'is-active' : ''}`;
-    btn.dataset['tab'] = tb;
-    btn.textContent = t(`tab.${tb}`);
+    btn.className = `dock-btn ${id === currentWindow ? 'is-active is-focused' : ''}`;
+    btn.title = `${t(meta.titleKey)} (${meta.hotkey})`;
+    btn.style.setProperty('--dock-accent', meta.color);
+    btn.innerHTML = `
+      <span class="dock-indicator"></span>
+      ${ti(meta.icon, { size: 22, color: meta.color, className: 'dock-ti' })}
+      <span class="dock-hotkey">${meta.hotkey}</span>
+    `;
     btn.addEventListener('click', () => {
-      currentTab = tb;
-      for (const [k, b] of tabBtns) b.classList.toggle('is-active', k === currentTab);
+      currentWindow = id;
+      for (const [k, b] of dockBtns) {
+        b.classList.toggle('is-active', k === currentWindow);
+        b.classList.toggle('is-focused', k === currentWindow);
+      }
+      syncHeader();
       rerender();
     });
-    tabBtns.set(tb, btn);
-    tabsNav.appendChild(btn);
+    dockBtns.set(id, btn);
+    dockNav.appendChild(btn);
   }
 
-  const body = document.createElement('div');
-  body.className = 'drawer-body';
-
-  frame.append(tabsNav, body);
-  stage.appendChild(frame);
+  row.append(dock, winFrame);
+  stage.appendChild(row);
 
   const rerender = () => {
-    renderDrawerPanel(body, currentTab, state, MOCK_CATALOG, selectedSlot);
+    renderDrawerPanel(body, currentWindow, state, MOCK_CATALOG, uiState);
   };
 
   bindPanelActions(body, () => state, {
@@ -103,41 +161,79 @@ function createDrawerStory(args: DrawerStoryArgs): HTMLElement {
       rerender();
     },
     selectSlot(idx) {
-      selectedSlot = idx;
+      uiState = { ...uiState, selectedSlot: idx };
       rerender();
     },
-    getSelectedSlot: () => selectedSlot,
+    getSelectedSlot: () => uiState.selectedSlot,
     clearSelection() {},
+    setResourceFocus(focus) {
+      uiState = { ...uiState, resourceFocus: focus };
+      rerender();
+    },
+    setResourceHorizon(horizon) {
+      uiState = { ...uiState, resourceHorizon: horizon };
+      rerender();
+    },
+    setShipSubTab(subTab: ShipSubTab) {
+      uiState = { ...uiState, shipSubTab: subTab };
+      rerender();
+    },
+    setBlueprintFilter(filter: BlueprintFilter) {
+      uiState = { ...uiState, blueprintFilter: filter };
+      rerender();
+    },
+    setTechSubTab(subTab: TechSubTab) {
+      uiState = { ...uiState, techSubTab: subTab };
+      rerender();
+    },
   });
 
+  syncHeader();
   rerender();
   return stage;
 }
 
-const meta: Meta<DrawerStoryArgs> = {
-  title: 'UI/Command Deck',
+const meta: Meta<WindowStoryArgs> = {
+  title: 'UI/Command Windows',
   argTypes: {
-    tab: { control: 'select', options: ['ship', 'tech', 'nav', 'combat', 'log'] },
+    windowId: { control: 'select', options: ['resources', 'ship', 'tech', 'nav', 'combat', 'log'] },
+    shipSubTab: { control: 'select', options: ['modules', 'factory'] },
+    techSubTab: { control: 'select', options: ['research', 'completed'] },
+    resourceFocus: { control: 'select', options: ['all', 'fuel', 'biomass', 'mineral', 'population'] },
+    resourceHorizon: { control: 'select', options: [60, 120, 300] },
     biomassDepleted: { control: 'boolean' },
     lowFuel: { control: 'boolean' },
     pulsarBoost: { control: 'boolean' },
   },
   args: {
-    tab: 'ship',
+    windowId: 'resources',
+    shipSubTab: 'modules',
+    techSubTab: 'research',
+    resourceFocus: 'all',
+    resourceHorizon: 120,
     biomassDepleted: false,
     lowFuel: false,
     pulsarBoost: true,
   },
-  render: (args) => createDrawerStory(args),
+  render: (args) => createWindowStory(args),
 };
 
 export default meta;
-type Story = StoryObj<DrawerStoryArgs>;
+type Story = StoryObj<WindowStoryArgs>;
 
-export const ShipTab: Story = { args: { tab: 'ship' } };
-export const ShipBiomassDepleted: Story = { args: { tab: 'ship', biomassDepleted: true } };
-export const TechTab: Story = { args: { tab: 'tech', pulsarBoost: true } };
-export const NavTab: Story = { args: { tab: 'nav' } };
-export const NavLowFuelWarning: Story = { args: { tab: 'nav', lowFuel: true } };
-export const CombatTab: Story = { args: { tab: 'combat' } };
-export const LogTab: Story = { args: { tab: 'log' } };
+export const ResourcesOverview: Story = { args: { windowId: 'resources', resourceFocus: 'all' } };
+export const ResourcesFuelDeficit: Story = {
+  args: { windowId: 'resources', resourceFocus: 'fuel', lowFuel: true, resourceHorizon: 60 },
+};
+export const ResourcesBiomassFocus: Story = {
+  args: { windowId: 'resources', resourceFocus: 'biomass', resourceHorizon: 120 },
+};
+export const ShipWindow: Story = { args: { windowId: 'ship', shipSubTab: 'modules' } };
+export const ShipBuildQueue: Story = { args: { windowId: 'ship', shipSubTab: 'factory' } };
+export const ShipBiomassDepleted: Story = { args: { windowId: 'ship', shipSubTab: 'modules', biomassDepleted: true } };
+export const TechWindow: Story = { args: { windowId: 'tech', techSubTab: 'research', pulsarBoost: true } };
+export const TechCompletedTab: Story = { args: { windowId: 'tech', techSubTab: 'completed', pulsarBoost: false } };
+export const NavWindow: Story = { args: { windowId: 'nav' } };
+export const NavLowFuelWarning: Story = { args: { windowId: 'nav', lowFuel: true } };
+export const CombatWindow: Story = { args: { windowId: 'combat' } };
+export const LogWindow: Story = { args: { windowId: 'log' } };

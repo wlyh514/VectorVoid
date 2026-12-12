@@ -56,4 +56,7 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
   assert.equal(v1.tick, 120);
   assert.ok(v1.time > 1.9);
   assert.ok(v1.route_preview.points.length >= 4);
+  assert.equal(typeof v1.self_ship.rates.flows.fuel_out_facilities, 'number');
+  assert.ok(v1.self_ship.rates.flows.fuel_out_facilities > 0);
+  assert.ok(v1.self_ship.rates.flows.biomass_out_crew > 0);
 });
