@@ -7,6 +7,14 @@ const config: StorybookConfig = {
     name: '@storybook/html-vite',
     options: {},
   },
+  viteFinal(viteConfig) {
+    viteConfig.server = {
+      ...viteConfig.server,
+      host: '0.0.0.0',
+      allowedHosts: true,
+    };
+    return viteConfig;
+  },
 };
 
 export default config;

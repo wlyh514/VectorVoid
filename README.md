@@ -40,7 +40,7 @@ Storybook is configured with [Agentation](https://github.com/benjitaylor/agentat
 
 ```bash
 cd web
-pnpm storybook          # Starts Storybook on http://localhost:6006
+pnpm storybook          # Starts Storybook on http://0.0.0.0:6006
 pnpm build-storybook    # Builds static Storybook to web/storybook-static/
 ```
 

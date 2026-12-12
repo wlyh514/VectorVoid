@@ -5,7 +5,7 @@
   "scripts": {
     "build:wasm": "cargo build --manifest-path ../Cargo.toml -p vv-wasm --target wasm32-unknown-unknown --release && mkdir -p public && cp ../target/wasm32-unknown-unknown/release/vv_wasm.wasm public/vv_wasm.wasm",
     "dev": "vite",
-    "storybook": "storybook dev -p 6006",
+    "storybook": "storybook dev -p 6006 --host 0.0.0.0",
     "build-storybook": "storybook build",
     "check": "tsc --noEmit",
     "test": "node --test tests/wasm.test.mjs",
