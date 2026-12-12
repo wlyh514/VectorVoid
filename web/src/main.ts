@@ -65,7 +65,8 @@ let activeTab: DrawerTab = 'ship';
 let selectedSlot: number | null = null;
 let selection: ChartSelection = { kind: 'none' };
 let showVectors = false;
-let isDraggingRange = false;
+let activePanelPointer = false;
+let refreshOnNextSnapshot = false;
 let lastPanelRenderAt = 0;
 
 let lastConfig: MatchConfig = {
@@ -89,15 +90,26 @@ function applyStaticTranslations(): void {
 }
 
 function sendCommand(cmd: Command): void {
+  const prevNavMode = latestView?.self_ship.nav_mode;
   kernel?.sendCommand(cmd);
+  if (cmd.type === 'set_manual_thrust') {
+    if (kernel?.mode === 'remote') {
+      if (prevNavMode === 'autopilot') refreshOnNextSnapshot = true;
+    } else if (latestView && latestView.self_ship.nav_mode !== prevNavMode) {
+      forceRefreshPanels();
+    }
+    return;
+  }
+  if (kernel?.mode === 'remote') {
+    refreshOnNextSnapshot = true;
+    return;
+  }
   forceRefreshPanels();
 }
 
 function forceRefreshPanels(): void {
   if (!latestView || !catalog) return;
-  if (!isDraggingRange) {
-    renderDrawerPanel(drawerBody, activeTab, latestView, catalog, selectedSlot);
-  }
+  renderDrawerPanel(drawerBody, activeTab, latestView, catalog, selectedSlot);
   renderContextInspector(contextInspector, selection, latestView);
   updateHud(latestView);
   lastPanelRenderAt = performance.now();
@@ -254,9 +266,15 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
   lastRemoteUrl = remoteUrl;
   selection = { kind: 'none' };
   selectedSlot = null;
+  activePanelPointer = false;
+  refreshOnNextSnapshot = false;
 
   unsubSnapshot = kernel.onSnapshot((view) => {
     latestView = view;
+    if (refreshOnNextSnapshot && !activePanelPointer) {
+      refreshOnNextSnapshot = false;
+      forceRefreshPanels();
+    }
   });
   latestView = kernel.getLatestView();
   chart.centerOnShip();
@@ -281,16 +299,19 @@ const panelCallbacks = {
 bindPanelActions(drawerBody, () => latestView, panelCallbacks);
 bindPanelActions(contextInspector, () => latestView, panelCallbacks);
 
-drawerBody.addEventListener('pointerdown', (e) => {
-  if ((e.target as HTMLElement).matches('input[type="range"]')) {
-    isDraggingRange = true;
-  }
-});
-window.addEventListener('pointerup', () => {
-  if (isDraggingRange) {
-    isDraggingRange = false;
-    forceRefreshPanels();
-  }
+const markPanelPointerDown = () => {
+  activePanelPointer = true;
+};
+const clearPanelPointerDown = () => {
+  activePanelPointer = false;
+};
+drawerBody.addEventListener('pointerdown', markPanelPointerDown);
+contextInspector.addEventListener('pointerdown', markPanelPointerDown);
+window.addEventListener('pointerup', clearPanelPointerDown);
+window.addEventListener('pointercancel', clearPanelPointerDown);
+window.addEventListener('blur', () => {
+  activePanelPointer = false;
+  heldKeys.clear();
 });
 
 // Tab switching
@@ -525,8 +546,10 @@ window.addEventListener('keydown', (e) => {
     )
   ) {
     e.preventDefault();
-    heldKeys.add(e.code);
-    updateKeyboardThrust();
+    if (!heldKeys.has(e.code)) {
+      heldKeys.add(e.code);
+      updateKeyboardThrust();
+    }
   }
 });
 
@@ -557,10 +580,8 @@ function frame(now: number): void {
   if (latestView) {
     chart.draw(latestView, selection, showVectors, dt);
     updateHud(latestView);
-    if (catalog && now - lastPanelRenderAt >= PANEL_REFRESH_MS) {
-      if (!isDraggingRange) {
-        renderDrawerPanel(drawerBody, activeTab, latestView, catalog, selectedSlot);
-      }
+    if (catalog && !activePanelPointer && now - lastPanelRenderAt >= PANEL_REFRESH_MS) {
+      renderDrawerPanel(drawerBody, activeTab, latestView, catalog, selectedSlot);
       if (selection.kind !== 'none') {
         renderContextInspector(contextInspector, selection, latestView);
       }

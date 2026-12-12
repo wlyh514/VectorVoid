@@ -8,6 +8,7 @@ import {
   tTech,
   tTechCategory,
 } from '../i18n/index.ts';
+import { patchHtml } from './domPatch.ts';
 import type {
   BlueprintSpec,
   ChartSelection,
@@ -131,14 +132,14 @@ export function renderDrawerPanel(
       .map((slot, i) => {
         const sel = selectedSlot === i ? ' is-selected' : '';
         if (slot.state === 'empty') {
-          return `<div class="slot-card is-empty${sel}" data-action="select-slot" data-slot="${i}">
+          return `<div class="slot-card is-empty${sel}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
             <span class="slot-idx">${i + 1}</span>
             <span class="slot-name">${esc(t('ship.slot_empty'))}</span>
           </div>`;
         }
         if (slot.state === 'equipping') {
           const pct = Math.round(((slot.total - slot.remaining) / Math.max(0.1, slot.total)) * 100);
-          return `<div class="slot-card is-equipping${sel}" data-action="select-slot" data-slot="${i}">
+          return `<div class="slot-card is-equipping${sel}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
             <div class="slot-top">
               <span class="slot-idx">${i + 1}</span>
               <span class="slot-name">${esc(tBlueprint(slot.module.blueprint))}</span>
@@ -149,15 +150,15 @@ export function renderDrawerPanel(
         }
         const spec = blueprintSpec(catalog, slot.module.blueprint);
         const kindTag = spec ? tFacilityKind(spec.kind) : '';
-        return `<div class="slot-card is-active ${slot.enabled ? '' : 'is-off'}${sel}" data-action="select-slot" data-slot="${i}">
+        return `<div class="slot-card is-active ${slot.enabled ? '' : 'is-off'}${sel}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
           <div class="slot-top">
             <span class="slot-idx">${i + 1}</span>
             <span class="slot-name">${esc(tBlueprint(slot.module.blueprint))}</span>
           </div>
           <div class="slot-sub">${esc(kindTag)}</div>
           <div class="slot-actions">
-            <button type="button" class="chip-btn ${slot.enabled ? 'is-on' : ''}" data-action="toggle-slot" data-slot="${i}" data-enabled="${slot.enabled ? '0' : '1'}">${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}</button>
-            <button type="button" class="chip-btn" data-action="unequip-slot" data-slot="${i}">${esc(t('ship.unequip'))}</button>
+            <button type="button" class="chip-btn ${slot.enabled ? 'is-on' : ''}" data-key="toggle-${i}" data-action="toggle-slot" data-slot="${i}" data-enabled="${slot.enabled ? '0' : '1'}">${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}</button>
+            <button type="button" class="chip-btn" data-key="unequip-${i}" data-action="unequip-slot" data-slot="${i}">${esc(t('ship.unequip'))}</button>
           </div>
         </div>`;
       })
@@ -165,10 +166,10 @@ export function renderDrawerPanel(
 
     const invHtml =
       ship.inventory.length === 0
-        ? `<p class="muted-note">${esc(t('ship.inventory_empty'))}</p>`
-        : `<div class="item-list">${ship.inventory
+        ? `<p class="muted-note" data-key="inv-empty">${esc(t('ship.inventory_empty'))}</p>`
+        : `<div class="item-list" data-key="inv-list">${ship.inventory
             .map(
-              (item) => `<div class="item-row">
+              (item) => `<div class="item-row" data-key="item-${item.item_id}">
                 <div>
                   <strong>${esc(tBlueprint(item.blueprint))}</strong>
                   <span class="meta-pill">${esc(tFacilityKind(blueprintSpec(catalog, item.blueprint)?.kind ?? 'storage'))}</span>
@@ -180,16 +181,16 @@ export function renderDrawerPanel(
 
     const queueHtml =
       ship.factory_queue.length === 0
-        ? `<p class="muted-note">${esc(t('ship.factory_idle'))}</p>`
-        : `<div class="queue-list">${ship.factory_queue
+        ? `<p class="muted-note" data-key="queue-empty">${esc(t('ship.factory_idle'))}</p>`
+        : `<div class="queue-list" data-key="queue-list">${ship.factory_queue
             .map((bp, idx) => {
               const spec = blueprintSpec(catalog, bp);
               const pct =
                 idx === 0 && spec ? Math.min(100, Math.round((ship.factory_progress / spec.build_work) * 100)) : 0;
-              return `<div class="queue-row">
+              return `<div class="queue-row" data-key="queue-${idx}-${bp}">
                 <div class="queue-main">
                   <span>${esc(tBlueprint(bp))}</span>
-                  ${idx === 0 ? `<div class="mini-bar"><span style="width:${pct}%"></span></div>` : ''}
+                  ${idx === 0 ? `<div class="mini-bar" data-key="queue-bar"><span style="width:${pct}%"></span></div>` : ''}
                 </div>
                 <button type="button" class="chip-btn" data-action="cancel-queue" data-index="${idx}">${esc(t('ship.factory_cancel'))}</button>
               </div>`;
@@ -208,7 +209,7 @@ export function renderDrawerPanel(
         if (bp.build_cost.fuel > 0) costParts.push(`${bp.build_cost.fuel}F`);
         if (bp.build_cost.biomass > 0) costParts.push(`${bp.build_cost.biomass}B`);
 
-        return `<div class="bp-row ${unlocked ? '' : 'is-locked'}">
+        return `<div class="bp-row ${unlocked ? '' : 'is-locked'}" data-key="bp-${bp.id}">
           <div class="bp-info">
             <div class="bp-title">${esc(tBlueprint(bp.id))} <span class="tier-tag">T${bp.tier}</span></div>
             <div class="bp-meta">${esc(tFacilityKind(bp.kind))} · ${esc(costParts.join(' '))} · ${bp.equip_time}s</div>
@@ -220,8 +221,10 @@ export function renderDrawerPanel(
       })
       .join('');
 
-    container.innerHTML = `
-      <section class="panel-block">
+    patchHtml(
+      container,
+      `
+      <section class="panel-block" data-key="ship-pop">
         <div class="block-head">
           <h3>${esc(t('ship.pop_title'))}</h3>
           <span class="mono-val">${popPct}%</span>
@@ -234,31 +237,32 @@ export function renderDrawerPanel(
             perSlot: ship.rates.workers_per_slot.toFixed(1),
           }),
         )}</div>
-        ${ship.biomass_depleted ? `<div class="alert-banner danger">${esc(t('ship.biomass_depleted'))}</div>` : ''}
+        ${ship.biomass_depleted ? `<div class="alert-banner danger" data-key="biomass-alert">${esc(t('ship.biomass_depleted'))}</div>` : ''}
       </section>
 
-      <section class="panel-block">
+      <section class="panel-block" data-key="ship-slots">
         <div class="block-head">
           <h3>${esc(t('ship.slots_title', { used: usedSlots, total: ship.slots.length }))}</h3>
         </div>
         <div class="slot-grid">${slotsHtml}</div>
       </section>
 
-      <section class="panel-block">
+      <section class="panel-block" data-key="ship-inventory">
         <div class="block-head">
           <h3>${esc(t('ship.inventory_title', { count: ship.inventory.length }))}</h3>
         </div>
         ${invHtml}
       </section>
 
-      <section class="panel-block">
+      <section class="panel-block" data-key="ship-factory">
         <div class="block-head">
           <h3>${esc(t('ship.factory_title'))}</h3>
         </div>
         ${queueHtml}
-        <div class="bp-list">${blueprintsHtml}</div>
+        <div class="bp-list" data-key="bp-list">${blueprintsHtml}</div>
       </section>
-    `;
+    `,
+    );
     return;
   }
 
@@ -297,18 +301,18 @@ export function renderDrawerPanel(
               reqs.push(tTech(spec.prereq_b));
             }
 
-            return `<div class="tech-card ${done ? 'is-done' : active ? 'is-active' : avail ? '' : 'is-locked'} ${spec.unlocks_gate_activation ? 'is-special' : ''}">
+            return `<div class="tech-card ${done ? 'is-done' : active ? 'is-active' : avail ? '' : 'is-locked'} ${spec.unlocks_gate_activation ? 'is-special' : ''}" data-key="tech-${spec.id}">
               <div class="tech-top">
                 <strong>${esc(tTech(spec.id))}</strong>
                 <span class="mono-val">${done ? '✓' : `${pct}%`}</span>
               </div>
               <div class="tech-badges">${badges.map((b) => `<span>${esc(b)}</span>`).join('')}</div>
-              ${reqs.length > 0 ? `<div class="tech-reqs">${esc(t('tech.locked', { reqs: reqs.join(', ') }))}</div>` : ''}
-              <div class="mini-bar"><span style="width:${pct}%"></span></div>
+              ${reqs.length > 0 ? `<div class="tech-reqs" data-key="tech-reqs">${esc(t('tech.locked', { reqs: reqs.join(', ') }))}</div>` : ''}
+              <div class="mini-bar" data-key="tech-bar"><span style="width:${pct}%"></span></div>
               ${
                 done
                   ? ''
-                  : `<div class="tech-actions">
+                  : `<div class="tech-actions" data-key="tech-actions">
                       <span class="muted-tiny">${prog.toFixed(0)} / ${spec.cost}</span>
                       <button type="button" class="btn-sm ${active ? 'is-on' : 'primary'}" data-action="toggle-tech" data-tech="${spec.id}" ${!avail && !active ? 'disabled' : ''}>
                         ${esc(active ? t('tech.stop') : t('tech.select'))}
@@ -319,23 +323,26 @@ export function renderDrawerPanel(
           })
           .join('');
 
-        return `<section class="panel-block">
+        return `<section class="panel-block" data-key="tech-cat-${cat}">
           <div class="block-head"><h3>${esc(tTechCategory(cat))}</h3></div>
           <div class="tech-list">${cards}</div>
         </section>`;
       })
       .join('');
 
-    container.innerHTML = `
-      <section class="panel-block">
+    patchHtml(
+      container,
+      `
+      <section class="panel-block" data-key="tech-summary">
         <div class="block-head">
           <h3>${esc(t('tech.title', { active: ship.active_projects.length, max: ship.max_research_projects }))}</h3>
           <span class="mono-val">${esc(t('tech.rate', { rate: ship.rates.research_rate.toFixed(2) }))}</span>
         </div>
-        ${pulsarPct > 0 ? `<div class="alert-banner pulsar">${esc(t('tech.pulsar_boost', { pct: pulsarPct }))}</div>` : ''}
+        ${pulsarPct > 0 ? `<div class="alert-banner pulsar" data-key="pulsar-alert">${esc(t('tech.pulsar_boost', { pct: pulsarPct }))}</div>` : ''}
       </section>
       ${groupsHtml}
-    `;
+    `,
+    );
     return;
   }
 
@@ -343,10 +350,10 @@ export function renderDrawerPanel(
     const preview = view.route_preview;
     const stopsHtml =
       ship.route.length === 0
-        ? `<p class="muted-note">${esc(t('nav.route_empty'))}</p>`
-        : `<div class="route-list">${ship.route
+        ? `<p class="muted-note" data-key="route-empty">${esc(t('nav.route_empty'))}</p>`
+        : `<div class="route-list" data-key="route-list">${ship.route
             .map(
-              (stop, idx) => `<div class="route-row">
+              (stop, idx) => `<div class="route-row" data-key="route-${idx}">
                 <span class="slot-idx">${idx + 1}</span>
                 <span class="route-label">${esc(formatRouteStop(stop, view))}</span>
                 <button type="button" class="chip-btn" data-action="remove-stop" data-index="${idx}">×</button>
@@ -354,8 +361,10 @@ export function renderDrawerPanel(
             )
             .join('')}</div>`;
 
-    container.innerHTML = `
-      <section class="panel-block">
+    patchHtml(
+      container,
+      `
+      <section class="panel-block" data-key="nav-ctrl">
         <div class="block-head">
           <h3>${esc(t('nav.title'))}</h3>
           <span class="meta-pill ${ship.nav_mode === 'autopilot' ? 'cyan' : ''}">
@@ -383,21 +392,22 @@ export function renderDrawerPanel(
                 }),
           )}</strong>
         </div>
-        ${preview.impact_hazard ? `<div class="alert-banner danger">${esc(t('nav.hazard_warn'))}</div>` : ''}
+        ${preview.impact_hazard ? `<div class="alert-banner danger" data-key="hazard-alert">${esc(t('nav.hazard_warn'))}</div>` : ''}
       </section>
 
-      <section class="panel-block">
+      <section class="panel-block" data-key="nav-route">
         <div class="block-head">
           <h3>${esc(t('nav.route_stops', { count: ship.route.length }))}</h3>
           ${
             ship.route.length > 0
-              ? `<button type="button" class="chip-btn" data-action="clear-route">${esc(t('nav.clear_route'))}</button>`
+              ? `<button type="button" class="chip-btn" data-key="clear-route-btn" data-action="clear-route">${esc(t('nav.clear_route'))}</button>`
               : ''
           }
         </div>
         ${stopsHtml}
       </section>
-    `;
+    `,
+    );
     return;
   }
 
@@ -414,7 +424,7 @@ export function renderDrawerPanel(
       const pct = cd <= 0 ? 100 : Math.max(0, Math.round((1 - cd / spec.weapon.cooldown) * 100));
       if (spec.kind === 'mine_launcher' && slot.enabled && cd <= 0) hasReadyMine = true;
 
-      weaponRows.push(`<div class="weapon-row">
+      weaponRows.push(`<div class="weapon-row" data-key="weapon-${i}">
         <div class="weapon-main">
           <div class="weapon-title">
             <strong>${esc(tBlueprint(slot.module.blueprint))}</strong>
@@ -430,12 +440,12 @@ export function renderDrawerPanel(
 
     const contactsHtml =
       view.contacts.length === 0
-        ? `<p class="muted-note">${esc(t('combat.no_contacts', { range: Math.round(ship.sensor_range) }))}</p>`
-        : `<div class="contact-list">${view.contacts
+        ? `<p class="muted-note" data-key="contacts-empty">${esc(t('combat.no_contacts', { range: Math.round(ship.sensor_range) }))}</p>`
+        : `<div class="contact-list" data-key="contacts-list">${view.contacts
             .map((c) => {
               const dist = Math.hypot(c.pos.x - ship.pos.x, c.pos.y - ship.pos.y);
               const locked = ship.target_ship === c.id;
-              return `<div class="contact-card ${locked ? 'is-locked-target' : ''}">
+              return `<div class="contact-card ${locked ? 'is-locked-target' : ''}" data-key="contact-${c.id}">
                 <div class="contact-top">
                   <span class="civ-dot" style="background:${esc(c.color)}"></span>
                   <strong>${esc(c.name)}</strong>
@@ -443,8 +453,8 @@ export function renderDrawerPanel(
                 </div>
                 <div class="contact-meta">
                   <span>HP ${Math.round(c.hp)}/${Math.round(c.max_hp)}</span>
-                  ${c.personality ? `<span>${esc(tPersonality(c.personality))}</span>` : ''}
-                  ${c.exposed_by_pulsar ? `<span class="pulsar-tag">${esc(t('combat.pulsar_tag'))}</span>` : ''}
+                  ${c.personality ? `<span data-key="pers">${esc(tPersonality(c.personality))}</span>` : ''}
+                  ${c.exposed_by_pulsar ? `<span class="pulsar-tag" data-key="pulsar">${esc(t('combat.pulsar_tag'))}</span>` : ''}
                 </div>
                 <div class="contact-actions">
                   <button type="button" class="btn-sm ${locked ? 'danger' : 'primary'}" data-action="lock-target" data-ship="${c.id}">${esc(t('combat.lock'))}</button>
@@ -454,8 +464,10 @@ export function renderDrawerPanel(
             })
             .join('')}</div>`;
 
-    container.innerHTML = `
-      <section class="panel-block">
+    patchHtml(
+      container,
+      `
+      <section class="panel-block" data-key="combat-ctrl">
         <div class="block-head">
           <h3>${esc(t('combat.title'))}</h3>
           <span class="meta-pill">${esc(t('combat.jamming', { pct: Math.round(ship.drone_jamming * 100) }))}</span>
@@ -470,27 +482,28 @@ export function renderDrawerPanel(
           <span>${esc(lockedContact ? t('combat.target_locked', { name: lockedContact.name }) : t('combat.target_none'))}</span>
           ${
             ship.target_ship !== null
-              ? `<button type="button" class="chip-btn" data-action="clear-target">${esc(t('combat.clear_target'))}</button>`
+              ? `<button type="button" class="chip-btn" data-key="clear-target-btn" data-action="clear-target">${esc(t('combat.clear_target'))}</button>`
               : ''
           }
         </div>
       </section>
 
-      <section class="panel-block">
+      <section class="panel-block" data-key="combat-weapons">
         <div class="block-head">
           <h3>${esc(t('combat.weapons_title'))}</h3>
           <button type="button" class="btn-sm primary" data-action="deploy-mine" ${hasReadyMine ? '' : 'disabled'}>${esc(t('combat.deploy_mine'))}</button>
         </div>
-        ${weaponRows.length > 0 ? `<div class="weapon-list">${weaponRows.join('')}</div>` : `<p class="muted-note">${esc(t('combat.no_weapons'))}</p>`}
+        ${weaponRows.length > 0 ? `<div class="weapon-list" data-key="weapon-list">${weaponRows.join('')}</div>` : `<p class="muted-note" data-key="weapons-empty">${esc(t('combat.no_weapons'))}</p>`}
       </section>
 
-      <section class="panel-block">
+      <section class="panel-block" data-key="combat-contacts">
         <div class="block-head">
           <h3>${esc(t('combat.contacts_title', { count: view.contacts.length }))}</h3>
         </div>
         ${contactsHtml}
       </section>
-    `;
+    `,
+    );
     return;
   }
 
@@ -499,7 +512,7 @@ export function renderDrawerPanel(
     .map((c) => {
       const stateText = c.extracted ? t('log.extracted') : c.alive ? t('log.alive') : t('log.destroyed');
       const cls = c.extracted ? 'cyan' : c.alive ? '' : 'danger';
-      return `<div class="civ-row">
+      return `<div class="civ-row" data-key="civ-${c.id}">
         <span class="civ-dot" style="background:${esc(c.color)}"></span>
         <span class="civ-name">${esc(c.name)}</span>
         <span class="meta-pill ${cls}">${esc(stateText)}</span>
@@ -510,23 +523,26 @@ export function renderDrawerPanel(
   const eventsHtml = [...view.events]
     .reverse()
     .map(
-      (ev) => `<div class="event-row">
+      (ev, revIdx) => `<div class="event-row" data-key="ev-${view.events.length - 1 - revIdx}">
         <span class="mono-val">${formatTime(ev.time)}</span>
         <span>${esc(formatEventText(ev))}</span>
       </div>`,
     )
     .join('');
 
-  container.innerHTML = `
-    <section class="panel-block">
+  patchHtml(
+    container,
+    `
+    <section class="panel-block" data-key="log-civs">
       <div class="block-head"><h3>${esc(t('log.civs_title'))}</h3></div>
       <div class="civ-list">${civsHtml}</div>
     </section>
-    <section class="panel-block">
+    <section class="panel-block" data-key="log-events">
       <div class="block-head"><h3>${esc(t('log.title'))}</h3></div>
-      <div class="event-list">${eventsHtml || '<p class="muted-note">—</p>'}</div>
+      <div class="event-list">${eventsHtml || '<p class="muted-note" data-key="events-empty">—</p>'}</div>
     </section>
-  `;
+  `,
+  );
 }
 
 export function renderContextInspector(
@@ -549,18 +565,21 @@ export function renderContextInspector(
     }
     const dist = Math.hypot(s.pos.x - ship.pos.x, s.pos.y - ship.pos.y);
     const defaultR = Math.round(s.radius + 115);
-    el.innerHTML = `
-      <div class="inspect-head">
+    patchHtml(
+      el,
+      `
+      <div class="inspect-head" data-key="inspect-head">
         <strong>${esc(s.name)}</strong>
         <span class="mono-val">${Math.round(dist)} km</span>
         <button type="button" class="close-x" data-action="close-inspect">×</button>
       </div>
-      <p class="inspect-desc">${esc(s.is_pulsar ? t('inspect.star_pulsar') : t('inspect.star_normal'))}</p>
-      <div class="inspect-actions">
+      <p class="inspect-desc" data-key="inspect-desc">${esc(s.is_pulsar ? t('inspect.star_pulsar') : t('inspect.star_normal'))}</p>
+      <div class="inspect-actions" data-key="inspect-actions-star">
         <button type="button" class="btn-sm primary" data-action="order-orbit-star" data-id="${s.id}" data-radius="${defaultR}">${esc(t('inspect.orbit_star'))}</button>
         <button type="button" class="btn-sm" data-action="queue-orbit-star" data-id="${s.id}" data-radius="${defaultR}">${esc(t('inspect.add_stop'))}</button>
       </div>
-    `;
+    `,
+    );
     return;
   }
 
@@ -572,18 +591,21 @@ export function renderContextInspector(
     }
     const dist = Math.hypot(p.pos.x - ship.pos.x, p.pos.y - ship.pos.y);
     const defaultR = Math.round(Math.max(46, p.radius * 2.1 + 26));
-    el.innerHTML = `
-      <div class="inspect-head">
+    patchHtml(
+      el,
+      `
+      <div class="inspect-head" data-key="inspect-head">
         <strong>${esc(p.name)}</strong>
         <span class="mono-val">${Math.round(dist)} km</span>
         <button type="button" class="close-x" data-action="close-inspect">×</button>
       </div>
-      <p class="inspect-desc">${esc(tPlanetKind(p.kind))}</p>
-      <div class="inspect-actions">
+      <p class="inspect-desc" data-key="inspect-desc">${esc(tPlanetKind(p.kind))}</p>
+      <div class="inspect-actions" data-key="inspect-actions-planet">
         <button type="button" class="btn-sm primary" data-action="order-orbit-planet" data-id="${p.id}" data-radius="${defaultR}">${esc(t('inspect.orbit_planet'))}</button>
         <button type="button" class="btn-sm" data-action="queue-orbit-planet" data-id="${p.id}" data-radius="${defaultR}">${esc(t('inspect.add_stop'))}</button>
       </div>
-    `;
+    `,
+    );
     return;
   }
 
@@ -600,18 +622,21 @@ export function renderContextInspector(
       desc = t('inspect.gate_activating', { pct: Math.round((g.status.progress / 20) * 100) });
     else if (g.status?.state === 'active') desc = t('inspect.gate_active');
 
-    el.innerHTML = `
-      <div class="inspect-head">
+    patchHtml(
+      el,
+      `
+      <div class="inspect-head" data-key="inspect-head">
         <strong>${esc(g.name)}</strong>
         <span class="mono-val">${Math.round(dist)} km</span>
         <button type="button" class="close-x" data-action="close-inspect">×</button>
       </div>
-      <p class="inspect-desc">${esc(desc)}</p>
-      <div class="inspect-actions">
+      <p class="inspect-desc" data-key="inspect-desc">${esc(desc)}</p>
+      <div class="inspect-actions" data-key="inspect-actions-gate">
         <button type="button" class="btn-sm primary" data-action="order-dock-gate" data-id="${g.id}">${esc(t('inspect.dock_gate'))}</button>
         <button type="button" class="btn-sm" data-action="queue-dock-gate" data-id="${g.id}">${esc(t('inspect.add_stop'))}</button>
       </div>
-    `;
+    `,
+    );
     return;
   }
 
@@ -622,18 +647,21 @@ export function renderContextInspector(
       return;
     }
     const dist = Math.hypot(c.pos.x - ship.pos.x, c.pos.y - ship.pos.y);
-    el.innerHTML = `
-      <div class="inspect-head">
+    patchHtml(
+      el,
+      `
+      <div class="inspect-head" data-key="inspect-head">
         <strong>${esc(c.name)}</strong>
         <span class="mono-val">${Math.round(dist)} km · HP ${Math.round(c.hp)}/${Math.round(c.max_hp)}</span>
         <button type="button" class="close-x" data-action="close-inspect">×</button>
       </div>
-      <p class="inspect-desc">${esc(c.personality ? tPersonality(c.personality) : 'Civilization')}</p>
-      <div class="inspect-actions">
+      <p class="inspect-desc" data-key="inspect-desc">${esc(c.personality ? tPersonality(c.personality) : 'Civilization')}</p>
+      <div class="inspect-actions" data-key="inspect-actions-contact">
         <button type="button" class="btn-sm danger" data-action="lock-target" data-ship="${c.id}">${esc(t('inspect.lock_target'))}</button>
         <button type="button" class="btn-sm primary" data-action="follow-ship" data-ship="${c.id}">${esc(t('inspect.follow_ship'))}</button>
       </div>
-    `;
+    `,
+    );
     return;
   }
 
@@ -644,13 +672,15 @@ export function renderContextInspector(
       return;
     }
     const dist = Math.hypot(d.pos.x - ship.pos.x, d.pos.y - ship.pos.y);
-    el.innerHTML = `
-      <div class="inspect-head">
+    patchHtml(
+      el,
+      `
+      <div class="inspect-head" data-key="inspect-head">
         <strong>${esc(d.original_ship_name)}</strong>
         <span class="mono-val">${Math.round(dist)} km</span>
         <button type="button" class="close-x" data-action="close-inspect">×</button>
       </div>
-      <p class="inspect-desc">${esc(
+      <p class="inspect-desc" data-key="inspect-desc">${esc(
         t('inspect.debris_info', {
           f: Math.round(d.resources.fuel),
           b: Math.round(d.resources.biomass),
@@ -658,10 +688,11 @@ export function renderContextInspector(
           mod: d.module_count,
         }),
       )}</p>
-      <div class="inspect-actions">
+      <div class="inspect-actions" data-key="inspect-actions-debris">
         <button type="button" class="btn-sm primary" data-action="order-loot" data-id="${d.id}">${esc(t('inspect.loot_debris'))}</button>
       </div>
-    `;
+    `,
+    );
   }
 }
 
@@ -671,8 +702,10 @@ export function bindPanelActions(
   cb: PanelCallbacks,
 ): void {
   root.addEventListener('click', (event) => {
-    const btn = (event.target as HTMLElement).closest<HTMLElement>('[data-action]');
+    const target = event.target instanceof Element ? event.target : null;
+    const btn = target?.closest<HTMLElement>('[data-action]') ?? null;
     if (!btn) return;
+    if (btn instanceof HTMLButtonElement && btn.disabled) return;
     const view = getView();
     if (!view) return;
     const action = btn.dataset['action'];
