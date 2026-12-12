@@ -1,6 +1,7 @@
 /target
 /web/node_modules
 /web/dist
+/web/storybook-static
 /web/public/vv_wasm.wasm
 *.log
 .DS_Store

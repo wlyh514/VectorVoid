@@ -5,13 +5,21 @@
   "scripts": {
     "build:wasm": "cargo build --manifest-path ../Cargo.toml -p vv-wasm --target wasm32-unknown-unknown --release && mkdir -p public && cp ../target/wasm32-unknown-unknown/release/vv_wasm.wasm public/vv_wasm.wasm",
     "dev": "vite",
+    "storybook": "storybook dev -p 6006",
+    "build-storybook": "storybook build",
     "check": "tsc --noEmit",
     "test": "node --test tests/wasm.test.mjs",
     "build": "pnpm build:wasm && pnpm check && vite build",
     "preview": "vite preview"
   },
-  "dependencies": {},
   "devDependencies": {
+    "@storybook/html-vite": "^11.0.4",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "agentation": "^3.1.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "storybook": "^11.0.4",
     "typescript": "^5.8.2",
     "vite": "^6.3.5"
   }

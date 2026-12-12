@@ -34,6 +34,23 @@ cargo run -p vv-server
 # Listens on ws://0.0.0.0:8787/ws — select "Local WASM" in the top bar to switch to Multiplayer.
 ```
 
+## UI Workbench (Storybook + Agentation)
+
+Storybook is configured with [Agentation](https://github.com/benjitaylor/agentation) mounted globally in both Storybook and Vite dev mode (excluded from production `web/dist/`):
+
+```bash
+cd web
+pnpm storybook          # Starts Storybook on http://localhost:6006
+pnpm build-storybook    # Builds static Storybook to web/storybook-static/
+```
+
+To connect Agentation to a local Agentation MCP server, pass `VITE_AGENTATION_ENDPOINT`:
+
+```bash
+cd web
+VITE_AGENTATION_ENDPOINT=http://localhost:4747 pnpm storybook
+```
+
 ## Tests
 
 ```bash

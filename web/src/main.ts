@@ -573,6 +573,9 @@ function frame(now: number): void {
 
 // Boot immediately into single-player Local WASM match!
 applyStaticTranslations();
+if (import.meta.env.DEV) {
+  void import('./dev/agentation.ts').then(({ mountAgentation }) => mountAgentation());
+}
 startSession('wasm', lastConfig, lastRemoteUrl)
   .then(() => {
     requestAnimationFrame(frame);
