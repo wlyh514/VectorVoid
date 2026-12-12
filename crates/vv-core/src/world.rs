@@ -8,6 +8,8 @@ pub const MIN_STAR_DENSITY: f64 = 0.4;
 pub const MAX_STAR_DENSITY: f64 = 2.5;
 pub const MIN_PLANET_RARITY: f64 = 0.4;
 pub const MAX_PLANET_RARITY: f64 = 2.5;
+pub const MIN_AI_COUNT: usize = 1;
+pub const MAX_AI_COUNT: usize = 30;
 pub const MAX_PULSAR_COUNT: usize = 8;
 pub const MIN_GATE_COUNT: usize = 1;
 pub const MAX_GATE_COUNT: usize = 8;
@@ -399,8 +401,8 @@ impl Galaxy {
         let wall_min_half = (map_half_size * (WALL_MIN_HALF / MAP_HALF_SIZE)).clamp(480.0, 1200.0);
 
         let mut rng = Rng::new(seed);
-        let mut stars = Vec::with_capacity(32);
-        let mut planets = Vec::with_capacity(96);
+        let mut stars = Vec::with_capacity(civ_count + 24);
+        let mut planets = Vec::with_capacity((civ_count + 24) * 3);
         let mut spawn_star_ids = Vec::with_capacity(civ_count);
 
         // 1. Place Warp Gates scattered around the central arena.
@@ -424,17 +426,39 @@ impl Galaxy {
         let mut name_idx = rng.range_usize(STAR_NAMES.len());
 
         // 2. Place outer-ring starter systems (1 per civilization, evenly spaced).
+        // When spawning more than 12 civilizations, stagger odd/even systems across
+        // inner and outer spawn rings so adjacent starter orbits remain well separated.
         let spawn_count = civ_count.max(4);
         let spawn_base = rng.range_f64(0.0, TAU);
         let spawn_min_r = map_half_size * (3750.0 / MAP_HALF_SIZE);
         let spawn_max_r = (map_half_size * (4450.0 / MAP_HALF_SIZE))
             .min(map_half_size - 620.0)
             .max(spawn_min_r + 120.0);
+        let angle_step = TAU / spawn_count as f64;
+        let angle_jitter = (angle_step * 0.22).min(0.14);
+        let stagger_rings = spawn_count > 12;
+        let inner_spawn_min_r = map_half_size * (3100.0 / MAP_HALF_SIZE);
+        let inner_spawn_max_r =
+            (map_half_size * (3580.0 / MAP_HALF_SIZE)).max(inner_spawn_min_r + 80.0);
+        let outer_spawn_min_r = (map_half_size * (4120.0 / MAP_HALF_SIZE))
+            .min(map_half_size - 680.0)
+            .max(inner_spawn_max_r + 120.0);
+        let outer_spawn_max_r = (map_half_size * (4720.0 / MAP_HALF_SIZE))
+            .min(map_half_size - 540.0)
+            .max(outer_spawn_min_r + 80.0);
         for i in 0..spawn_count {
             let angle = spawn_base
-                + (i as f64) * (TAU / spawn_count as f64)
-                + rng.range_f64(-0.14, 0.14);
-            let dist = rng.range_f64(spawn_min_r, spawn_max_r);
+                + (i as f64) * angle_step
+                + rng.range_f64(-angle_jitter, angle_jitter);
+            let dist = if stagger_rings {
+                if i % 2 == 0 {
+                    rng.range_f64(outer_spawn_min_r, outer_spawn_max_r)
+                } else {
+                    rng.range_f64(inner_spawn_min_r, inner_spawn_max_r)
+                }
+            } else {
+                rng.range_f64(spawn_min_r, spawn_max_r)
+            };
             let pos = Vec2::from_angle(angle) * dist;
             let id = push_star_system(
                 &mut stars,

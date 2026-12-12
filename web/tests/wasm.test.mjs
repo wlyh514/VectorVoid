@@ -80,4 +80,19 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
   assert.equal(typeof v1.self_ship.rates.flows.fuel_out_facilities, 'number');
   assert.ok(v1.self_ship.rates.flows.fuel_out_facilities > 0);
   assert.ok(v1.self_ship.rates.flows.biomass_out_crew > 0);
+
+  // Verify max AI civilizations (30 AI + 1 human = 31 civs)
+  const ok30 = withIn(
+    {
+      seed: 42071,
+      player_name: 'Vanguard',
+      player_color: '#74e2f2',
+      ai_count: 30,
+    },
+    (p, l) => ex.vv_init(p, l),
+  );
+  assert.equal(ok30, 1);
+  const v30 = readOut(ex.vv_get_view(0));
+  assert.equal(v30.civs.length, 31);
+  assert.equal(new Set(v30.civs.map((c) => c.name)).size, 31);
 });

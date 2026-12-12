@@ -49,7 +49,7 @@ export function sanitizeMatchConfig(raw: Partial<Record<keyof MatchConfig, unkno
     seed: clampInt(raw.seed, DEFAULT_MATCH_CONFIG.seed, 1, 9999999),
     player_name: nameRaw.slice(0, 24) || DEFAULT_MATCH_CONFIG.player_name,
     player_color: colorRaw,
-    ai_count: clampInt(raw.ai_count, DEFAULT_MATCH_CONFIG.ai_count, 1, 7),
+    ai_count: clampInt(raw.ai_count, DEFAULT_MATCH_CONFIG.ai_count, 1, 30),
     map_half_size: clampInt(raw.map_half_size, DEFAULT_MATCH_CONFIG.map_half_size, 3200, 12000),
     star_density: Math.round(clampNum(raw.star_density, DEFAULT_MATCH_CONFIG.star_density, 0.4, 2.5) * 10) / 10,
     planet_rarity: Math.round(clampNum(raw.planet_rarity, DEFAULT_MATCH_CONFIG.planet_rarity, 0.4, 2.5) * 10) / 10,

@@ -216,7 +216,7 @@ export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'r
             </label>
             <label class="field">
               <span>${t('kernel.ai_count')}</span>
-              <input type="number" min="1" max="7" value="5" />
+              <input type="number" min="1" max="30" value="5" />
             </label>
             <label class="field">
               <span>${t('kernel.seed')}</span>

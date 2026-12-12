@@ -21,7 +21,8 @@ use crate::ship::{
 };
 use crate::world::{
     Galaxy, GateStatus, PlanetKind, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS, GATE_EXTRACT_RADIUS,
-    MAP_HALF_SIZE, MAX_YEARS_PER_SECOND, MIN_YEARS_PER_SECOND, WALL_DPS,
+    MAP_HALF_SIZE, MAX_AI_COUNT, MAX_YEARS_PER_SECOND, MIN_AI_COUNT, MIN_YEARS_PER_SECOND,
+    WALL_DPS,
 };
 
 const BIOMASS_PER_ACTIVE_POP_SEC: f64 = 0.042;
@@ -40,6 +41,29 @@ const AI_ROSTER: &[(&str, &str, AiPersonality)] = &[
     ("Hephaestus Co.", "#f4a261", AiPersonality::Fabricator),
     ("Nadir Syndicate", "#fb7185", AiPersonality::Warlord),
     ("Orpheus Guild", "#a78bfa", AiPersonality::Archivist),
+    ("Zephyr Caravan", "#34d399", AiPersonality::Nomad),
+    ("Aegis Citadel", "#fbbf24", AiPersonality::Sentinel),
+    ("Vulcan Foundry", "#fb923c", AiPersonality::Fabricator),
+    ("Valkyrie Fang", "#f87171", AiPersonality::Warlord),
+    ("Helios Codex", "#c084fc", AiPersonality::Archivist),
+    ("Boreal Strider", "#4ade80", AiPersonality::Nomad),
+    ("Warden Spire", "#facc15", AiPersonality::Sentinel),
+    ("Anvil Works", "#fdba74", AiPersonality::Fabricator),
+    ("Crimson Pike", "#ef4444", AiPersonality::Warlord),
+    ("Tethys Oracle", "#93c5fd", AiPersonality::Archivist),
+    ("Vesper Fleet", "#2dd4bf", AiPersonality::Nomad),
+    ("Halcyon Keep", "#fde047", AiPersonality::Sentinel),
+    ("Crucible Corp", "#f59e0b", AiPersonality::Fabricator),
+    ("Raptor Claw", "#ec4899", AiPersonality::Warlord),
+    ("Oriel Conclave", "#818cf8", AiPersonality::Archivist),
+    ("Mirage Nomads", "#5eead4", AiPersonality::Nomad),
+    ("Bulwark Order", "#eab308", AiPersonality::Sentinel),
+    ("Dynamo Guild", "#ea580c", AiPersonality::Fabricator),
+    ("Obsidian Lance", "#e879f9", AiPersonality::Warlord),
+    ("Calyx Savants", "#60a5fa", AiPersonality::Archivist),
+    ("Kestrel Roamers", "#86efac", AiPersonality::Nomad),
+    ("Aurelia Guard", "#fcd34d", AiPersonality::Sentinel),
+    ("Forerunner Lab", "#f97316", AiPersonality::Fabricator),
 ];
 
 pub struct GameWorld {
@@ -88,7 +112,7 @@ impl GameWorld {
     }
 
     pub fn new(config: MatchConfig) -> Self {
-        let ai_count = config.ai_count.clamp(1, 7);
+        let ai_count = config.ai_count.clamp(MIN_AI_COUNT, MAX_AI_COUNT);
         let total_ships = 1 + ai_count;
         let years_per_second = config
             .years_per_second
@@ -2201,5 +2225,35 @@ mod tests {
         w.step_ticks(1);
         assert_eq!(w.navs[0].mode, NavMode::Autopilot);
         assert!(w.navs[0].lock.is_none());
+    }
+
+    #[test]
+    fn supports_up_to_30_ai_civilizations() {
+        let mut cfg = MatchConfig::default();
+        cfg.ai_count = MAX_AI_COUNT;
+        let mut w = GameWorld::new(cfg.clone());
+        assert_eq!(w.metas.len(), 1 + MAX_AI_COUNT);
+        assert_eq!(w.galaxy.spawn_star_ids.len(), 1 + MAX_AI_COUNT);
+
+        // All 30 AI civs have unique names.
+        let mut names = std::collections::HashSet::new();
+        for meta in &w.metas[1..] {
+            assert!(
+                names.insert(meta.name.as_str()),
+                "duplicate AI name: {}",
+                meta.name
+            );
+        }
+        assert_eq!(names.len(), MAX_AI_COUNT);
+
+        // Step simulation cleanly with all 31 civilizations active.
+        w.step_ticks(60);
+        let view = w.build_player_view(0);
+        assert_eq!(view.civs.len(), 1 + MAX_AI_COUNT);
+
+        // Above-max values clamp to MAX_AI_COUNT.
+        cfg.ai_count = 99;
+        let clamped = GameWorld::new(cfg);
+        assert_eq!(clamped.metas.len(), 1 + MAX_AI_COUNT);
     }
 }
