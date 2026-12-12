@@ -4,24 +4,31 @@
   "type": "module",
   "scripts": {
     "build:wasm": "cargo build --manifest-path ../Cargo.toml -p vv-wasm --target wasm32-unknown-unknown --release && mkdir -p public && cp ../target/wasm32-unknown-unknown/release/vv_wasm.wasm public/vv_wasm.wasm",
+    "generate:wire": "protoc -I ../crates/vv-server --es_out=src/kernel --es_opt=target=ts ../crates/vv-server/wire.proto",
     "dev": "vite",
     "storybook": "storybook dev -p 6006 --host 0.0.0.0",
     "build-storybook": "storybook build",
     "check": "tsc --noEmit",
-    "test": "node --test tests/wasm.test.mjs",
+    "test": "node --experimental-transform-types --test tests/*.test.mjs",
+    "test:remote": "node --experimental-transform-types --test tests/remote.test.mjs",
     "build": "pnpm build:wasm && pnpm check && vite build",
     "preview": "vite preview"
   },
   "devDependencies": {
+    "@bufbuild/protoc-gen-es": "2.17.0",
     "@storybook/html-vite": "^11.0.4",
     "@tabler/icons": "^3.57.0",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "agentation": "^3.1.2",
+    "protoc": "36.2.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "storybook": "^11.0.4",
     "typescript": "^5.8.2",
     "vite": "^6.3.5"
+  },
+  "dependencies": {
+    "@bufbuild/protobuf": "2.17.0"
   }
 }

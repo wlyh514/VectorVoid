@@ -1,0 +1,670 @@
+use crate::wire;
+use vv_core::{
+    catalog::{BlueprintSpec, TechCategory, TechSpec, WeaponStats},
+    combat::{CombatTracer, ProjectileKind},
+    protocol::{CivSummary, ContactShipView, DebrisView, MineView, OwnShipView, PlanetView, StarView, WarpGateView},
+    ship::{EconomyRates, ResourceFlows},
+    AiPersonality, BlueprintId, Command, DeathReason, DeathWalls, FacilityKind, FacilitySlot,
+    GameEvent, GateStatus, MatchConfig, MatchState, ModuleItem, NavMode, PlanetKind, PlayerView,
+    ResourcePool, RoutePreview, RouteStop, StarStyle, StaticCatalog, TechId, Vec2,
+};
+
+// Keep wire numbers independent of the core enums' Rust discriminants.
+macro_rules! wire_enum {
+    ($name:ident { $($variant:ident),+ $(,)? } $(, $direction:ident)?) => {
+        impl From<$name> for wire::$name {
+            fn from(value: $name) -> Self {
+                match value {
+                    $($name::$variant => Self::$variant),+
+                }
+            }
+        }
+        wire_enum!(@reverse $($direction)? $name { $($variant),+ });
+    };
+    (@reverse decode $name:ident { $($variant:ident),+ }) => {
+        impl TryFrom<i32> for Decoded<$name> {
+            type Error = String;
+
+            fn try_from(value: i32) -> Result<Self, Self::Error> {
+                let value = wire::$name::try_from(value)
+                    .map_err(|_| format!("unknown {}: {value}", stringify!($name)))?;
+                Ok(Self(match value {
+                    $(wire::$name::$variant => $name::$variant),+
+                }))
+            }
+        }
+    };
+    (@reverse $name:ident { $($variant:ident),+ }) => {};
+}
+
+struct Decoded<T>(T);
+
+wire_enum!(BlueprintId {
+    HabitatModule, BioArcology, ResearchLab, QuantumObservatory, LightArtillery, RailArtillery,
+    DefenseDrones, SwarmDrones, MineLauncher, CargoHold, DeepVault, Fabricator, HeavyFabricator,
+}, decode);
+wire_enum!(TechId {
+    WidebandSensors, DeepScanArray, QuantumOptics, IonInjectors, SolarCollectors, ClosedLoopBio,
+    CoreDrills, CompositeHull, RapidFab, RailBallistics, SwarmGuidance, ProximityMines, AncientCipher,
+    WarpGateActivation,
+}, decode);
+wire_enum!(FacilityKind { Residential, Research, Artillery, Drones, MineLauncher, Storage, Factory });
+wire_enum!(TechCategory { Surveillance, Efficiency, Blueprints, Extraction });
+wire_enum!(StarStyle { Ember, Gold, Blue, Pulsar });
+wire_enum!(PlanetKind { Habitable, Rocky, Ringed });
+wire_enum!(AiPersonality { Warlord, Archivist, Nomad, Sentinel, Fabricator });
+wire_enum!(DeathReason { HullDestroyed, StarImpact, DeathWall });
+wire_enum!(ProjectileKind { Artillery, DroneBeam, MineBlast });
+wire_enum!(NavMode { Manual, Autopilot, Orbiting, Following });
+
+impl From<PlayerView> for wire::PlayerView {
+    fn from(v: PlayerView) -> Self {
+        Self {
+            tick: v.tick,
+            time: v.time,
+            time_years: v.time_years,
+            years_per_second: v.years_per_second,
+            map_half_size: v.map_half_size,
+            match_state: Some(v.match_state.into()),
+            walls: Some(v.walls.into()),
+            self_ship: Some(v.self_ship.into()),
+            stars: v.stars.into_iter().map(Into::into).collect(),
+            planets: v.planets.into_iter().map(Into::into).collect(),
+            gates: v.gates.into_iter().map(Into::into).collect(),
+            contacts: v.contacts.into_iter().map(Into::into).collect(),
+            mines: v.mines.into_iter().map(Into::into).collect(),
+            tracers: v.tracers.into_iter().map(Into::into).collect(),
+            debris: v.debris.into_iter().map(Into::into).collect(),
+            route_preview: Some(v.route_preview.into()),
+            events: v.events.into_iter().map(Into::into).collect(),
+            civs: v.civs.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<Vec2> for wire::Vec2 {
+    fn from(v: Vec2) -> Self {
+        Self { x: v.x, y: v.y }
+    }
+}
+
+impl From<MatchState> for wire::MatchState {
+    fn from(v: MatchState) -> Self {
+        use wire::match_state::{Defeated, Extracted, Phase};
+        Self {
+            phase: Some(match v {
+                MatchState::Running => Phase::Running(wire::Empty {}),
+                MatchState::Paused => Phase::Paused(wire::Empty {}),
+                MatchState::Extracted { winner_id } => Phase::Extracted(Extracted {
+                    winner_id: winner_id.into(),
+                }),
+                MatchState::Defeated { reason } => Phase::Defeated(Defeated {
+                    reason: wire::DeathReason::from(reason) as i32,
+                }),
+            }),
+        }
+    }
+}
+
+impl From<DeathWalls> for wire::DeathWalls {
+    fn from(v: DeathWalls) -> Self {
+        Self {
+            min_x: v.min_x,
+            max_x: v.max_x,
+            min_y: v.min_y,
+            max_y: v.max_y,
+            shrink_speed: v.shrink_speed,
+            active: v.active,
+        }
+    }
+}
+
+impl From<OwnShipView> for wire::OwnShipView {
+    fn from(v: OwnShipView) -> Self {
+        Self {
+            id: v.id.into(),
+            name: v.name,
+            color: v.color,
+            pos: Some(v.pos.into()),
+            vel: Some(v.vel.into()),
+            thrust: Some(v.thrust.into()),
+            heading: v.heading,
+            engine_power: v.engine_power,
+            gravity: Some(v.gravity.into()),
+            drive_penalty: Some(v.drive_penalty.into()),
+            net_accel: Some(v.net_accel.into()),
+            alive: v.alive,
+            extracted: v.extracted,
+            death_reason: v.death_reason.map(|reason| wire::DeathReason::from(reason) as i32),
+            hp: v.hp,
+            max_hp: v.max_hp,
+            taking_wall_damage: v.taking_wall_damage,
+            sensor_range: v.sensor_range,
+            resources: Some(v.resources.into()),
+            caps: Some(v.caps.into()),
+            population: v.population,
+            max_population: v.max_population,
+            active_ratio: v.active_ratio,
+            biomass_depleted: v.biomass_depleted,
+            slots: v.slots.into_iter().map(Into::into).collect(),
+            weapon_cooldowns: v.weapon_cooldowns.into(),
+            inventory: v.inventory.into_iter().map(Into::into).collect(),
+            factory_queue: v.factory_queue.into_iter().map(|id| wire::BlueprintId::from(id) as i32).collect(),
+            factory_progress: v.factory_progress,
+            rates: Some(v.rates.into()),
+            completed_tech_mask: v.completed_tech_mask,
+            tech_progress: v.tech_progress.into(),
+            active_projects: v.active_projects.into_iter().map(|id| wire::TechId::from(id) as i32).collect(),
+            max_research_projects: v.max_research_projects as u32,
+            nav_mode: wire::NavMode::from(v.nav_mode) as i32,
+            cruise_speed: v.cruise_speed,
+            route: v.route.into_iter().map(Into::into).collect(),
+            orbit_captured: v.orbit_captured,
+            target_ship: v.target_ship.map(Into::into),
+            auto_engage: v.auto_engage,
+            drone_jamming: v.drone_jamming,
+        }
+    }
+}
+
+impl From<ModuleItem> for wire::ModuleItem {
+    fn from(v: ModuleItem) -> Self {
+        Self {
+            item_id: v.item_id,
+            blueprint: wire::BlueprintId::from(v.blueprint) as i32,
+        }
+    }
+}
+
+impl From<FacilitySlot> for wire::FacilitySlot {
+    fn from(v: FacilitySlot) -> Self {
+        use wire::facility_slot::{Active, Equipping, State};
+        Self {
+            state: Some(match v {
+                FacilitySlot::Empty => State::Empty(wire::Empty {}),
+                FacilitySlot::Equipping { module, remaining, total } => State::Equipping(Equipping {
+                    module: Some(module.into()),
+                    remaining,
+                    total,
+                }),
+                FacilitySlot::Active { module, enabled } => State::Active(Active {
+                    module: Some(module.into()),
+                    enabled,
+                }),
+            }),
+        }
+    }
+}
+
+impl From<ResourcePool> for wire::ResourcePool {
+    fn from(v: ResourcePool) -> Self {
+        Self { fuel: v.fuel, biomass: v.biomass, mineral: v.mineral }
+    }
+}
+
+impl From<EconomyRates> for wire::EconomyRates {
+    fn from(v: EconomyRates) -> Self {
+        Self {
+            fuel_net: v.fuel_net,
+            biomass_net: v.biomass_net,
+            mineral_net: v.mineral_net,
+            pop_growth: v.pop_growth,
+            research_rate: v.research_rate,
+            pulsar_bonus: v.pulsar_bonus,
+            active_population: v.active_population,
+            workers_per_slot: v.workers_per_slot,
+            refueling_star: v.refueling_star.map(Into::into),
+            extracting_planet: v.extracting_planet.map(Into::into),
+            looting_debris: v.looting_debris,
+            docking_gate: v.docking_gate.map(Into::into),
+            flows: Some(v.flows.into()),
+        }
+    }
+}
+
+impl From<ResourceFlows> for wire::ResourceFlows {
+    fn from(v: ResourceFlows) -> Self {
+        Self {
+            fuel_in_solar: v.fuel_in_solar,
+            fuel_in_planet: v.fuel_in_planet,
+            fuel_in_debris: v.fuel_in_debris,
+            fuel_out_engines: v.fuel_out_engines,
+            fuel_out_facilities: v.fuel_out_facilities,
+            fuel_out_weapons: v.fuel_out_weapons,
+            biomass_in_planet: v.biomass_in_planet,
+            biomass_in_debris: v.biomass_in_debris,
+            biomass_out_crew: v.biomass_out_crew,
+            mineral_in_rocky: v.mineral_in_rocky,
+            mineral_in_ringed: v.mineral_in_ringed,
+            mineral_in_debris: v.mineral_in_debris,
+            factory_mineral_rate: v.factory_mineral_rate,
+            factory_fuel_rate: v.factory_fuel_rate,
+            factory_biomass_rate: v.factory_biomass_rate,
+        }
+    }
+}
+
+impl From<RouteStop> for wire::RouteStop {
+    fn from(v: RouteStop) -> Self {
+        use wire::route_stop::{DockGate, FollowShip, Kind, LootDebris, OrbitPlanet, OrbitStar};
+        Self {
+            kind: Some(match v {
+                RouteStop::Waypoint { x, y } => Kind::Waypoint(wire::Vec2 { x, y }),
+                RouteStop::OrbitStar { star_id, radius, direction } => Kind::OrbitStar(OrbitStar {
+                    star_id: star_id.into(), radius, direction: direction.into(),
+                }),
+                RouteStop::OrbitPlanet { planet_id, radius, direction } => Kind::OrbitPlanet(OrbitPlanet {
+                    planet_id: planet_id.into(), radius, direction: direction.into(),
+                }),
+                RouteStop::DockGate { gate_id } => Kind::DockGate(DockGate { gate_id: gate_id.into() }),
+                RouteStop::FollowShip { target_id, stand_off } => Kind::FollowShip(FollowShip {
+                    target_id: target_id.into(), stand_off,
+                }),
+                RouteStop::LootDebris { debris_id } => Kind::LootDebris(LootDebris { debris_id }),
+            }),
+        }
+    }
+}
+
+impl From<StarView> for wire::StarView {
+    fn from(v: StarView) -> Self {
+        Self {
+            id: v.id.into(),
+            name: v.name,
+            pos: Some(v.pos.into()),
+            radius: v.radius,
+            mu: v.mu,
+            style: wire::StarStyle::from(v.style) as i32,
+            is_pulsar: v.is_pulsar,
+            exposure_radius: v.exposure_radius,
+            seed: v.seed,
+            surveyed: v.surveyed,
+        }
+    }
+}
+
+impl From<PlanetView> for wire::PlanetView {
+    fn from(v: PlanetView) -> Self {
+        Self {
+            id: v.id.into(),
+            star_id: v.star_id.into(),
+            name: v.name,
+            kind: wire::PlanetKind::from(v.kind) as i32,
+            pos: Some(v.pos.into()),
+            radius: v.radius,
+            orbit_range: v.orbit_range,
+            seed: v.seed,
+            currently_visible: v.currently_visible,
+        }
+    }
+}
+
+impl From<WarpGateView> for wire::WarpGateView {
+    fn from(v: WarpGateView) -> Self {
+        Self {
+            id: v.id.into(),
+            name: v.name,
+            pos: Some(v.pos.into()),
+            status: v.status.map(Into::into),
+        }
+    }
+}
+
+impl From<GateStatus> for wire::GateStatus {
+    fn from(v: GateStatus) -> Self {
+        use wire::gate_status::{Activating, State};
+        Self {
+            state: Some(match v {
+                GateStatus::Dormant => State::Dormant(wire::Empty {}),
+                GateStatus::Activating { by_ship, progress } => State::Activating(Activating {
+                    by_ship: by_ship.into(),
+                    progress,
+                }),
+                GateStatus::Active => State::Active(wire::Empty {}),
+            }),
+        }
+    }
+}
+
+impl From<ContactShipView> for wire::ContactShipView {
+    fn from(v: ContactShipView) -> Self {
+        Self {
+            id: v.id.into(),
+            name: v.name,
+            color: v.color,
+            personality: v.personality.map(|personality| wire::AiPersonality::from(personality) as i32),
+            pos: Some(v.pos.into()),
+            vel: Some(v.vel.into()),
+            heading: v.heading,
+            engine_power: v.engine_power,
+            hp: v.hp,
+            max_hp: v.max_hp,
+            drone_jamming: v.drone_jamming,
+            exposed_by_pulsar: v.exposed_by_pulsar,
+        }
+    }
+}
+
+impl From<MineView> for wire::MineView {
+    fn from(v: MineView) -> Self {
+        Self {
+            id: v.id,
+            owner: v.owner.into(),
+            is_friendly: v.is_friendly,
+            pos: Some(v.pos.into()),
+            armed: v.armed,
+        }
+    }
+}
+
+impl From<CombatTracer> for wire::CombatTracer {
+    fn from(v: CombatTracer) -> Self {
+        Self {
+            id: v.id,
+            kind: wire::ProjectileKind::from(v.kind) as i32,
+            attacker: v.attacker.into(),
+            from: Some(v.from.into()),
+            to: Some(v.to.into()),
+            hit: v.hit,
+            ttl: v.ttl,
+            max_ttl: v.max_ttl,
+        }
+    }
+}
+
+impl From<DebrisView> for wire::DebrisView {
+    fn from(v: DebrisView) -> Self {
+        Self {
+            id: v.id,
+            original_ship_name: v.original_ship_name,
+            color: v.color,
+            pos: Some(v.pos.into()),
+            resources: Some(v.resources.into()),
+            module_count: v.module_count as u32,
+            salvage_progress: v.salvage_progress,
+        }
+    }
+}
+
+impl From<RoutePreview> for wire::RoutePreview {
+    fn from(v: RoutePreview) -> Self {
+        Self {
+            points: v.points,
+            estimated_time: v.estimated_time,
+            estimated_fuel_cost: v.estimated_fuel_cost,
+            fuel_after: v.fuel_after,
+            runs_out_of_fuel: v.runs_out_of_fuel,
+            impact_hazard: v.impact_hazard,
+        }
+    }
+}
+
+impl From<GameEvent> for wire::GameEvent {
+    fn from(v: GameEvent) -> Self {
+        use wire::game_event::{
+            GateActivated, Kind, LootSalvaged, ModuleBuilt, ShipDestroyed, ShipExtracted,
+            TechCompleted, UnderAttack,
+        };
+        let (time, kind) = match v {
+            GameEvent::TechCompleted { time, tech } => (time, Kind::TechCompleted(TechCompleted {
+                tech: wire::TechId::from(tech) as i32,
+            })),
+            GameEvent::ModuleBuilt { time, blueprint } => (time, Kind::ModuleBuilt(ModuleBuilt {
+                blueprint: wire::BlueprintId::from(blueprint) as i32,
+            })),
+            GameEvent::BiomassDepleted { time } => (time, Kind::BiomassDepleted(wire::Empty {})),
+            GameEvent::GateActivated { time, gate_name } => (time, Kind::GateActivated(GateActivated { gate_name })),
+            GameEvent::ShipDestroyed { time, ship_name, reason } => (time, Kind::ShipDestroyed(ShipDestroyed {
+                ship_name,
+                reason: wire::DeathReason::from(reason) as i32,
+            })),
+            GameEvent::ShipExtracted { time, ship_name } => (time, Kind::ShipExtracted(ShipExtracted { ship_name })),
+            GameEvent::LootSalvaged { time, blueprint } => (time, Kind::LootSalvaged(LootSalvaged {
+                blueprint: wire::BlueprintId::from(blueprint) as i32,
+            })),
+            GameEvent::UnderAttack { time, attacker_name, weapon } => (time, Kind::UnderAttack(UnderAttack {
+                attacker_name,
+                weapon: wire::ProjectileKind::from(weapon) as i32,
+            })),
+            GameEvent::WallWarning { time } => (time, Kind::WallWarning(wire::Empty {})),
+        };
+        Self { time, kind: Some(kind) }
+    }
+}
+
+impl From<CivSummary> for wire::CivSummary {
+    fn from(v: CivSummary) -> Self {
+        Self {
+            id: v.id.into(),
+            name: v.name,
+            color: v.color,
+            alive: v.alive,
+            extracted: v.extracted,
+            is_self: v.is_self,
+        }
+    }
+}
+
+impl From<StaticCatalog> for wire::StaticCatalog {
+    fn from(v: StaticCatalog) -> Self {
+        Self {
+            map_half_size: v.map_half_size,
+            facility_slots: v.facility_slots as u32,
+            gate_activate_time: v.gate_activate_time,
+            gate_dock_radius: v.gate_dock_radius,
+            gate_extract_radius: v.gate_extract_radius,
+            blueprints: v.blueprints.iter().copied().map(Into::into).collect(),
+            techs: v.techs.iter().copied().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<BlueprintSpec> for wire::BlueprintSpec {
+    fn from(v: BlueprintSpec) -> Self {
+        Self {
+            id: wire::BlueprintId::from(v.id) as i32,
+            kind: wire::FacilityKind::from(v.kind) as i32,
+            tier: v.tier.into(),
+            equip_time: v.equip_time,
+            build_cost: Some(v.build_cost.into()),
+            build_work: v.build_work,
+            fuel_upkeep: v.fuel_upkeep,
+            unlock_tech: v.unlock_tech.map(|id| wire::TechId::from(id) as i32),
+            pop_growth_per_worker: v.pop_growth_per_worker,
+            pop_cap_bonus: v.pop_cap_bonus,
+            research_per_worker: v.research_per_worker,
+            factory_work_per_worker: v.factory_work_per_worker,
+            storage_bonus: Some(v.storage_bonus.into()),
+            weapon: v.weapon.map(Into::into),
+        }
+    }
+}
+
+impl From<WeaponStats> for wire::WeaponStats {
+    fn from(v: WeaponStats) -> Self {
+        Self {
+            range: v.range,
+            accuracy: v.accuracy,
+            damage: v.damage,
+            cooldown: v.cooldown,
+            fuel_per_shot: v.fuel_per_shot,
+            artillery_jamming: v.artillery_jamming,
+        }
+    }
+}
+
+impl From<TechSpec> for wire::TechSpec {
+    fn from(v: TechSpec) -> Self {
+        Self {
+            id: wire::TechId::from(v.id) as i32,
+            category: wire::TechCategory::from(v.category) as i32,
+            cost: v.cost,
+            tier: v.tier.into(),
+            prereq_a: v.prereq_a.map(|id| wire::TechId::from(id) as i32),
+            prereq_b: v.prereq_b.map(|id| wire::TechId::from(id) as i32),
+            sensor_bonus: v.sensor_bonus,
+            fuel_efficiency_bonus: v.fuel_efficiency_bonus,
+            solar_refuel_bonus: v.solar_refuel_bonus,
+            bio_efficiency_bonus: v.bio_efficiency_bonus,
+            mining_bonus: v.mining_bonus,
+            max_hp_bonus: v.max_hp_bonus,
+            research_bonus: v.research_bonus,
+            unlocks_gate_activation: v.unlocks_gate_activation,
+            unlocks_blueprint: v.unlocks_blueprint.map(|id| wire::BlueprintId::from(id) as i32),
+        }
+    }
+}
+
+// Protobuf permits NaN and infinity, which the previous JSON inputs did not.
+fn finite(value: f64, field: &str) -> Result<f64, String> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(format!("{field} must be finite"))
+    }
+}
+
+fn narrow<T, V: Copy + std::fmt::Display>(value: V, field: &str) -> Result<T, String>
+where
+    T: TryFrom<V>,
+{
+    T::try_from(value).map_err(|_| format!("{field} out of range: {value}"))
+}
+
+impl TryFrom<wire::MatchConfig> for MatchConfig {
+    type Error = String;
+
+    fn try_from(v: wire::MatchConfig) -> Result<Self, Self::Error> {
+        let defaults = std::cell::OnceCell::new();
+        let defaults = || defaults.get_or_init(MatchConfig::default);
+        Ok(Self {
+            seed: v.seed,
+            player_name: v.player_name,
+            player_color: v.player_color,
+            ai_count: v.ai_count as usize,
+            map_half_size: finite(v.map_half_size.unwrap_or_else(|| defaults().map_half_size), "map_half_size")?,
+            star_density: finite(v.star_density.unwrap_or_else(|| defaults().star_density), "star_density")?,
+            planet_rarity: finite(v.planet_rarity.unwrap_or_else(|| defaults().planet_rarity), "planet_rarity")?,
+            pulsar_count: v.pulsar_count.map_or_else(|| defaults().pulsar_count, |count| count as usize),
+            gate_count: v.gate_count.map_or_else(|| defaults().gate_count, |count| count as usize),
+            wall_close_speed: finite(v.wall_close_speed.unwrap_or_else(|| defaults().wall_close_speed), "wall_close_speed")?,
+            years_per_second: finite(v.years_per_second.unwrap_or_else(|| defaults().years_per_second), "years_per_second")?,
+        })
+    }
+}
+
+impl TryFrom<wire::RouteStop> for RouteStop {
+    type Error = String;
+
+    fn try_from(v: wire::RouteStop) -> Result<Self, Self::Error> {
+        use wire::route_stop::Kind;
+        Ok(match v.kind.ok_or("missing route stop kind")? {
+            Kind::Waypoint(v) => Self::Waypoint { x: finite(v.x, "x")?, y: finite(v.y, "y")? },
+            Kind::OrbitStar(v) => Self::OrbitStar {
+                star_id: narrow(v.star_id, "star_id")?,
+                radius: finite(v.radius, "radius")?,
+                direction: narrow(v.direction, "direction")?,
+            },
+            Kind::OrbitPlanet(v) => Self::OrbitPlanet {
+                planet_id: narrow(v.planet_id, "planet_id")?,
+                radius: finite(v.radius, "radius")?,
+                direction: narrow(v.direction, "direction")?,
+            },
+            Kind::DockGate(v) => Self::DockGate { gate_id: narrow(v.gate_id, "gate_id")? },
+            Kind::FollowShip(v) => Self::FollowShip {
+                target_id: narrow(v.target_id, "target_id")?,
+                stand_off: finite(v.stand_off, "stand_off")?,
+            },
+            Kind::LootDebris(v) => Self::LootDebris { debris_id: v.debris_id },
+        })
+    }
+}
+
+impl TryFrom<wire::Command> for Command {
+    type Error = String;
+
+    fn try_from(v: wire::Command) -> Result<Self, Self::Error> {
+        use wire::command::Action;
+        Ok(match v.action.ok_or("missing command action")? {
+            Action::SetManualThrust(v) => Self::SetManualThrust { x: finite(v.x, "x")?, y: finite(v.y, "y")? },
+            Action::CutThrust(_) => Self::CutThrust,
+            Action::SetCruiseSpeed(v) => Self::SetCruiseSpeed { speed: finite(v.speed, "speed")? },
+            Action::SetRoute(v) => Self::SetRoute {
+                stops: v.stops.into_iter().map(TryInto::try_into).collect::<Result<_, _>>()?,
+            },
+            Action::PushRouteStop(v) => Self::PushRouteStop { stop: v.stop.ok_or("missing route stop")?.try_into()? },
+            Action::ClearRoute(_) => Self::ClearRoute,
+            Action::SetActivePopRatio(v) => Self::SetActivePopRatio { ratio: finite(v.ratio, "ratio")? },
+            Action::EquipModule(v) => Self::EquipModule { slot_index: v.slot_index as usize, item_id: v.item_id },
+            Action::UnequipSlot(v) => Self::UnequipSlot { slot_index: v.slot_index as usize },
+            Action::ToggleSlot(v) => Self::ToggleSlot { slot_index: v.slot_index as usize, enabled: v.enabled },
+            Action::QueueFactory(v) => Self::QueueFactory { blueprint: Decoded::try_from(v.blueprint)?.0 },
+            Action::CancelFactoryQueue(v) => Self::CancelFactoryQueue { queue_index: v.queue_index as usize },
+            Action::SetResearchProjects(v) => Self::SetResearchProjects {
+                projects: v.projects.into_iter().map(|id| Decoded::try_from(id).map(|decoded| decoded.0)).collect::<Result<_, _>>()?,
+            },
+            Action::SetTargetShip(v) => Self::SetTargetShip {
+                target_id: v.target_id.map(|id| narrow(id, "target_id")).transpose()?,
+            },
+            Action::SetAutoEngage(v) => Self::SetAutoEngage { enabled: v.enabled },
+            Action::DeployMine(v) => Self::DeployMine { dir_x: finite(v.dir_x, "dir_x")?, dir_y: finite(v.dir_y, "dir_y")? },
+            Action::SetPaused(v) => Self::SetPaused { paused: v.paused },
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use prost::Message;
+
+    #[test]
+    fn clearing_target_is_distinct_from_targeting_ship_zero() {
+        use wire::command::{Action, SetTargetShip};
+
+        for target_id in [None, Some(0)] {
+            let bytes = wire::Command {
+                action: Some(Action::SetTargetShip(SetTargetShip { target_id })),
+            }
+            .encode_to_vec();
+            let command = Command::try_from(wire::Command::decode(bytes.as_slice()).unwrap()).unwrap();
+            assert!(matches!(
+                command,
+                Command::SetTargetShip { target_id: actual } if actual.map(u32::from) == target_id
+            ));
+        }
+
+        assert!(Command::try_from(wire::Command {
+            action: Some(Action::SetTargetShip(SetTargetShip { target_id: Some(65536) })),
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn reset_config_keeps_explicit_zero_and_defaults_omitted_values() {
+        let seed = u64::MAX;
+        let bytes = wire::MatchConfig { seed, pulsar_count: Some(0), ..Default::default() }
+            .encode_to_vec();
+        let config = MatchConfig::try_from(wire::MatchConfig::decode(bytes.as_slice()).unwrap()).unwrap();
+
+        assert_eq!(config.seed, seed);
+        assert_eq!(config.pulsar_count, 0);
+        assert_eq!(config.gate_count, MatchConfig::default().gate_count);
+    }
+
+    #[test]
+    fn rejects_nonfinite_inputs_before_simulation() {
+        assert!(MatchConfig::try_from(wire::MatchConfig {
+            years_per_second: Some(f64::NAN),
+            ..Default::default()
+        })
+        .is_err());
+        assert!(Command::try_from(wire::Command {
+            action: Some(wire::command::Action::SetManualThrust(wire::Vec2 {
+                x: f64::INFINITY,
+                y: 0.0,
+            })),
+        })
+        .is_err());
+    }
+}

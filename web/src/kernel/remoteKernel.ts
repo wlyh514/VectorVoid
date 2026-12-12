@@ -1,105 +1,177 @@
+import { create, fromBinary, toBinary, type MessageInitShape } from '@bufbuild/protobuf';
 import type { Command, MatchConfig, PlayerView, StaticCatalog } from '../protocol.ts';
 import type { GameKernel } from './types.ts';
+import { applyViewPatch, fromCatalog, fromPlayerView, toCommand, toMatchConfig } from './remoteProtocol.ts';
+import { ClientFrameSchema, ServerFrameSchema, type Delta, type Snapshot } from './wire_pb.ts';
 
-type ServerWireMessage =
-  | { readonly op: 'welcome'; readonly ship_id: number; readonly catalog: StaticCatalog }
-  | { readonly op: 'snapshot'; readonly view: PlayerView }
-  | { readonly op: 'error'; readonly message: string };
+interface Baseline {
+  readonly epoch: number;
+  readonly seq: number;
+  readonly view: PlayerView;
+}
+
+interface Connection {
+  readonly socket: WebSocket;
+  readonly fail: (error: Error) => void;
+  ready: boolean;
+  baseline: Baseline | null;
+  resyncPending: boolean;
+}
+
+function isNewer(serial: number, previous: number): boolean {
+  // Epochs and sequences are wrapping uint32 serials.
+  const distance = (serial - previous) >>> 0;
+  return distance > 0 && distance < 0x80000000;
+}
+
+function send(socket: WebSocket, frame: MessageInitShape<typeof ClientFrameSchema>): void {
+  if (socket.readyState === WebSocket.OPEN) {
+    socket.send(toBinary(ClientFrameSchema, create(ClientFrameSchema, frame)));
+  }
+}
 
 export class RemoteWsKernel implements GameKernel {
   readonly mode = 'remote' as const;
   private readonly url: string;
-  private ws: WebSocket | null = null;
-  private latestView: PlayerView | null = null;
-  private listeners = new Set<(view: PlayerView) => void>();
+  private connection: Connection | null = null;
+  private readonly listeners = new Set<(view: PlayerView) => void>();
 
   constructor(url: string) {
     this.url = url;
   }
 
   connect(config: MatchConfig): Promise<{ shipId: number; catalog: StaticCatalog }> {
+    this.disconnect();
     return new Promise((resolve, reject) => {
-      this.disconnect();
-      let settled = false;
-      const ws = new WebSocket(this.url);
-      this.ws = ws;
+      const socket = new WebSocket(this.url);
+      socket.binaryType = 'arraybuffer';
+      const connection: Connection = {
+        socket,
+        ready: false,
+        baseline: null,
+        resyncPending: false,
+        fail: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      };
+      this.connection = connection;
+      const timer = setTimeout(() => this.close(connection, new Error('Connection timed out')), 6000);
 
-      const timer = window.setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          ws.close();
-          reject(new Error('Connection timed out'));
-        }
-      }, 6000);
-
-      ws.addEventListener('open', () => {
-        ws.send(
-          JSON.stringify({
-            op: 'join',
-            name: config.player_name,
-            color: config.player_color,
-          }),
-        );
+      socket.addEventListener('open', () => {
+        if (this.connection !== connection) return;
+        send(socket, { body: { case: 'join', value: { name: config.player_name, color: config.player_color } } });
       });
-
-      ws.addEventListener('message', (ev) => {
-        if (typeof ev.data !== 'string') return;
-        let msg: ServerWireMessage;
+      socket.addEventListener('message', (event) => {
+        if (this.connection !== connection || !(event.data instanceof ArrayBuffer)) return;
+        let body;
         try {
-          msg = JSON.parse(ev.data) as ServerWireMessage;
+          body = fromBinary(ServerFrameSchema, new Uint8Array(event.data)).body;
         } catch {
           return;
         }
-        if (msg.op === 'welcome' && !settled) {
-          settled = true;
-          window.clearTimeout(timer);
-          resolve({ shipId: msg.ship_id, catalog: msg.catalog });
-        } else if (msg.op === 'snapshot') {
-          this.latestView = msg.view;
-          for (const fn of this.listeners) fn(msg.view);
-        } else if (msg.op === 'error' && !settled) {
-          settled = true;
-          window.clearTimeout(timer);
-          reject(new Error(msg.message));
+        if (!connection.ready) {
+          if (body.case === 'error') {
+            this.close(connection, new Error(body.value));
+          } else if (body.case === 'welcome') {
+            try {
+              if (!body.value.catalog) throw new Error('Server welcome did not include a catalog');
+              const catalog = fromCatalog(body.value.catalog);
+              clearTimeout(timer);
+              connection.ready = true;
+              resolve({ shipId: body.value.shipId, catalog });
+            } catch (error) {
+              this.close(connection, error instanceof Error ? error : new Error(String(error)));
+            }
+          }
+        } else if (body.case === 'snapshot') {
+          this.receiveSnapshot(connection, body.value);
+        } else if (body.case === 'delta') {
+          this.receiveDelta(connection, body.value);
         }
       });
-
-      ws.addEventListener('error', () => {
-        if (!settled) {
-          settled = true;
-          window.clearTimeout(timer);
-          reject(new Error(`Unable to reach ${this.url}`));
-        }
-      });
-
-      ws.addEventListener('close', () => {
-        if (!settled) {
-          settled = true;
-          window.clearTimeout(timer);
-          reject(new Error('Server closed connection'));
-        }
-      });
+      socket.addEventListener('error', () => this.close(connection, new Error(`Unable to reach ${this.url}`)));
+      socket.addEventListener('close', () => this.close(connection, new Error('Server closed connection')));
     });
   }
 
+  private close(connection: Connection, error: Error): void {
+    if (this.connection !== connection) return;
+    this.connection = null;
+    if (!connection.ready) connection.fail(error);
+    connection.socket.close();
+  }
+
+  private resync(connection: Connection): void {
+    if (connection.resyncPending) return;
+    connection.resyncPending = true;
+    send(connection.socket, { body: { case: 'resync', value: true } });
+  }
+
+  private receiveSnapshot(connection: Connection, { epoch, seq, view }: Snapshot): void {
+    const previous = connection.baseline;
+    if (previous) {
+      if (epoch === previous.epoch) {
+        if (seq === previous.seq && !connection.resyncPending) return;
+        if (seq !== previous.seq && !isNewer(seq, previous.seq)) return;
+      } else if (!isNewer(epoch, previous.epoch)) return;
+    }
+    let mapped: PlayerView;
+    try {
+      if (!view) throw new Error('Snapshot did not include a view');
+      mapped = fromPlayerView(view);
+    } catch {
+      this.resync(connection);
+      return;
+    }
+    connection.resyncPending = false;
+    this.publish(connection, { epoch, seq, view: mapped });
+  }
+
+  private receiveDelta(connection: Connection, { epoch, baseSeq, seq, patch }: Delta): void {
+    if (connection.resyncPending) return;
+    const previous = connection.baseline;
+    if (previous && (epoch === previous.epoch
+      ? !isNewer(seq, previous.seq)
+      : !isNewer(epoch, previous.epoch))) return;
+    if (!previous || previous.epoch !== epoch || previous.seq !== baseSeq || seq !== ((baseSeq + 1) >>> 0) || !patch) {
+      this.resync(connection);
+      return;
+    }
+    let view: PlayerView;
+    try {
+      view = applyViewPatch(previous.view, patch);
+    } catch {
+      this.resync(connection);
+      return;
+    }
+    this.publish(connection, { epoch, seq, view });
+  }
+
+  private publish(connection: Connection, baseline: Baseline): void {
+    connection.baseline = baseline;
+    for (const listener of this.listeners) {
+      if (this.connection !== connection) break;
+      listener(baseline.view);
+    }
+  }
+
   step(_ticks: number): void {
-    // Authoritative server advances simulation ticks remotely.
+    // The authoritative server advances simulation ticks.
   }
 
   sendCommand(cmd: Command): void {
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ op: 'command', command: cmd }));
-    }
+    const connection = this.connection;
+    if (connection?.ready) send(connection.socket, { body: { case: 'command', value: toCommand(cmd) } });
   }
 
   resetMatch(config: MatchConfig): void {
-    if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ op: 'reset_match', config }));
-    }
+    const connection = this.connection;
+    if (connection?.ready) send(connection.socket, { body: { case: 'resetMatch', value: toMatchConfig(config) } });
   }
 
   getLatestView(): PlayerView | null {
-    return this.latestView;
+    return this.connection?.baseline?.view ?? null;
   }
 
   onSnapshot(listener: (view: PlayerView) => void): () => void {
@@ -108,10 +180,7 @@ export class RemoteWsKernel implements GameKernel {
   }
 
   disconnect(): void {
-    if (this.ws) {
-      this.ws.close();
-      this.ws = null;
-    }
+    if (this.connection) this.close(this.connection, new Error('Disconnected'));
     this.listeners.clear();
   }
 }

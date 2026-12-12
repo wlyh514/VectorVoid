@@ -1,0 +1,607 @@
+syntax = "proto3";
+
+package vv;
+
+message Empty {}
+
+message ServerFrame {
+  oneof body {
+    Welcome welcome = 1;
+    Snapshot snapshot = 2;
+    Delta delta = 3;
+    string error = 4;
+  }
+}
+
+message ClientFrame {
+  oneof body {
+    Join join = 1;
+    MatchConfig reset_match = 2;
+    Command command = 3;
+    bool resync = 4;
+  }
+}
+
+message Welcome {
+  uint32 ship_id = 1;
+  StaticCatalog catalog = 2;
+}
+
+message Join {
+  string name = 1;
+  string color = 2;
+}
+
+message Snapshot {
+  uint32 epoch = 1;
+  uint32 seq = 2;
+  PlayerView view = 3;
+}
+
+message Delta {
+  uint32 epoch = 1;
+  uint32 base_seq = 2;
+  uint32 seq = 3;
+  ViewPatch patch = 4;
+}
+
+message MatchConfig {
+  uint64 seed = 1;
+  string player_name = 2;
+  string player_color = 3;
+  uint32 ai_count = 4;
+  optional double map_half_size = 5;
+  optional double star_density = 6;
+  optional double planet_rarity = 7;
+  optional uint32 pulsar_count = 8;
+  optional uint32 gate_count = 9;
+  optional double wall_close_speed = 10;
+  optional double years_per_second = 11;
+}
+
+message Command {
+  message SetCruiseSpeed { double speed = 1; }
+  message SetRoute { repeated RouteStop stops = 1; }
+  message PushRouteStop { RouteStop stop = 1; }
+  message SetActivePopRatio { double ratio = 1; }
+  message EquipModule { uint32 slot_index = 1; uint32 item_id = 2; }
+  message UnequipSlot { uint32 slot_index = 1; }
+  message ToggleSlot { uint32 slot_index = 1; bool enabled = 2; }
+  message QueueFactory { BlueprintId blueprint = 1; }
+  message CancelFactoryQueue { uint32 queue_index = 1; }
+  message SetResearchProjects { repeated TechId projects = 1; }
+  message SetTargetShip { optional uint32 target_id = 1; }
+  message SetAutoEngage { bool enabled = 1; }
+  message DeployMine { double dir_x = 1; double dir_y = 2; }
+  message SetPaused { bool paused = 1; }
+
+  oneof action {
+    Vec2 set_manual_thrust = 1;
+    Empty cut_thrust = 2;
+    SetCruiseSpeed set_cruise_speed = 3;
+    SetRoute set_route = 4;
+    PushRouteStop push_route_stop = 5;
+    Empty clear_route = 6;
+    SetActivePopRatio set_active_pop_ratio = 7;
+    EquipModule equip_module = 8;
+    UnequipSlot unequip_slot = 9;
+    ToggleSlot toggle_slot = 10;
+    QueueFactory queue_factory = 11;
+    CancelFactoryQueue cancel_factory_queue = 12;
+    SetResearchProjects set_research_projects = 13;
+    SetTargetShip set_target_ship = 14;
+    SetAutoEngage set_auto_engage = 15;
+    DeployMine deploy_mine = 16;
+    SetPaused set_paused = 17;
+  }
+}
+
+message PlayerView {
+  uint64 tick = 1;
+  double time = 2;
+  double time_years = 3;
+  double years_per_second = 4;
+  double map_half_size = 5;
+  MatchState match_state = 6;
+  DeathWalls walls = 7;
+  OwnShipView self_ship = 8;
+  repeated StarView stars = 9;
+  repeated PlanetView planets = 10;
+  repeated WarpGateView gates = 11;
+  repeated ContactShipView contacts = 12;
+  repeated MineView mines = 13;
+  repeated CombatTracer tracers = 14;
+  repeated DebrisView debris = 15;
+  RoutePreview route_preview = 16;
+  repeated GameEvent events = 17;
+  repeated CivSummary civs = 18;
+}
+
+// Absent fields keep the client's baseline values. Presence can replace a field
+// with its default, including an empty events list.
+message ViewPatch {
+  optional uint64 tick = 1;
+  optional double time = 2;
+  optional double time_years = 3;
+  optional double years_per_second = 4;
+  optional double map_half_size = 5;
+  MatchState match_state = 6;
+  DeathWalls walls = 7;
+  OwnShipView self_ship = 8;
+  StarsPatch stars = 9;
+  PlanetsPatch planets = 10;
+  GatesPatch gates = 11;
+  ContactsPatch contacts = 12;
+  MinesPatch mines = 13;
+  TracersPatch tracers = 14;
+  DebrisPatch debris = 15;
+  RoutePreview route_preview = 16;
+  Events events = 17;
+  CivsPatch civs = 18;
+}
+
+// If order is absent, preserve surviving IDs' order and append new upserts in
+// their received order. If present, order gives the full resulting ID sequence.
+message Order { repeated uint32 ids = 1; }
+message StarsPatch {
+  repeated StarView upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+}
+message PlanetsPatch {
+  repeated PlanetView upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+}
+message GatesPatch {
+  repeated WarpGateView upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+}
+message ContactsPatch {
+  repeated ContactShipView upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+}
+message MinesPatch {
+  repeated MineView upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+}
+message TracersPatch {
+  repeated CombatTracer upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+}
+message DebrisPatch {
+  repeated DebrisView upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+}
+message CivsPatch {
+  repeated CivSummary upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+}
+message Events { repeated GameEvent items = 1; }
+
+message Vec2 {
+  double x = 1;
+  double y = 2;
+}
+
+message MatchState {
+  message Extracted { uint32 winner_id = 1; }
+  message Defeated { DeathReason reason = 1; }
+
+  oneof phase {
+    Empty running = 1;
+    Empty paused = 2;
+    Extracted extracted = 3;
+    Defeated defeated = 4;
+  }
+}
+
+message DeathWalls {
+  double min_x = 1;
+  double max_x = 2;
+  double min_y = 3;
+  double max_y = 4;
+  double shrink_speed = 5;
+  bool active = 6;
+}
+
+message OwnShipView {
+  uint32 id = 1;
+  string name = 2;
+  string color = 3;
+  Vec2 pos = 4;
+  Vec2 vel = 5;
+  Vec2 thrust = 6;
+  double heading = 7;
+  double engine_power = 8;
+  Vec2 gravity = 9;
+  Vec2 drive_penalty = 10;
+  Vec2 net_accel = 11;
+  bool alive = 12;
+  bool extracted = 13;
+  optional DeathReason death_reason = 14;
+  double hp = 15;
+  double max_hp = 16;
+  bool taking_wall_damage = 17;
+  double sensor_range = 18;
+  ResourcePool resources = 19;
+  ResourcePool caps = 20;
+  double population = 21;
+  double max_population = 22;
+  double active_ratio = 23;
+  bool biomass_depleted = 24;
+  repeated FacilitySlot slots = 25;
+  repeated double weapon_cooldowns = 26;
+  repeated ModuleItem inventory = 27;
+  repeated BlueprintId factory_queue = 28;
+  double factory_progress = 29;
+  EconomyRates rates = 30;
+  uint32 completed_tech_mask = 31;
+  repeated double tech_progress = 32;
+  repeated TechId active_projects = 33;
+  uint32 max_research_projects = 34;
+  NavMode nav_mode = 35;
+  double cruise_speed = 36;
+  repeated RouteStop route = 37;
+  bool orbit_captured = 38;
+  optional uint32 target_ship = 39;
+  bool auto_engage = 40;
+  double drone_jamming = 41;
+}
+
+message ModuleItem {
+  uint32 item_id = 1;
+  BlueprintId blueprint = 2;
+}
+
+message FacilitySlot {
+  message Equipping {
+    ModuleItem module = 1;
+    double remaining = 2;
+    double total = 3;
+  }
+  message Active {
+    ModuleItem module = 1;
+    bool enabled = 2;
+  }
+
+  oneof state {
+    Empty empty = 1;
+    Equipping equipping = 2;
+    Active active = 3;
+  }
+}
+
+message ResourcePool {
+  double fuel = 1;
+  double biomass = 2;
+  double mineral = 3;
+}
+
+message EconomyRates {
+  double fuel_net = 1;
+  double biomass_net = 2;
+  double mineral_net = 3;
+  double pop_growth = 4;
+  double research_rate = 5;
+  double pulsar_bonus = 6;
+  double active_population = 7;
+  double workers_per_slot = 8;
+  optional uint32 refueling_star = 9;
+  optional uint32 extracting_planet = 10;
+  optional uint32 looting_debris = 11;
+  optional uint32 docking_gate = 12;
+  ResourceFlows flows = 13;
+}
+
+message ResourceFlows {
+  double fuel_in_solar = 1;
+  double fuel_in_planet = 2;
+  double fuel_in_debris = 3;
+  double fuel_out_engines = 4;
+  double fuel_out_facilities = 5;
+  double fuel_out_weapons = 6;
+  double biomass_in_planet = 7;
+  double biomass_in_debris = 8;
+  double biomass_out_crew = 9;
+  double mineral_in_rocky = 10;
+  double mineral_in_ringed = 11;
+  double mineral_in_debris = 12;
+  double factory_mineral_rate = 13;
+  double factory_fuel_rate = 14;
+  double factory_biomass_rate = 15;
+}
+
+message RouteStop {
+  message OrbitStar { uint32 star_id = 1; double radius = 2; sint32 direction = 3; }
+  message OrbitPlanet { uint32 planet_id = 1; double radius = 2; sint32 direction = 3; }
+  message DockGate { uint32 gate_id = 1; }
+  message FollowShip { uint32 target_id = 1; double stand_off = 2; }
+  message LootDebris { uint32 debris_id = 1; }
+
+  oneof kind {
+    Vec2 waypoint = 1;
+    OrbitStar orbit_star = 2;
+    OrbitPlanet orbit_planet = 3;
+    DockGate dock_gate = 4;
+    FollowShip follow_ship = 5;
+    LootDebris loot_debris = 6;
+  }
+}
+
+message StarView {
+  uint32 id = 1;
+  string name = 2;
+  Vec2 pos = 3;
+  double radius = 4;
+  double mu = 5;
+  StarStyle style = 6;
+  bool is_pulsar = 7;
+  double exposure_radius = 8;
+  uint32 seed = 9;
+  bool surveyed = 10;
+}
+
+message PlanetView {
+  uint32 id = 1;
+  uint32 star_id = 2;
+  string name = 3;
+  PlanetKind kind = 4;
+  Vec2 pos = 5;
+  double radius = 6;
+  double orbit_range = 7;
+  uint32 seed = 8;
+  bool currently_visible = 9;
+}
+
+message WarpGateView {
+  uint32 id = 1;
+  string name = 2;
+  Vec2 pos = 3;
+  GateStatus status = 4;
+}
+
+message GateStatus {
+  message Activating { uint32 by_ship = 1; double progress = 2; }
+
+  oneof state {
+    Empty dormant = 1;
+    Activating activating = 2;
+    Empty active = 3;
+  }
+}
+
+message ContactShipView {
+  uint32 id = 1;
+  string name = 2;
+  string color = 3;
+  optional AiPersonality personality = 4;
+  Vec2 pos = 5;
+  Vec2 vel = 6;
+  double heading = 7;
+  double engine_power = 8;
+  double hp = 9;
+  double max_hp = 10;
+  double drone_jamming = 11;
+  bool exposed_by_pulsar = 12;
+}
+
+message MineView {
+  uint32 id = 1;
+  uint32 owner = 2;
+  bool is_friendly = 3;
+  Vec2 pos = 4;
+  bool armed = 5;
+}
+
+message CombatTracer {
+  uint32 id = 1;
+  ProjectileKind kind = 2;
+  uint32 attacker = 3;
+  Vec2 from = 4;
+  Vec2 to = 5;
+  bool hit = 6;
+  double ttl = 7;
+  double max_ttl = 8;
+}
+
+message DebrisView {
+  uint32 id = 1;
+  string original_ship_name = 2;
+  string color = 3;
+  Vec2 pos = 4;
+  ResourcePool resources = 5;
+  uint32 module_count = 6;
+  double salvage_progress = 7;
+}
+
+message RoutePreview {
+  repeated double points = 1 [packed = true]; // Flattened x, y coordinate pairs.
+  double estimated_time = 2;
+  double estimated_fuel_cost = 3;
+  double fuel_after = 4;
+  bool runs_out_of_fuel = 5;
+  bool impact_hazard = 6;
+}
+
+message GameEvent {
+  message TechCompleted { TechId tech = 1; }
+  message ModuleBuilt { BlueprintId blueprint = 1; }
+  message GateActivated { string gate_name = 1; }
+  message ShipDestroyed { string ship_name = 1; DeathReason reason = 2; }
+  message ShipExtracted { string ship_name = 1; }
+  message LootSalvaged { BlueprintId blueprint = 1; }
+  message UnderAttack { string attacker_name = 1; ProjectileKind weapon = 2; }
+
+  double time = 1;
+  oneof kind {
+    TechCompleted tech_completed = 2;
+    ModuleBuilt module_built = 3;
+    Empty biomass_depleted = 4;
+    GateActivated gate_activated = 5;
+    ShipDestroyed ship_destroyed = 6;
+    ShipExtracted ship_extracted = 7;
+    LootSalvaged loot_salvaged = 8;
+    UnderAttack under_attack = 9;
+    Empty wall_warning = 10;
+  }
+}
+
+message CivSummary {
+  uint32 id = 1;
+  string name = 2;
+  string color = 3;
+  bool alive = 4;
+  bool extracted = 5;
+  bool is_self = 6;
+}
+
+message StaticCatalog {
+  double map_half_size = 1;
+  uint32 facility_slots = 2;
+  double gate_activate_time = 3;
+  double gate_dock_radius = 4;
+  double gate_extract_radius = 5;
+  repeated BlueprintSpec blueprints = 6;
+  repeated TechSpec techs = 7;
+}
+
+message BlueprintSpec {
+  BlueprintId id = 1;
+  FacilityKind kind = 2;
+  uint32 tier = 3;
+  double equip_time = 4;
+  ResourcePool build_cost = 5;
+  double build_work = 6;
+  double fuel_upkeep = 7;
+  optional TechId unlock_tech = 8;
+  double pop_growth_per_worker = 9;
+  double pop_cap_bonus = 10;
+  double research_per_worker = 11;
+  double factory_work_per_worker = 12;
+  ResourcePool storage_bonus = 13;
+  WeaponStats weapon = 14;
+}
+
+message WeaponStats {
+  double range = 1;
+  double accuracy = 2;
+  double damage = 3;
+  double cooldown = 4;
+  double fuel_per_shot = 5;
+  double artillery_jamming = 6;
+}
+
+message TechSpec {
+  TechId id = 1;
+  TechCategory category = 2;
+  double cost = 3;
+  uint32 tier = 4;
+  optional TechId prereq_a = 5;
+  optional TechId prereq_b = 6;
+  double sensor_bonus = 7;
+  double fuel_efficiency_bonus = 8;
+  double solar_refuel_bonus = 9;
+  double bio_efficiency_bonus = 10;
+  double mining_bonus = 11;
+  double max_hp_bonus = 12;
+  double research_bonus = 13;
+  bool unlocks_gate_activation = 14;
+  optional BlueprintId unlocks_blueprint = 15;
+}
+
+enum BlueprintId {
+  BLUEPRINT_ID_HABITAT_MODULE = 0;
+  BLUEPRINT_ID_BIO_ARCOLOGY = 1;
+  BLUEPRINT_ID_RESEARCH_LAB = 2;
+  BLUEPRINT_ID_QUANTUM_OBSERVATORY = 3;
+  BLUEPRINT_ID_LIGHT_ARTILLERY = 4;
+  BLUEPRINT_ID_RAIL_ARTILLERY = 5;
+  BLUEPRINT_ID_DEFENSE_DRONES = 6;
+  BLUEPRINT_ID_SWARM_DRONES = 7;
+  BLUEPRINT_ID_MINE_LAUNCHER = 8;
+  BLUEPRINT_ID_CARGO_HOLD = 9;
+  BLUEPRINT_ID_DEEP_VAULT = 10;
+  BLUEPRINT_ID_FABRICATOR = 11;
+  BLUEPRINT_ID_HEAVY_FABRICATOR = 12;
+}
+
+enum TechId {
+  TECH_ID_WIDEBAND_SENSORS = 0;
+  TECH_ID_DEEP_SCAN_ARRAY = 1;
+  TECH_ID_QUANTUM_OPTICS = 2;
+  TECH_ID_ION_INJECTORS = 3;
+  TECH_ID_SOLAR_COLLECTORS = 4;
+  TECH_ID_CLOSED_LOOP_BIO = 5;
+  TECH_ID_CORE_DRILLS = 6;
+  TECH_ID_COMPOSITE_HULL = 7;
+  TECH_ID_RAPID_FAB = 8;
+  TECH_ID_RAIL_BALLISTICS = 9;
+  TECH_ID_SWARM_GUIDANCE = 10;
+  TECH_ID_PROXIMITY_MINES = 11;
+  TECH_ID_ANCIENT_CIPHER = 12;
+  TECH_ID_WARP_GATE_ACTIVATION = 13;
+}
+
+enum FacilityKind {
+  FACILITY_KIND_RESIDENTIAL = 0;
+  FACILITY_KIND_RESEARCH = 1;
+  FACILITY_KIND_ARTILLERY = 2;
+  FACILITY_KIND_DRONES = 3;
+  FACILITY_KIND_MINE_LAUNCHER = 4;
+  FACILITY_KIND_STORAGE = 5;
+  FACILITY_KIND_FACTORY = 6;
+}
+
+enum TechCategory {
+  TECH_CATEGORY_SURVEILLANCE = 0;
+  TECH_CATEGORY_EFFICIENCY = 1;
+  TECH_CATEGORY_BLUEPRINTS = 2;
+  TECH_CATEGORY_EXTRACTION = 3;
+}
+
+enum StarStyle {
+  STAR_STYLE_EMBER = 0;
+  STAR_STYLE_GOLD = 1;
+  STAR_STYLE_BLUE = 2;
+  STAR_STYLE_PULSAR = 3;
+}
+
+enum PlanetKind {
+  PLANET_KIND_HABITABLE = 0;
+  PLANET_KIND_ROCKY = 1;
+  PLANET_KIND_RINGED = 2;
+}
+
+enum AiPersonality {
+  AI_PERSONALITY_WARLORD = 0;
+  AI_PERSONALITY_ARCHIVIST = 1;
+  AI_PERSONALITY_NOMAD = 2;
+  AI_PERSONALITY_SENTINEL = 3;
+  AI_PERSONALITY_FABRICATOR = 4;
+}
+
+enum DeathReason {
+  DEATH_REASON_HULL_DESTROYED = 0;
+  DEATH_REASON_STAR_IMPACT = 1;
+  DEATH_REASON_DEATH_WALL = 2;
+}
+
+enum ProjectileKind {
+  PROJECTILE_KIND_ARTILLERY = 0;
+  PROJECTILE_KIND_DRONE_BEAM = 1;
+  PROJECTILE_KIND_MINE_BLAST = 2;
+}
+
+enum NavMode {
+  NAV_MODE_MANUAL = 0;
+  NAV_MODE_AUTOPILOT = 1;
+  NAV_MODE_ORBITING = 2;
+  NAV_MODE_FOLLOWING = 3;
+}

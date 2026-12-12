@@ -1,7 +1,6 @@
 use crate::ai::{decide_ai_commands, AiContext};
 use crate::catalog::{
-    BlueprintId, FacilityKind, ResourceKind, ResourcePool, StaticCatalog, TechId, BLUEPRINTS,
-    TECHS,
+    BlueprintId, FacilityKind, ResourceKind, ResourcePool, StaticCatalog, TechId, BLUEPRINTS, TECHS,
 };
 use crate::combat::{
     CombatTracer, DebrisField, Mine, ProjectileKind, DEBRIS_LOOT_RADIUS,
@@ -151,21 +150,6 @@ impl GameWorld {
         world
     }
 
-    /// Add an additional human player (for multiplayer server lobbies) by taking over an AI slot
-    /// or returning its assigned ShipId.
-    pub fn claim_human_slot(&mut self, name: String, color: String) -> Option<ShipId> {
-        for meta in &mut self.metas {
-            if !meta.is_human {
-                meta.is_human = true;
-                meta.personality = None;
-                meta.name = name;
-                meta.color = color;
-                return Some(meta.id);
-            }
-        }
-        None
-    }
-
     fn alloc_item(&mut self, blueprint: BlueprintId) -> ModuleItem {
         let id = self.next_item_id;
         self.next_item_id += 1;
@@ -280,8 +264,10 @@ impl GameWorld {
         self.techs.push(tech);
         self.navs.push(nav);
         self.combats.push(ShipCombat::default());
-        self.intels
-            .push(ShipIntel::new(self.galaxy.planets.len(), self.galaxy.spawn_star_ids.len().max(8)));
+        self.intels.push(ShipIntel::new(
+            self.galaxy.planets.len(),
+            self.galaxy.spawn_star_ids.len().max(8),
+        ));
         self.events.push(Vec::with_capacity(MAX_EVENTS_PER_SHIP));
     }
 
@@ -394,13 +380,13 @@ impl GameWorld {
                         total: equip_time,
                     };
                     econ.recompute_caps();
-        let active_slots = econ.active_slot_count();
-        econ.rates.active_population = econ.population * econ.active_ratio;
-        econ.rates.workers_per_slot = if active_slots > 0 {
-            econ.rates.active_population / active_slots as f64
-        } else {
-            0.0
-        };
+                    let active_slots = econ.active_slot_count();
+                    econ.rates.active_population = econ.population * econ.active_ratio;
+                    econ.rates.workers_per_slot = if active_slots > 0 {
+                        econ.rates.active_population / active_slots as f64
+                    } else {
+                        0.0
+                    };
                 }
             }
             Command::UnequipSlot { slot_index } => {
@@ -415,13 +401,13 @@ impl GameWorld {
                         econ.inventory.push(module);
                         econ.slots[slot_index] = FacilitySlot::Empty;
                         econ.recompute_caps();
-        let active_slots = econ.active_slot_count();
-        econ.rates.active_population = econ.population * econ.active_ratio;
-        econ.rates.workers_per_slot = if active_slots > 0 {
-            econ.rates.active_population / active_slots as f64
-        } else {
-            0.0
-        };
+                        let active_slots = econ.active_slot_count();
+                        econ.rates.active_population = econ.population * econ.active_ratio;
+                        econ.rates.workers_per_slot = if active_slots > 0 {
+                            econ.rates.active_population / active_slots as f64
+                        } else {
+                            0.0
+                        };
                     }
                 }
             }
@@ -462,10 +448,16 @@ impl GameWorld {
                     // Refund 80% on cancel.
                     econ.resources
                         .add_clamped(ResourceKind::Fuel, cost.fuel * 0.8, caps.fuel);
-                    econ.resources
-                        .add_clamped(ResourceKind::Biomass, cost.biomass * 0.8, caps.biomass);
-                    econ.resources
-                        .add_clamped(ResourceKind::Mineral, cost.mineral * 0.8, caps.mineral);
+                    econ.resources.add_clamped(
+                        ResourceKind::Biomass,
+                        cost.biomass * 0.8,
+                        caps.biomass,
+                    );
+                    econ.resources.add_clamped(
+                        ResourceKind::Mineral,
+                        cost.mineral * 0.8,
+                        caps.mineral,
+                    );
                     if queue_index == 0 {
                         econ.factory_progress = 0.0;
                     }
@@ -740,9 +732,7 @@ impl GameWorld {
             // Advance equipping timers.
             for slot in &mut econ.slots {
                 if let FacilitySlot::Equipping {
-                    module,
-                    remaining,
-                    ..
+                    module, remaining, ..
                 } = *slot
                 {
                     let next_rem = remaining - dt;
@@ -763,13 +753,13 @@ impl GameWorld {
             }
             if caps_dirty {
                 econ.recompute_caps();
-        let active_slots = econ.active_slot_count();
-        econ.rates.active_population = econ.population * econ.active_ratio;
-        econ.rates.workers_per_slot = if active_slots > 0 {
-            econ.rates.active_population / active_slots as f64
-        } else {
-            0.0
-        };
+                let active_slots = econ.active_slot_count();
+                econ.rates.active_population = econ.population * econ.active_ratio;
+                econ.rates.workers_per_slot = if active_slots > 0 {
+                    econ.rates.active_population / active_slots as f64
+                } else {
+                    0.0
+                };
             }
 
             // Planet orbit resource extraction (Biomass from Habitable, Mineral from Rocky, trace Fuel from Ringed).
@@ -780,7 +770,9 @@ impl GameWorld {
             let mut extracting_planet = None;
             let mut best_extract_dist = f64::INFINITY;
             let locked_planet_id = match self.navs[i].lock {
-                Some(crate::ship::OrbitFollowLock::OrbitPlanet { planet_id, .. }) => Some(planet_id),
+                Some(crate::ship::OrbitFollowLock::OrbitPlanet { planet_id, .. }) => {
+                    Some(planet_id)
+                }
                 _ => None,
             };
             for planet in &self.galaxy.planets {
@@ -1037,11 +1029,7 @@ impl GameWorld {
                     };
                 }
                 (GateStatus::Activating { by_ship, progress }, Some(sid)) => {
-                    let next_prog = if by_ship == sid {
-                        progress + dt
-                    } else {
-                        dt
-                    };
+                    let next_prog = if by_ship == sid { progress + dt } else { dt };
                     if next_prog >= GATE_ACTIVATE_TIME {
                         gate.status = GateStatus::Active;
                         activated_names.push(gate.name.clone());
@@ -1246,7 +1234,11 @@ impl GameWorld {
                 };
                 let tracer_id = self.next_entity_id;
                 self.next_entity_id += 1;
-                let ttl = if kind == ProjectileKind::Artillery { 0.45 } else { 0.25 };
+                let ttl = if kind == ProjectileKind::Artillery {
+                    0.45
+                } else {
+                    0.25
+                };
                 self.tracers.push(CombatTracer {
                     id: tracer_id,
                     kind,
@@ -1481,6 +1473,15 @@ impl GameWorld {
 
     /// Build a Fog-of-War filtered snapshot tailored to `viewer_id`.
     pub fn build_player_view(&self, viewer_id: ShipId) -> PlayerView {
+        self.build_player_view_with_preview(viewer_id, None)
+    }
+
+    /// A multiplayer stream can reuse its own last prediction between preview updates.
+    pub fn build_player_view_with_preview(
+        &self,
+        viewer_id: ShipId,
+        preview: Option<&crate::RoutePreview>,
+    ) -> PlayerView {
         let idx = (viewer_id as usize).min(self.metas.len().saturating_sub(1));
         let meta = &self.metas[idx];
         let phys = &self.physics[idx];
@@ -1638,30 +1639,32 @@ impl GameWorld {
             .collect();
 
         // Projected route & fuel cost preview.
-        let debris_pairs: Vec<(u32, Vec2, Vec2)> =
-            self.debris.iter().map(|d| (d.id, d.pos, d.vel)).collect();
-        let dyn_targets = DynamicTargets {
-            ships: &self.physics,
-            last_seen_ships: &intel.last_seen_ships,
-            debris_positions: &debris_pairs,
-        };
-        let preview_secs = if nav.mode != NavMode::Manual && !nav.route.is_empty() {
-            34.0
-        } else {
-            16.0
-        };
-        let route_preview = predict_route(
-            phys,
-            nav,
-            econ.resources.fuel,
-            econ.caps.fuel,
-            tech.fuel_efficiency_mult(),
-            tech.solar_refuel_mult(),
-            &self.galaxy,
-            self.time,
-            Some(&dyn_targets),
-            preview_secs,
-        );
+        let route_preview = preview.cloned().unwrap_or_else(|| {
+            let debris_pairs: Vec<(u32, Vec2, Vec2)> =
+                self.debris.iter().map(|d| (d.id, d.pos, d.vel)).collect();
+            let dyn_targets = DynamicTargets {
+                ships: &self.physics,
+                last_seen_ships: &intel.last_seen_ships,
+                debris_positions: &debris_pairs,
+            };
+            let preview_secs = if nav.mode != NavMode::Manual && !nav.route.is_empty() {
+                34.0
+            } else {
+                16.0
+            };
+            predict_route(
+                phys,
+                nav,
+                econ.resources.fuel,
+                econ.caps.fuel,
+                tech.fuel_efficiency_mult(),
+                tech.solar_refuel_mult(),
+                &self.galaxy,
+                self.time,
+                Some(&dyn_targets),
+                preview_secs,
+            )
+        });
 
         let civs: Vec<CivSummary> = self
             .metas
@@ -1889,7 +1892,13 @@ mod tests {
         w.hulls[1].hp = 40.0;
 
         // Deploy mine toward ship 1.
-        w.apply_command(0, Command::DeployMine { dir_x: 1.0, dir_y: 0.0 });
+        w.apply_command(
+            0,
+            Command::DeployMine {
+                dir_x: 1.0,
+                dir_y: 0.0,
+            },
+        );
         assert_eq!(w.mines.len(), 1);
 
         // Advance 3 seconds -> mine arms, drifts into ship 1, detonates, kills ship 1 -> spawns debris.
@@ -1987,9 +1996,15 @@ mod tests {
 
         assert_eq!(abundant.galaxy.map_half_size, 8400.0);
         assert_eq!(abundant.galaxy.gates.len(), 6);
-        assert_eq!(abundant.galaxy.stars.iter().filter(|s| s.is_pulsar).count(), 5);
+        assert_eq!(
+            abundant.galaxy.stars.iter().filter(|s| s.is_pulsar).count(),
+            5
+        );
         assert_eq!(scarce.galaxy.gates.len(), 2);
-        assert_eq!(scarce.galaxy.stars.iter().filter(|s| s.is_pulsar).count(), 1);
+        assert_eq!(
+            scarce.galaxy.stars.iter().filter(|s| s.is_pulsar).count(),
+            1
+        );
         assert!(abundant.galaxy.stars.len() > scarce.galaxy.stars.len());
         let avg_planets_abundant =
             abundant.galaxy.planets.len() as f64 / abundant.galaxy.stars.len() as f64;
@@ -2133,7 +2148,10 @@ mod tests {
                 break;
             }
         }
-        assert!(entered_following, "ship should transition into Following lock");
+        assert!(
+            entered_following,
+            "ship should transition into Following lock"
+        );
         assert!(matches!(
             w.navs[0].lock,
             Some(crate::ship::OrbitFollowLock::FollowShip { target_id: 1, .. })
