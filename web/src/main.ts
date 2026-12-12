@@ -476,6 +476,7 @@ function clearSession(): void {
   selection = { kind: 'none' };
   selectedSlot = null;
   alertTray.resetDismissed();
+  chart.resetFog();
   activePanelPointer = false;
   refreshOnNextSnapshot = false;
   simAccum = 0;
@@ -637,6 +638,7 @@ playAgainButton.addEventListener('click', () => {
   saveStoredSessionSettings({ mode: lastKernelMode, remoteUrl: lastRemoteUrl, config: nextCfg });
   kernel.resetMatch(nextCfg);
   selection = { kind: 'none' };
+  chart.resetFog();
   chart.centerOnShip();
   forceRefreshPanels();
 });

@@ -10,6 +10,7 @@ import {
   TAU,
   type SkyStar,
 } from './art.ts';
+import { createFogOfWarRenderer, type FogState } from './fogOfWar.ts';
 import type {
   ChartSelection,
   ContactShipView,
@@ -53,6 +54,7 @@ const wrap = (n: number, len: number) => ((n % len) + len) % len;
 
 export interface ChartController {
   resize(): void;
+  resetFog(): void;
   draw(view: PlayerView, selection: ChartSelection, showVectors: boolean, dt: number): void;
   hitTest(clientX: number, clientY: number, view: PlayerView): ChartSelection;
   screenToWorld(clientX: number, clientY: number): Vec2;
@@ -84,6 +86,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   const coronas = new Map<StarStyle, HTMLCanvasElement>();
   const iconPaths = new Map<TablerIconName, readonly Path2D[]>();
   const skyStars: SkyStar[] = makeSkyStars(90210);
+  const fog = createFogOfWarRenderer();
 
   function getCanvasIconPaths(name: TablerIconName): readonly Path2D[] {
     let cached = iconPaths.get(name);
@@ -398,44 +401,72 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     ctx.restore();
   }
 
-  function paintSensorAndPulsarFields(view: PlayerView): void {
-    const ship = view.self_ship;
-    const shipX = sx(ship.pos.x);
-    const shipY = sy(ship.pos.y);
-    const sensorR = ship.sensor_range * zoom;
+  function resetFog(): void {
+    fog.reset();
+  }
 
-    // Own sensor range circle
-    ctx.save();
-    ctx.strokeStyle = '#74e2f238';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([5, 7]);
-    ctx.beginPath();
-    ctx.arc(shipX, shipY, sensorR, 0, TAU);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Rare Pulse Star exposure zones (pierces fog of war!)
-    for (const star of view.stars) {
-      if (!star.is_pulsar) continue;
+  function paintStarBeaconsAboveFog(
+    view: PlayerView,
+    selection: ChartSelection,
+    starFogStates: readonly FogState[],
+  ): void {
+    for (let i = 0; i < view.stars.length; i++) {
+      const star = view.stars[i]!;
       const x = sx(star.pos.x);
       const y = sy(star.pos.y);
-      const er = star.exposure_radius * zoom;
-      if (x + er < 0 || x - er > width || y + er < 0 || y - er > height) continue;
+      const r = Math.max(4.5, star.radius * zoom);
+      const margin = r * 2.5 + 48;
+      if (x < -margin || x > width + margin || y < -margin || y > height + margin) continue;
 
-      ctx.fillStyle = 'rgba(183, 148, 255, 0.045)';
-      ctx.beginPath();
-      ctx.arc(x, y, er, 0, TAU);
-      ctx.fill();
+      const state = starFogStates[i] ?? 'unexplored';
+      const selected = selection.kind === 'star' && selection.starId === star.id;
+      const lookInk = BODY_LOOKS[star.style].ink;
 
-      ctx.strokeStyle = '#b794ff66';
-      ctx.lineWidth = 1.2;
-      ctx.setLineDash([6, 6]);
-      ctx.beginPath();
-      ctx.arc(x, y, er, 0, TAU);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if (state === 'unexplored') {
+        // Subtle strategic star beacon above the shroud so star layout stays navigable
+        const markerR = Math.max(4, Math.min(11, r * 0.72));
+        ctx.save();
+        ctx.globalAlpha = selected ? 0.92 : 0.62;
+        ctx.strokeStyle = selected ? '#ffcc9c' : lookInk;
+        ctx.lineWidth = selected ? 1.5 : 1.1;
+        ctx.setLineDash([2.5, 2.5]);
+        ctx.beginPath();
+        ctx.arc(x, y, markerR + 3, 0, TAU);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        ctx.fillStyle = selected ? '#ffcc9c' : lookInk;
+        ctx.beginPath();
+        ctx.arc(x, y, Math.max(2.2, markerR * 0.42), 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      if (selected) {
+        ctx.save();
+        ctx.strokeStyle = '#ffcc9c';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(x, y, r + 7, 0, TAU);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Star label rendered crisp above fog, subtly toned by visibility state
+      if (zoom > 0.065 || star.is_pulsar || selected) {
+        ctx.save();
+        ctx.font = star.is_pulsar
+          ? '700 12px "Space Grotesk", sans-serif'
+          : '600 11px "Space Grotesk", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.globalAlpha = selected ? 1 : state === 'fov' ? 1 : state === 'explored' ? 0.8 : 0.56;
+        ctx.fillStyle = selected ? '#ffcc9c' : state === 'unexplored' ? '#8ea4c2' : lookInk;
+        ctx.shadowColor = '#040812';
+        ctx.shadowBlur = 4;
+        ctx.fillText(star.name, x, y + r + 15);
+        ctx.restore();
+      }
     }
-    ctx.restore();
   }
 
   function paintShipShape(
@@ -954,22 +985,28 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       cameraY = ship.pos.y;
     }
 
-    paintBackground();
-    paintDeathWalls(view);
-    paintSensorAndPulsarFields(view);
+    fog.sync(view);
 
-    // 1. Stars + orbital rings + coronas
-    for (const star of view.stars) {
+    paintBackground();
+    fog.paintFovIllumination(ctx, view, sx, sy, zoom, width, height);
+
+    // Pre-classify star visibility for this frame (unexplored / explored / fov)
+    const starFogStates: FogState[] = new Array(view.stars.length);
+
+    // 1. Stars + orbital rings + coronas (drawn under fog so explored/unexplored dim naturally)
+    for (let i = 0; i < view.stars.length; i++) {
+      const star = view.stars[i]!;
+      const state = fog.classifyPoint(star.pos.x, star.pos.y, view);
+      starFogStates[i] = state;
+
       const x = sx(star.pos.x);
       const y = sy(star.pos.y);
       const r = Math.max(4.5, star.radius * zoom);
       const margin = r * 4.5 + 40;
       if (x < -margin || x > width + margin || y < -margin || y > height + margin) continue;
 
-      const selected = selection.kind === 'star' && selection.starId === star.id;
-
-      // Gravity contour rings when zoomed in
-      if (zoom > 0.14) {
+      // Gravity contour rings when zoomed in (skip for unexplored stars behind shroud)
+      if (zoom > 0.14 && state !== 'unexplored') {
         ctx.save();
         ctx.strokeStyle = star.is_pulsar ? '#b794ff44' : '#819ac636';
         ctx.lineWidth = 1;
@@ -1015,39 +1052,20 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       const sprite = getSprite(`star-${star.id}`, star.style, true, star.radius, star.seed);
       ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2);
 
-      if (selected) {
-        ctx.strokeStyle = '#ffcc9c';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(x, y, r + 7, 0, TAU);
-        ctx.stroke();
-      }
-
-      // Star resource icon badge (Fuel for normal stars, Research microscope for pulsars)
-      const starIcons = star.is_pulsar ? STAR_PULSAR_ICONS : STAR_FUEL_ICONS;
-      const starIconSize = zoom <= PLANET_ICON_ZOOM_THRESHOLD ? 10.5 : 12;
-      const starBadgeH = resourceBadgeSize(starIcons.length, starIconSize).h;
-      paintResourceBadge(x, y - r - starBadgeH * 0.5 - 4, starIcons, {
-        iconSize: starIconSize,
-        borderColor: star.is_pulsar ? '#b38cf7aa' : `${ICON_COLORS.flame}99`,
-      });
-
-      // Star label
-      if (zoom > 0.065 || star.is_pulsar || selected) {
-        ctx.save();
-        ctx.font = star.is_pulsar
-          ? '700 12px "Space Grotesk", sans-serif'
-          : '600 11px "Space Grotesk", sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = selected ? '#ffcc9c' : BODY_LOOKS[star.style].ink;
-        ctx.shadowColor = '#060c18';
-        ctx.shadowBlur = 4;
-        ctx.fillText(star.name, x, y + r + 15);
-        ctx.restore();
+      // Star resource icon badge (shown for explored/FOV stars; hidden until uncharted star is explored)
+      if (state !== 'unexplored') {
+        const starIcons = star.is_pulsar ? STAR_PULSAR_ICONS : STAR_FUEL_ICONS;
+        const starIconSize = zoom <= PLANET_ICON_ZOOM_THRESHOLD ? 10.5 : 12;
+        const starBadgeH = resourceBadgeSize(starIcons.length, starIconSize).h;
+        paintResourceBadge(x, y - r - starBadgeH * 0.5 - 4, starIcons, {
+          iconSize: starIconSize,
+          alpha: state === 'fov' ? 1 : 0.85,
+          borderColor: star.is_pulsar ? '#b38cf7aa' : `${ICON_COLORS.flame}99`,
+        });
       }
     }
 
-    // 2. Memoized / visible planets
+    // 2. Memoized / visible planets (drawn under fog so explored planets dim smoothly)
     const compactPlanets = zoom <= PLANET_ICON_ZOOM_THRESHOLD;
     for (const p of view.planets) {
       const x = sx(p.pos.x);
@@ -1058,11 +1076,11 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       const selected = selection.kind === 'planet' && selection.planetId === p.id;
       const star = view.stars.find((s) => s.id === p.star_id);
       const planetIcons = PLANET_RESOURCE_ICONS[p.kind];
-      const badgeAlpha = p.currently_visible ? 1 : 0.62;
+      const badgeAlpha = p.currently_visible ? 1 : 0.88;
 
       // Faint orbit ring around parent star
       if (star && zoom > 0.14) {
-        ctx.strokeStyle = p.currently_visible ? '#7c96b82c' : '#7c96b816';
+        ctx.strokeStyle = p.currently_visible ? '#7c96b82c' : '#7c96b822';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(sx(star.pos.x), sy(star.pos.y), p.orbit_range * zoom, 0, TAU);
@@ -1078,7 +1096,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
           selected,
         });
 
-        if (selected) {
+        if (selected && p.currently_visible) {
           ctx.save();
           ctx.font = '500 10px "Space Grotesk", sans-serif';
           ctx.textAlign = 'left';
@@ -1090,14 +1108,14 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         }
       } else {
         ctx.save();
-        if (!p.currently_visible) ctx.globalAlpha = 0.56; // Memoized memory state!
+        if (!p.currently_visible) ctx.globalAlpha = 0.85;
         if (p.kind === 'ringed') paintRings(ctx, x, y, r, -0.34, false);
         const sprite = getSprite(`planet-${p.id}`, p.kind, false, p.radius, p.seed);
         ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2);
         if (p.kind === 'ringed') paintRings(ctx, x, y, r, -0.34, true);
         ctx.restore();
 
-        if (selected) {
+        if (selected && p.currently_visible) {
           ctx.strokeStyle = '#ffcc9c';
           ctx.lineWidth = 1.5;
           ctx.beginPath();
@@ -1113,7 +1131,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
           alpha: badgeAlpha,
         });
 
-        if (zoom > 0.24 || selected) {
+        if (zoom > 0.24 || (selected && p.currently_visible)) {
           ctx.save();
           ctx.font = '500 10px "Space Grotesk", sans-serif';
           ctx.textAlign = 'left';
@@ -1126,7 +1144,36 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       }
     }
 
-    // 3. Warp Gates
+    // 3. RTS Fog of War overlay (unexplored shroud -> explored veil -> clear live FOV)
+    fog.paintOverlay(ctx, view, cameraX, cameraY, zoom, width, height);
+    fog.paintPerimeters(ctx, view, sx, sy, zoom, width, height);
+
+    // 4. Over-fog strategic beacons, star labels, and selected memoized planet highlight
+    paintStarBeaconsAboveFog(view, selection, starFogStates);
+    if (selection.kind === 'planet') {
+      const sp = view.planets.find((pl) => pl.id === selection.planetId && !pl.currently_visible);
+      if (sp) {
+        const px = sx(sp.pos.x);
+        const py = sy(sp.pos.y);
+        const pr = Math.max(3, sp.radius * zoom);
+        ctx.save();
+        ctx.strokeStyle = '#ffcc9c';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(px, py, compactPlanets ? 14 : pr + 6, 0, TAU);
+        ctx.stroke();
+        ctx.font = '500 10px "Space Grotesk", sans-serif';
+        ctx.textAlign = 'left';
+        ctx.fillStyle = '#ffcc9c';
+        ctx.shadowColor = '#060c18';
+        ctx.shadowBlur = 4;
+        ctx.fillText(sp.name, px + (compactPlanets ? 18 : pr + 8), py + 3);
+        ctx.restore();
+      }
+    }
+
+    // 5. Death walls & Warp Gates (strategic overlay stays readable across all fog zones)
+    paintDeathWalls(view);
     paintWarpGates(view, selection);
 
     // 4. Own ship trail
@@ -1206,6 +1253,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
   return {
     resize,
+    resetFog,
     draw,
     hitTest,
     screenToWorld,

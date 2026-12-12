@@ -121,3 +121,7 @@ export const AccelerationVectorsOverlay: Story = {
 export const FullGalaxyOverview: Story = {
   args: { overview: true, zoomScale: 0.95, showVectors: false, selectedKind: 'gate' },
 };
+
+export const FogOfWarZones: Story = {
+  args: { overview: false, zoomScale: 0.28, showVectors: false, selectedKind: 'none' },
+};

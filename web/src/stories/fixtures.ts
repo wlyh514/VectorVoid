@@ -429,6 +429,7 @@ export function createMockPlayerView(overrides?: {
       { id: 3, name: 'Helios', pos: { x: -1750, y: 2150 }, radius: 86, mu: 1180000, style: 'gold', is_pulsar: false, exposure_radius: 0, seed: 404, surveyed: false },
       { id: 4, name: 'Chronos Beacon', pos: { x: -1680, y: -420 }, radius: 70, mu: 1450000, style: 'pulsar', is_pulsar: true, exposure_radius: 1280, seed: 505, surveyed: true },
       { id: 5, name: 'Aether Pulsar', pos: { x: 420, y: 2350 }, radius: 66, mu: 1410000, style: 'pulsar', is_pulsar: true, exposure_radius: 1280, seed: 606, surveyed: true },
+      { id: 6, name: 'Lyra', pos: { x: 3560, y: -2320 }, radius: 82, mu: 1240000, style: 'gold', is_pulsar: false, exposure_radius: 0, seed: 707, surveyed: true },
     ],
     planets: [
       { id: 0, star_id: 0, name: 'Solis Vela', kind: 'habitable', pos: { x: 2010, y: -1340 }, radius: 14, orbit_range: 250, seed: 11, currently_visible: true },
@@ -436,6 +437,8 @@ export function createMockPlayerView(overrides?: {
       { id: 2, star_id: 0, name: 'Solis Enyo', kind: 'ringed', pos: { x: 2350, y: -640 }, radius: 22, orbit_range: 550, seed: 13, currently_visible: true },
       { id: 3, star_id: 1, name: 'Vela-X Rhea', kind: 'habitable', pos: { x: 1370, y: -860 }, radius: 15, orbit_range: 310, seed: 14, currently_visible: true },
       { id: 4, star_id: 1, name: 'Vela-X Ceres', kind: 'rocky', pos: { x: 860, y: -390 }, radius: 13, orbit_range: 390, seed: 15, currently_visible: false },
+      { id: 5, star_id: 6, name: 'Lyra Pallas', kind: 'habitable', pos: { x: 3780, y: -2140 }, radius: 15, orbit_range: 280, seed: 16, currently_visible: false },
+      { id: 6, star_id: 6, name: 'Lyra Kora', kind: 'ringed', pos: { x: 3250, y: -2650 }, radius: 21, orbit_range: 450, seed: 17, currently_visible: false },
     ],
     gates: [
       { id: 0, name: 'Gate Alpha', pos: { x: 960, y: -410 }, status: { state: 'activating', by_ship: 3, progress: 11.4 } },
