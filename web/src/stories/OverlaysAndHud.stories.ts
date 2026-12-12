@@ -1,10 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
 import { t } from '../i18n/index.ts';
+import { REMOTE_HOST_SHIP_ID } from '../kernel/types.ts';
 import type { ChartSelection } from '../protocol.ts';
 import { createAlertTray } from '../ui/alerts.ts';
 import { ti } from '../ui/icons.ts';
 import { formatSigned, renderContextInspector } from '../ui/panels.ts';
-import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
+import { createMockPlayerView, MOCK_CATALOG, MOCK_REMOTE_SESSION } from './fixtures.ts';
 
 const meta: Meta = {
   title: 'UI/HUD & Overlays',
@@ -25,6 +26,7 @@ export const TopRibbonStates: StoryObj = {
         wall: '1840 km',
         alert: false,
         civs: '5/6',
+        remoteShipId: null,
       },
       {
         critical: true,
@@ -33,11 +35,13 @@ export const TopRibbonStates: StoryObj = {
         wall: '210 km',
         alert: true,
         civs: '3/6',
+        remoteShipId: MOCK_REMOTE_SESSION.guestShipId,
       },
     ];
 
     for (const v of variants) {
       const view = createMockPlayerView({ criticalHull: v.critical, lowFuel: v.critical });
+      const guest = v.remoteShipId !== null && v.remoteShipId !== REMOTE_HOST_SHIP_ID;
       const s = view.self_ship;
       const hullPct = Math.round((s.hp / s.max_hp) * 100);
       const wrap = document.createElement('div');
@@ -92,11 +96,11 @@ export const TopRibbonStates: StoryObj = {
             <div class="clock-cluster" data-phase="${v.phase}">
               <span class="status-lamp"></span>
               <span class="clock-text">${v.clock}</span>
-              <button class="clock-pause-btn" type="button">
+              <button class="clock-pause-btn" type="button" ${guest ? `disabled title="${t('kernel.host_only')}"` : ''}>
                 ${ti(v.phase === 'paused' ? 'player-play' : 'player-pause', { size: 13 })}
               </button>
             </div>
-            <button class="pill-button icon-pill-btn" type="button">${ti('server', { size: 14 })}<span class="pill-btn-text">${t('kernel.local')}</span></button>
+            <button class="pill-button icon-pill-btn" type="button">${ti('server', { size: 14 })}<span class="pill-btn-text">${t(guest ? 'kernel.remote' : 'kernel.local')}</span></button>
             <button class="pill-button icon-pill-btn" type="button">${ti('message-language', { size: 14 })}<span>EN</span></button>
           </div>
         </header>
@@ -179,8 +183,11 @@ export const ContextInspectors: StoryObj = {
   },
 };
 
-export const SessionSetupModal: StoryObj = {
-  render: () => {
+export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'retryFailed' }> = {
+  args: { status: 'ready' },
+  argTypes: { status: { control: 'radio', options: ['ready', 'disconnected', 'retryFailed'] } },
+  render: ({ status }) => {
+    const retry = status !== 'ready';
     const stage = document.createElement('div');
     stage.className = 'sb-modal-stage';
     stage.innerHTML = `
@@ -196,7 +203,7 @@ export const SessionSetupModal: StoryObj = {
           </label>
           <label class="field">
             <span>${t('kernel.server_url')}</span>
-            <input type="text" value="ws://localhost:8787/ws" />
+            <input type="text" value="${MOCK_REMOTE_SESSION.url}" />
           </label>
           <label class="field">
             <span>${t('kernel.civ_name')}</span>
@@ -263,12 +270,13 @@ export const SessionSetupModal: StoryObj = {
               <input type="number" min="0" max="30" step="0.5" value="8.5" />
             </label>
           </div>
+          ${retry ? `<p class="form-error" role="alert">${t(status === 'disconnected' ? 'kernel.disconnected' : 'kernel.remote_error')} ${t('kernel.rejoin_note')}</p>` : ''}
         </div>
         <div class="modal-actions modal-actions-split">
           <button class="btn-secondary" type="button">${t('kernel.reset_defaults')}</button>
           <div class="modal-actions-right">
             <button class="btn-secondary" type="button">${t('kernel.cancel')}</button>
-            <button class="btn-primary" type="button">${t('kernel.launch')}</button>
+            <button class="btn-primary" type="button">${t(retry ? 'kernel.retry_join' : 'kernel.join')}</button>
           </div>
         </div>
       </div>
@@ -294,7 +302,7 @@ export const MatchEndModals: StoryObj = {
       <div class="modal-card" style="border-top-color: var(--danger)">
         <h2>${t('end.defeat_title')}</h2>
         <p>${t('end.defeat_wall')}</p>
-        <button class="btn-primary" type="button">${t('end.play_again')}</button>
+        <button class="btn-primary" type="button" disabled title="${t('kernel.host_only')}">${t('end.play_again')}</button>
       </div>
     `;
     return stage;

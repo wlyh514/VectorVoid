@@ -12,16 +12,16 @@ use prost::Message as _;
 use std::{
     net::SocketAddr,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::Mutex,
     time::{interval, timeout, MissedTickBehavior},
 };
-use vv_core::{GameWorld, MatchConfig, ShipId};
+use vv_core::{Command, GameWorld, MatchConfig, ShipId};
 use vv_server::{
     wire::{client_frame, server_frame, ClientFrame, ServerFrame, Welcome},
     StreamState,
@@ -31,9 +31,46 @@ struct Session {
     world: GameWorld,
     epoch: u32,
     occupied: Vec<bool>,
+    ticks: u64,
+    tick_ns: u64,
+    tick_overruns: u64,
+    views: u64,
+    view_ns: u64,
 }
 
-type Shared = Arc<Mutex<Session>>;
+struct Server {
+    session: Mutex<Session>,
+    started: Instant,
+    frames: AtomicU64,
+    bytes: AtomicU64,
+    resyncs: AtomicU64,
+}
+
+type Shared = Arc<Server>;
+
+async fn metrics(State(state): State<Shared>) -> axum::Json<serde_json::Value> {
+    let session = state.session.lock().await;
+    let clients = session
+        .occupied
+        .iter()
+        .filter(|&&occupied| occupied)
+        .count();
+    let (ticks, tick_ns, overruns) = (session.ticks, session.tick_ns, session.tick_overruns);
+    let (views, view_ns) = (session.views, session.view_ns);
+    drop(session);
+    axum::Json(serde_json::json!({
+        "uptime_seconds": state.started.elapsed().as_secs_f64(),
+        "clients": clients,
+        "simulation_steps_total": ticks,
+        "simulation_step_ns_total": tick_ns,
+        "simulation_overruns_total": overruns,
+        "views_total": views,
+        "view_build_ns_total": view_ns,
+        "state_frames_total": state.frames.load(Ordering::Relaxed),
+        "state_payload_bytes_total": state.bytes.load(Ordering::Relaxed),
+        "resync_requests_total": state.resyncs.load(Ordering::Relaxed),
+    }))
+}
 
 impl Session {
     fn claim(&mut self) -> Option<ShipId> {
@@ -70,21 +107,40 @@ impl Session {
 #[tokio::main]
 async fn main() {
     let world = GameWorld::new(MatchConfig::default());
-    let state = Arc::new(Mutex::new(Session {
-        occupied: vec![false; world.metas.len()],
-        world,
-        epoch: 1,
-    }));
+    let state = Arc::new(Server {
+        started: Instant::now(),
+        frames: AtomicU64::new(0),
+        bytes: AtomicU64::new(0),
+        resyncs: AtomicU64::new(0),
+        session: Mutex::new(Session {
+            occupied: vec![false; world.metas.len()],
+            world,
+            epoch: 1,
+            ticks: 0,
+            tick_ns: 0,
+            tick_overruns: 0,
+            views: 0,
+            view_ns: 0,
+        }),
+    });
     let sim_state = Arc::clone(&state);
     tokio::spawn(async move {
-        let mut ticker = interval(Duration::from_micros(16_667));
+        let budget = Duration::from_micros(16_667);
+        let mut ticker = interval(budget);
         loop {
             ticker.tick().await;
-            sim_state.lock().await.world.step_ticks(1);
+            let start = Instant::now();
+            let mut session = sim_state.session.lock().await;
+            session.world.step_ticks(1);
+            let elapsed = start.elapsed();
+            session.ticks += 1;
+            session.tick_ns += elapsed.as_nanos() as u64;
+            session.tick_overruns += u64::from(elapsed > budget);
         }
     });
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
+        .route("/metrics", get(metrics))
         .route("/ws", get(ws_handler))
         .with_state(state);
     let port = std::env::var("PORT")
@@ -97,12 +153,18 @@ async fn main() {
     axum::serve(listener, app).await.unwrap();
 }
 
+const PROTOCOL: &str = "vv.protobuf.v2";
+
 async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Shared>) -> impl IntoResponse {
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+    ws.protocols([PROTOCOL]).on_upgrade(move |socket| async move {
+        if socket.protocol().is_some() {
+            handle_socket(socket, state).await;
+        }
+    })
 }
 
 async fn handle_socket(mut socket: WebSocket, state: Shared) {
-    let assigned = state.lock().await.claim();
+    let assigned = state.session.lock().await.claim();
     let body = match assigned {
         Some(id) => server_frame::Body::Welcome(Welcome {
             ship_id: id.into(),
@@ -120,7 +182,7 @@ async fn handle_socket(mut socket: WebSocket, state: Shared) {
     if matches!(sent, Ok(Ok(()))) {
         serve_player(socket, &state, id).await;
     }
-    state.lock().await.occupied[id as usize] = false;
+    state.session.lock().await.occupied[id as usize] = false;
 }
 
 async fn serve_player(socket: WebSocket, state: &Shared, id: ShipId) {
@@ -135,18 +197,22 @@ async fn serve_player(socket: WebSocket, state: &Shared, id: ShipId) {
             timer.tick().await;
             let force = resync.swap(false, Ordering::Relaxed);
             let (epoch, view) = {
-                let session = state.lock().await;
-                (
-                    session.epoch,
-                    sampler.sample(&session.world, session.epoch, id),
-                )
+                let mut session = state.session.lock().await;
+                let start = Instant::now();
+                let view = sampler.sample(&session.world, session.epoch, id);
+                session.view_ns += start.elapsed().as_nanos() as u64;
+                session.views += 1;
+                (session.epoch, view)
             };
             let bytes = stream.encode(epoch, view.into(), force);
+            let size = bytes.len() as u64;
             // Sample again only after flushing. Never enqueue a chain of stale deltas.
             let send = sender.send(Message::Binary(bytes.into()));
             if !matches!(timeout(Duration::from_secs(5), send).await, Ok(Ok(()))) {
                 break;
             }
+            state.frames.fetch_add(1, Ordering::Relaxed);
+            state.bytes.fetch_add(size, Ordering::Relaxed);
         }
     };
     let incoming = async {
@@ -162,22 +228,31 @@ async fn serve_player(socket: WebSocket, state: &Shared, id: ShipId) {
             };
             match body {
                 Body::Join(join) => {
-                    let mut session = state.lock().await;
+                    let mut session = state.session.lock().await;
                     let meta = &mut session.world.metas[id as usize];
                     meta.name = join.name;
                     meta.color = join.color;
                 }
                 Body::ResetMatch(config) => {
+                    if id != 0 {
+                        continue;
+                    }
                     let Ok(config) = config.try_into() else { break };
-                    state.lock().await.reset(config);
+                    state.session.lock().await.reset(config);
                 }
                 Body::Command(command) => {
                     let Ok(command) = command.try_into() else {
                         break;
                     };
-                    state.lock().await.world.apply_command(id, command);
+                    if id != 0 && matches!(command, Command::SetPaused { .. }) {
+                        continue;
+                    }
+                    state.session.lock().await.world.apply_command(id, command);
                 }
-                Body::Resync(_) => resync.store(true, Ordering::Relaxed),
+                Body::Resync(_) => {
+                    state.resyncs.fetch_add(1, Ordering::Relaxed);
+                    resync.store(true, Ordering::Relaxed);
+                }
             }
         }
     };

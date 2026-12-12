@@ -16,8 +16,9 @@ class Socket extends EventTarget {
   readyState = 0;
   sent = [];
 
-  constructor() {
+  constructor(_url, protocol) {
     super();
+    this.protocol = protocol;
     Socket.last = this;
   }
 
@@ -53,8 +54,8 @@ const emptyView = {
   routePreview: {},
 };
 
-const welcome = (socket) => socket.server({
-  case: 'welcome', value: { shipId: 12, catalog: { facilitySlots: 16 } },
+const welcome = (socket, shipId = 12) => socket.server({
+  case: 'welcome', value: { shipId, catalog: { facilitySlots: 16 } },
 });
 const snapshot = (socket, epoch, seq, view = {}) => socket.server({
   case: 'snapshot', value: { epoch, seq, view: { ...emptyView, ...view } },
@@ -63,16 +64,41 @@ const delta = (socket, epoch, baseSeq, seq, patch) => socket.server({
   case: 'delta', value: { epoch, baseSeq, seq, patch },
 });
 
-async function connect(kernel) {
-  const pending = kernel.connect(config);
+async function connect(kernel, shipId = 12, onDisconnect) {
+  const pending = kernel.connect(config, onDisconnect);
   const socket = Socket.last;
+  assert.equal(socket.protocol, 'vv.protobuf.v2');
   socket.open();
-  welcome(socket);
+  welcome(socket, shipId);
   const session = await pending;
-  assert.equal(session.shipId, 12);
+  assert.equal(session.shipId, shipId);
   assert.equal(session.catalog.facility_slots, 16);
   return socket;
 }
+
+test('remote chart blends accepted deltas but snaps across full-snapshot stream discontinuities', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const kernel = new RemoteWsKernel('ws://localhost/ws');
+  t.after(() => kernel.disconnect());
+  const socket = await connect(kernel);
+  const publish = (epoch, seq, tick, x) => snapshot(socket, epoch, seq, {
+    tick, selfShip: { ...emptyView.selfShip, pos: { x } },
+  });
+
+  publish(2, 1, 1n, 0);
+  now += 50;
+  delta(socket, 2, 1, 2, { tick: 2n, selfShip: { pos: { x: 10 } } });
+  assert.equal(kernel.getLatestView().self_ship.pos.x, 10);
+  assert.equal(kernel.sampleChartView(now).self_ship.pos.x, 0);
+
+  now += 50;
+  publish(2, 4, 3n, 20);
+  assert.equal(kernel.sampleChartView(now).self_ship.pos.x, 20);
+  now += 50;
+  publish(3, 5, 4n, 30);
+  assert.equal(kernel.sampleChartView(now).self_ship.pos.x, 30);
+});
 
 test('remote delta applies keyed visibility, explicit order, and present empty replacements without mutating prior views', async (t) => {
   const kernel = new RemoteWsKernel('ws://localhost/ws');
@@ -110,15 +136,18 @@ test('remote waits for a fresh full snapshot after a baseline mismatch and ignor
   const ticks = [];
   kernel.onSnapshot((view) => ticks.push(view.tick));
   snapshot(socket, 8, 5, { tick: 10n });
+  assert.equal(kernel.sampleChartView(performance.now()).tick, 10);
   delta(socket, 7, 5, 6, { tick: 11n });
   delta(socket, 8, 7, 8, { tick: 12n });
   delta(socket, 8, 5, 6, { tick: 13n });
   snapshot(socket, 8, 4, { tick: 14n });
   assert.deepEqual(ticks, [10]);
+  assert.equal(kernel.sampleChartView(performance.now()), null);
   assert.deepEqual(socket.sent.map(({ case: kind }) => kind), ['join', 'resync']);
   assert.equal(socket.sent[1].value, true);
 
   snapshot(socket, 9, 1, { tick: 0n });
+  assert.equal(kernel.sampleChartView(performance.now()).tick, 0);
   delta(socket, 8, 8, 9, { tick: 15n });
   delta(socket, 9, 1, 2, { tick: 1n });
   assert.deepEqual(ticks, [10, 0, 1]);
@@ -170,7 +199,7 @@ test('remote isolates reconnects, including a handshake superseded before welcom
 test('remote sends typed commands and reset config without losing zero-valued presence', async (t) => {
   const kernel = new RemoteWsKernel('ws://localhost/ws');
   t.after(() => kernel.disconnect());
-  const socket = await connect(kernel);
+  const socket = await connect(kernel, 0);
   kernel.sendCommand({ type: 'set_target_ship', target_id: 0 });
   kernel.sendCommand({ type: 'set_target_ship', target_id: null });
   kernel.sendCommand({ type: 'set_route', stops: [{ kind: 'orbit_star', star_id: 0, radius: 15, direction: -1 }] });
@@ -182,4 +211,82 @@ test('remote sends typed commands and reset config without losing zero-valued pr
   assert.equal(socket.sent[4].value.seed, 42071n);
   assert.equal(socket.sent[4].value.gateCount, 0);
   assert.equal(socket.sent[4].value.pulsarCount, 0);
+});
+
+test('only ship zero can pause and reset, including after rejoining in a different slot', async (t) => {
+  const kernel = new RemoteWsKernel('ws://localhost/ws');
+  t.after(() => kernel.disconnect());
+  const host = await connect(kernel, 0);
+  kernel.sendCommand({ type: 'set_paused', paused: true });
+  assert.equal(host.sent[1].value.action.case, 'setPaused');
+
+  const guest = await connect(kernel, 1);
+  kernel.sendCommand({ type: 'set_paused', paused: false });
+  kernel.resetMatch(config);
+  kernel.sendCommand({ type: 'cut_thrust' });
+  assert.deepEqual(guest.sent.map(({ case: kind }) => kind), ['join', 'command']);
+  assert.equal(guest.sent[1].value.action.case, 'cutThrust');
+});
+
+test('failed joins reject, while unexpected live disconnects report once and clear both views', async (t) => {
+  const kernel = new RemoteWsKernel('ws://localhost/ws');
+  t.after(() => kernel.disconnect());
+  let disconnects = 0;
+  const onDisconnect = () => { disconnects += 1; };
+  const pending = kernel.connect(config, onDisconnect);
+  const offline = Socket.last;
+  offline.close();
+  await assert.rejects(pending, /Server closed connection/);
+  assert.equal(disconnects, 0);
+
+  const live = await connect(kernel, 12, onDisconnect);
+  snapshot(live, 1, 1, { tick: 5n });
+  live.dispatchEvent(new Event('error'));
+  live.close();
+  assert.equal(disconnects, 1);
+  assert.equal(kernel.getLatestView(), null);
+  assert.equal(kernel.sampleChartView(performance.now()), null);
+
+  const recovered = await connect(kernel, 3, onDisconnect);
+  snapshot(recovered, 1, 1, { tick: 8n });
+  live.close();
+  assert.equal(kernel.getLatestView().tick, 8);
+  kernel.disconnect();
+  assert.equal(disconnects, 1);
+});
+
+test('the state-stream watchdog allows background throttling but detects a foreground stall', async (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const elapse = (ms) => {
+    now += ms;
+    t.mock.timers.tick(ms);
+  };
+  const page = Object.assign(new EventTarget(), { hidden: false });
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: page });
+  const kernel = new RemoteWsKernel('ws://localhost/ws');
+  t.after(() => {
+    kernel.disconnect();
+    delete globalThis.document;
+  });
+  let disconnects = 0;
+  const socket = await connect(kernel, 12, () => { disconnects += 1; });
+
+  elapse(5000);
+  snapshot(socket, 1, 1);
+  elapse(1000);
+  assert.equal(disconnects, 0);
+  page.hidden = true;
+  page.dispatchEvent(new Event('visibilitychange'));
+  elapse(30000);
+  assert.equal(disconnects, 0);
+
+  page.hidden = false;
+  page.dispatchEvent(new Event('visibilitychange'));
+  elapse(5000);
+  assert.equal(disconnects, 0);
+  elapse(1000);
+  assert.equal(disconnects, 1);
+  assert.equal(kernel.getLatestView(), null);
 });

@@ -401,7 +401,7 @@ select:focus-visible {
   color: var(--text);
 }
 
-.clock-pause-btn:hover {
+.clock-pause-btn:hover:not(:disabled) {
   border-color: var(--brass);
   color: var(--brass);
 }
@@ -2446,8 +2446,14 @@ select:focus-visible {
   color: #071921;
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background: #72e0d6;
+}
+
+.clock-pause-btn:disabled,
+.btn-primary:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
 }
 
 .btn-secondary {

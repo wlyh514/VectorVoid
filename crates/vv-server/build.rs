@@ -28,6 +28,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
     }
+    for (message, fields) in [
+        ("OwnShipPatch", concat!(
+            "id name color pos vel thrust heading engine_power gravity drive_penalty net_accel ",
+            "alive extracted death_reason hp max_hp taking_wall_damage sensor_range resources caps ",
+            "population max_population active_ratio biomass_depleted slots weapon_cooldowns ",
+            "inventory factory_queue factory_progress rates completed_tech_mask tech_progress ",
+            "active_projects max_research_projects nav_mode cruise_speed route orbit_captured ",
+            "target_ship auto_engage drone_jamming",
+        )),
+        ("PlanetUpdate", "star_id name kind pos radius orbit_range seed currently_visible"),
+        ("ContactUpdate", "name color personality pos vel heading engine_power hp max_hp drone_jamming exposed_by_pulsar"),
+    ] {
+        for field in fields.split_ascii_whitespace() {
+            config.field_attribute(format!(".vv.{message}.{field}"), skip_none);
+        }
+    }
+    for message in ["PlanetsPatch", "ContactsPatch"] {
+        config.field_attribute(
+            format!(".vv.{message}.updates"),
+            "#[serde(skip_serializing_if = \"Vec::is_empty\")]",
+        );
+    }
 
     config.compile_protos(&["wire.proto"], &["."])?;
     Ok(())

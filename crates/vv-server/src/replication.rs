@@ -6,12 +6,38 @@ use crate::wire;
 pub fn diff(old: &wire::PlayerView, new: &wire::PlayerView) -> wire::ViewPatch {
     macro_rules! keyed {
         ($field:ident, $patch:ident) => {
-            diff_entities(&old.$field, &new.$field, |entity| entity.id).map(|changes| {
-                wire::$patch {
-                    upserts: changes.upserts,
-                    removals: changes.removals,
-                    order: changes.order,
-                }
+            diff_entities(
+                &old.$field,
+                &new.$field,
+                |entity| entity.id,
+                |upserts: &mut Vec<_>, _, after| upserts.push(after.clone()),
+            )
+            .map(|changes| wire::$patch {
+                upserts: changes.payload,
+                removals: changes.removals,
+                order: changes.order,
+            })
+        };
+    }
+    macro_rules! sparse {
+        ($field:ident, $patch:ident, $update:ident) => {
+            diff_entities(
+                &old.$field,
+                &new.$field,
+                |entity| entity.id,
+                |(upserts, updates): &mut (Vec<_>, Vec<_>), before, after| {
+                    if let Some(before) = before {
+                        updates.push($update(before, after));
+                    } else {
+                        upserts.push(after.clone());
+                    }
+                },
+            )
+            .map(|changes| wire::$patch {
+                upserts: changes.payload.0,
+                updates: changes.payload.1,
+                removals: changes.removals,
+                order: changes.order,
             })
         };
     }
@@ -25,11 +51,16 @@ pub fn diff(old: &wire::PlayerView, new: &wire::PlayerView) -> wire::ViewPatch {
         // These messages are always present in a view built from the core domain.
         match_state: replacement(&old.match_state, &new.match_state).flatten(),
         walls: replacement(&old.walls, &new.walls).flatten(),
-        self_ship: replacement(&old.self_ship, &new.self_ship).flatten(),
+        self_ship: old
+            .self_ship
+            .as_ref()
+            .zip(new.self_ship.as_ref())
+            .filter(|(before, after)| before != after)
+            .map(|(before, after)| own_ship_update(before, after)),
         stars: keyed!(stars, StarsPatch),
-        planets: keyed!(planets, PlanetsPatch),
+        planets: sparse!(planets, PlanetsPatch, planet_update),
         gates: keyed!(gates, GatesPatch),
-        contacts: keyed!(contacts, ContactsPatch),
+        contacts: sparse!(contacts, ContactsPatch, contact_update),
         mines: keyed!(mines, MinesPatch),
         tracers: keyed!(tracers, TracersPatch),
         debris: keyed!(debris, DebrisPatch),
@@ -45,52 +76,145 @@ fn replacement<T: Clone + PartialEq>(old: &T, new: &T) -> Option<T> {
     (old != new).then(|| new.clone())
 }
 
-struct EntityChanges<T> {
-    upserts: Vec<T>,
+fn own_ship_update(old: &wire::OwnShipView, new: &wire::OwnShipView) -> wire::OwnShipPatch {
+    use wire::own_ship_patch as patch;
+    macro_rules! changed {
+        ($field:ident) => {
+            replacement(&old.$field, &new.$field)
+        };
+        ($field:ident, $wrapper:ident) => {
+            changed!($field).map(|items| patch::$wrapper { items })
+        };
+    }
+    wire::OwnShipPatch {
+        id: changed!(id),
+        name: changed!(name),
+        color: changed!(color),
+        pos: changed!(pos).flatten(),
+        vel: changed!(vel).flatten(),
+        thrust: changed!(thrust).flatten(),
+        heading: changed!(heading),
+        engine_power: changed!(engine_power),
+        gravity: changed!(gravity).flatten(),
+        drive_penalty: changed!(drive_penalty).flatten(),
+        net_accel: changed!(net_accel).flatten(),
+        alive: changed!(alive),
+        extracted: changed!(extracted),
+        death_reason: changed!(death_reason).map(|value| patch::DeathReasonValue { value }),
+        hp: changed!(hp),
+        max_hp: changed!(max_hp),
+        taking_wall_damage: changed!(taking_wall_damage),
+        sensor_range: changed!(sensor_range),
+        resources: changed!(resources).flatten(),
+        caps: changed!(caps).flatten(),
+        population: changed!(population),
+        max_population: changed!(max_population),
+        active_ratio: changed!(active_ratio),
+        biomass_depleted: changed!(biomass_depleted),
+        slots: changed!(slots, Slots),
+        weapon_cooldowns: changed!(weapon_cooldowns, Doubles),
+        inventory: changed!(inventory, Inventory),
+        factory_queue: changed!(factory_queue, FactoryQueue),
+        factory_progress: changed!(factory_progress),
+        rates: changed!(rates).flatten(),
+        completed_tech_mask: changed!(completed_tech_mask),
+        tech_progress: changed!(tech_progress, Doubles),
+        active_projects: changed!(active_projects, ActiveProjects),
+        max_research_projects: changed!(max_research_projects),
+        nav_mode: changed!(nav_mode),
+        cruise_speed: changed!(cruise_speed),
+        route: changed!(route, Route),
+        orbit_captured: changed!(orbit_captured),
+        target_ship: changed!(target_ship).map(|value| patch::TargetShipValue { value }),
+        auto_engage: changed!(auto_engage),
+        drone_jamming: changed!(drone_jamming),
+    }
+}
+
+fn planet_update(old: &wire::PlanetView, new: &wire::PlanetView) -> wire::PlanetUpdate {
+    wire::PlanetUpdate {
+        id: new.id,
+        star_id: replacement(&old.star_id, &new.star_id),
+        name: replacement(&old.name, &new.name),
+        kind: replacement(&old.kind, &new.kind),
+        pos: replacement(&old.pos, &new.pos).flatten(),
+        radius: replacement(&old.radius, &new.radius),
+        orbit_range: replacement(&old.orbit_range, &new.orbit_range),
+        seed: replacement(&old.seed, &new.seed),
+        currently_visible: replacement(&old.currently_visible, &new.currently_visible),
+    }
+}
+
+fn contact_update(old: &wire::ContactShipView, new: &wire::ContactShipView) -> wire::ContactUpdate {
+    wire::ContactUpdate {
+        id: new.id,
+        name: replacement(&old.name, &new.name),
+        color: replacement(&old.color, &new.color),
+        personality: replacement(&old.personality, &new.personality)
+            .map(|value| wire::contact_update::PersonalityValue { value }),
+        pos: replacement(&old.pos, &new.pos).flatten(),
+        vel: replacement(&old.vel, &new.vel).flatten(),
+        heading: replacement(&old.heading, &new.heading),
+        engine_power: replacement(&old.engine_power, &new.engine_power),
+        hp: replacement(&old.hp, &new.hp),
+        max_hp: replacement(&old.max_hp, &new.max_hp),
+        drone_jamming: replacement(&old.drone_jamming, &new.drone_jamming),
+        exposed_by_pulsar: replacement(&old.exposed_by_pulsar, &new.exposed_by_pulsar),
+    }
+}
+
+struct EntityChanges<P> {
+    payload: P,
     removals: Vec<u32>,
     order: Option<wire::Order>,
 }
 
-fn diff_entities<T: Clone + PartialEq>(
+fn diff_entities<T: PartialEq, P: Default>(
     old: &[T],
     new: &[T],
     id: impl Fn(&T) -> u32,
-) -> Option<EntityChanges<T>> {
+    emit: impl Fn(&mut P, Option<&T>, &T),
+) -> Option<EntityChanges<P>> {
+    let mut payload = P::default();
     if old.len() == new.len() && old.iter().map(&id).eq(new.iter().map(&id)) {
-        let upserts: Vec<_> = old
-            .iter()
-            .zip(new)
-            .filter(|(before, after)| before != after)
-            .map(|(_, after)| after.clone())
-            .collect();
-        return (!upserts.is_empty()).then_some(EntityChanges {
-            upserts,
+        let mut changed = false;
+        for (before, after) in old.iter().zip(new) {
+            if before != after {
+                emit(&mut payload, Some(before), after);
+                changed = true;
+            }
+        }
+        return changed.then_some(EntityChanges {
+            payload,
             removals: Vec::new(),
             order: None,
         });
     }
 
-    let (upserts, removals) = if old.is_empty() || new.is_empty() {
-        (new.to_vec(), old.iter().map(&id).collect())
+    let removals = if old.is_empty() || new.is_empty() {
+        for after in new {
+            emit(&mut payload, None, after);
+        }
+        old.iter().map(&id).collect()
     } else {
         let mut before: HashMap<_, _> = old.iter().map(|item| (id(item), item)).collect();
-        let upserts = new
-            .iter()
-            .filter(|item| before.remove(&id(item)) != Some(*item))
-            .cloned()
-            .collect();
-        let removals = if before.is_empty() {
+        for after in new {
+            let prior = before.remove(&id(after));
+            if prior != Some(after) {
+                emit(&mut payload, prior, after);
+            }
+        }
+        if before.is_empty() {
             Vec::new()
         } else {
             old.iter()
                 .map(&id)
                 .filter(|key| before.contains_key(key))
                 .collect()
-        };
-        (upserts, removals)
+        }
     };
     Some(EntityChanges {
-        upserts,
+        payload,
         removals,
         order: Some(wire::Order {
             ids: new.iter().map(id).collect(),
@@ -138,10 +262,83 @@ mod tests {
             decoded,
             wire::ViewPatch {
                 time: Some(0.0),
-                self_ship: new.self_ship,
+                self_ship: Some(wire::OwnShipPatch {
+                    name: Some(String::new()),
+                    ..Default::default()
+                }),
                 events: Some(wire::Events { items: vec![] }),
                 ..Default::default()
             }
+        );
+    }
+
+    #[test]
+    fn ship_optionals_and_empty_lists_preserve_presence() {
+        let old_ship = wire::OwnShipView {
+            name: "Commander".into(),
+            alive: true,
+            hp: 1.0,
+            death_reason: Some(0),
+            route: vec![wire::RouteStop::default()],
+            ..Default::default()
+        };
+        let new_ship = wire::OwnShipView {
+            name: old_ship.name.clone(),
+            target_ship: Some(0),
+            ..Default::default()
+        };
+        let encoded = own_ship_update(&old_ship, &new_ship).encode_to_vec();
+        let decoded = wire::OwnShipPatch::decode(encoded.as_slice()).unwrap();
+        assert_eq!(
+            decoded,
+            wire::OwnShipPatch {
+                alive: Some(false),
+                hp: Some(0.0),
+                death_reason: Some(wire::own_ship_patch::DeathReasonValue { value: None }),
+                route: Some(wire::own_ship_patch::Route { items: vec![] }),
+                target_ship: Some(wire::own_ship_patch::TargetShipValue { value: Some(0) }),
+                ..Default::default()
+            }
+        );
+        let json = serde_json::to_value(decoded).unwrap();
+        assert!(json.get("name").is_none());
+        assert_eq!(json["hp"], 0.0);
+        assert_eq!(json["route"]["items"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn moving_planet_does_not_resend_static_fields_when_visibility_changes() {
+        let old = wire::PlayerView {
+            planets: vec![wire::PlanetView {
+                id: 5,
+                star_id: 6,
+                name: "Ringed world".into(),
+                kind: 2,
+                pos: Some(wire::Vec2 { x: 40.0, y: 1.0 }),
+                radius: 3.0,
+                orbit_range: 40.0,
+                seed: 90,
+                currently_visible: true,
+            }],
+            ..Default::default()
+        };
+        let mut new = old.clone();
+        new.planets[0].pos = Some(wire::Vec2::default());
+        new.planets[0].currently_visible = false;
+
+        let encoded = diff(&old, &new).encode_to_vec();
+        let decoded = wire::ViewPatch::decode(encoded.as_slice()).unwrap();
+        assert_eq!(
+            decoded.planets,
+            Some(wire::PlanetsPatch {
+                updates: vec![wire::PlanetUpdate {
+                    id: 5,
+                    pos: Some(wire::Vec2::default()),
+                    currently_visible: Some(false),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
         );
     }
 
@@ -158,7 +355,12 @@ mod tests {
         assert_eq!(
             diff(&old, &new).contacts,
             Some(wire::ContactsPatch {
-                upserts: vec![contact(1, "after")],
+                upserts: vec![],
+                updates: vec![wire::ContactUpdate {
+                    id: 1,
+                    name: Some("after".into()),
+                    ..Default::default()
+                }],
                 removals: vec![],
                 order: None,
             })
@@ -188,7 +390,12 @@ mod tests {
         assert_eq!(
             diff(&old, &new).contacts,
             Some(wire::ContactsPatch {
-                upserts: vec![contact(0, "arriving"), contact(1, "after")],
+                upserts: vec![contact(0, "arriving")],
+                updates: vec![wire::ContactUpdate {
+                    id: 1,
+                    name: Some("after".into()),
+                    ..Default::default()
+                }],
                 removals: vec![2, 4],
                 order: Some(wire::Order { ids: vec![3, 0, 1] }),
             })
@@ -214,6 +421,7 @@ mod tests {
             wire::ViewPatch {
                 contacts: Some(wire::ContactsPatch {
                     upserts: vec![],
+                    updates: vec![],
                     removals: vec![],
                     order: Some(wire::Order { ids: vec![2, 1] }),
                 }),

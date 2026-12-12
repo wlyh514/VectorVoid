@@ -127,7 +127,7 @@ message ViewPatch {
   optional double map_half_size = 5;
   MatchState match_state = 6;
   DeathWalls walls = 7;
-  OwnShipView self_ship = 8;
+  OwnShipPatch self_ship = 8;
   StarsPatch stars = 9;
   PlanetsPatch planets = 10;
   GatesPatch gates = 11;
@@ -142,6 +142,8 @@ message ViewPatch {
 
 // If order is absent, preserve surviving IDs' order and append new upserts in
 // their received order. If present, order gives the full resulting ID sequence.
+// For sparse patches, upserts supply full newly visible entities and updates
+// modify surviving entities by ID.
 message Order { repeated uint32 ids = 1; }
 message StarsPatch {
   repeated StarView upserts = 1;
@@ -152,6 +154,7 @@ message PlanetsPatch {
   repeated PlanetView upserts = 1;
   repeated uint32 removals = 2;
   Order order = 3;
+  repeated PlanetUpdate updates = 4;
 }
 message GatesPatch {
   repeated WarpGateView upserts = 1;
@@ -162,6 +165,7 @@ message ContactsPatch {
   repeated ContactShipView upserts = 1;
   repeated uint32 removals = 2;
   Order order = 3;
+  repeated ContactUpdate updates = 4;
 }
 message MinesPatch {
   repeated MineView upserts = 1;
@@ -253,6 +257,61 @@ message OwnShipView {
   optional uint32 target_ship = 39;
   bool auto_engage = 40;
   double drone_jamming = 41;
+}
+
+// Omission preserves the prior field. List messages replace the whole list,
+// including when empty. A present nullable wrapper with no value clears it.
+message OwnShipPatch {
+  message Slots { repeated FacilitySlot items = 1; }
+  message Doubles { repeated double items = 1; }
+  message Inventory { repeated ModuleItem items = 1; }
+  message FactoryQueue { repeated BlueprintId items = 1; }
+  message ActiveProjects { repeated TechId items = 1; }
+  message Route { repeated RouteStop items = 1; }
+  message DeathReasonValue { optional DeathReason value = 1; }
+  message TargetShipValue { optional uint32 value = 1; }
+
+  optional uint32 id = 1;
+  optional string name = 2;
+  optional string color = 3;
+  Vec2 pos = 4;
+  Vec2 vel = 5;
+  Vec2 thrust = 6;
+  optional double heading = 7;
+  optional double engine_power = 8;
+  Vec2 gravity = 9;
+  Vec2 drive_penalty = 10;
+  Vec2 net_accel = 11;
+  optional bool alive = 12;
+  optional bool extracted = 13;
+  DeathReasonValue death_reason = 14;
+  optional double hp = 15;
+  optional double max_hp = 16;
+  optional bool taking_wall_damage = 17;
+  optional double sensor_range = 18;
+  ResourcePool resources = 19;
+  ResourcePool caps = 20;
+  optional double population = 21;
+  optional double max_population = 22;
+  optional double active_ratio = 23;
+  optional bool biomass_depleted = 24;
+  Slots slots = 25;
+  Doubles weapon_cooldowns = 26;
+  Inventory inventory = 27;
+  FactoryQueue factory_queue = 28;
+  optional double factory_progress = 29;
+  EconomyRates rates = 30;
+  optional uint32 completed_tech_mask = 31;
+  Doubles tech_progress = 32;
+  ActiveProjects active_projects = 33;
+  optional uint32 max_research_projects = 34;
+  optional NavMode nav_mode = 35;
+  optional double cruise_speed = 36;
+  Route route = 37;
+  optional bool orbit_captured = 38;
+  TargetShipValue target_ship = 39;
+  optional bool auto_engage = 40;
+  optional double drone_jamming = 41;
 }
 
 message ModuleItem {
@@ -360,6 +419,18 @@ message PlanetView {
   bool currently_visible = 9;
 }
 
+message PlanetUpdate {
+  uint32 id = 1;
+  optional uint32 star_id = 2;
+  optional string name = 3;
+  optional PlanetKind kind = 4;
+  Vec2 pos = 5;
+  optional double radius = 6;
+  optional double orbit_range = 7;
+  optional uint32 seed = 8;
+  optional bool currently_visible = 9;
+}
+
 message WarpGateView {
   uint32 id = 1;
   string name = 2;
@@ -390,6 +461,23 @@ message ContactShipView {
   double max_hp = 10;
   double drone_jamming = 11;
   bool exposed_by_pulsar = 12;
+}
+
+message ContactUpdate {
+  message PersonalityValue { optional AiPersonality value = 1; }
+
+  uint32 id = 1;
+  optional string name = 2;
+  optional string color = 3;
+  PersonalityValue personality = 4;
+  Vec2 pos = 5;
+  Vec2 vel = 6;
+  optional double heading = 7;
+  optional double engine_power = 8;
+  optional double hp = 9;
+  optional double max_hp = 10;
+  optional double drone_jamming = 11;
+  optional bool exposed_by_pulsar = 12;
 }
 
 message MineView {

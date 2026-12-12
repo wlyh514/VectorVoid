@@ -2,11 +2,7 @@ import type { Command, MatchConfig, PlayerView, StaticCatalog } from '../protoco
 
 export type KernelMode = 'wasm' | 'remote';
 
-export type KernelStatus =
-  | { readonly state: 'disconnected' }
-  | { readonly state: 'connecting' }
-  | { readonly state: 'ready'; readonly mode: KernelMode; readonly shipId: number }
-  | { readonly state: 'error'; readonly message: string };
+export const REMOTE_HOST_SHIP_ID = 0;
 
 export interface GameKernel {
   readonly mode: KernelMode;

@@ -13,7 +13,7 @@ import {
   type MessageKey,
 } from './i18n/index.ts';
 import { RemoteWsKernel } from './kernel/remoteKernel.ts';
-import type { GameKernel, KernelMode } from './kernel/types.ts';
+import { REMOTE_HOST_SHIP_ID, type KernelMode } from './kernel/types.ts';
 import { WasmKernel } from './kernel/wasmKernel.ts';
 import type {
   ChartSelection,
@@ -78,11 +78,19 @@ const cfgWallSpeed = $<HTMLInputElement>('cfg-wall-speed');
 const cfgYps = $<HTMLInputElement>('cfg-yps');
 const cfgYpsVal = $<HTMLElement>('cfg-yps-val');
 const cfgError = $<HTMLElement>('cfg-error');
+const cfgLaunch = $<HTMLButtonElement>('cfg-launch');
+const pauseButton = $<HTMLButtonElement>('pause-btn');
+const playAgainButton = $<HTMLButtonElement>('play-again-btn');
 
-let kernel: GameKernel | null = null;
+let kernel: WasmKernel | RemoteWsKernel | null = null;
+let shipId: number | null = null;
 let catalog: StaticCatalog | null = null;
 let latestView: PlayerView | null = null;
+let lastHudView: PlayerView | null = null;
 let unsubSnapshot: (() => void) | null = null;
+let sessionState:
+  | { kind: 'idle' | 'connecting' | 'disconnected' | 'remote-failed' }
+  | { kind: 'local-failed'; message: string } = { kind: 'idle' };
 
 let selectedSlot: number | null = null;
 let resourceFocus: ResourceFocus = 'all';
@@ -112,18 +120,29 @@ function getUiState(): PanelUiState {
   };
 }
 
+function canControlMatch(): boolean {
+  return kernel?.mode === 'wasm' || (kernel?.mode === 'remote' && shipId === REMOTE_HOST_SHIP_ID);
+}
+
+function togglePause(): void {
+  if (latestView && canControlMatch()) {
+    sendCommand({ type: 'set_paused', paused: latestView.match_state.phase !== 'paused' });
+  }
+}
+
 function sendCommand(cmd: Command): void {
-  const prevNavMode = latestView?.self_ship.nav_mode;
-  kernel?.sendCommand(cmd);
+  if (!kernel || !latestView) return;
+  const prevNavMode = latestView.self_ship.nav_mode;
+  kernel.sendCommand(cmd);
   if (cmd.type === 'set_manual_thrust') {
-    if (kernel?.mode === 'remote') {
-      if (prevNavMode !== undefined && prevNavMode !== 'manual') refreshOnNextSnapshot = true;
-    } else if (latestView && latestView.self_ship.nav_mode !== prevNavMode) {
+    if (kernel.mode === 'remote') {
+      if (prevNavMode !== 'manual') refreshOnNextSnapshot = true;
+    } else if (latestView.self_ship.nav_mode !== prevNavMode) {
       forceRefreshPanels();
     }
     return;
   }
-  if (kernel?.mode === 'remote') {
+  if (kernel.mode === 'remote') {
     refreshOnNextSnapshot = true;
     return;
   }
@@ -208,15 +227,32 @@ function applyStaticTranslations(): void {
     if (key) el.title = t(key);
   });
   $('locale-label').textContent = getLocale() === 'en' ? 'EN' : '中文';
-  $('kernel-label').textContent =
-    lastKernelMode === 'wasm' ? t('kernel.local') : t('kernel.remote');
-  setIconSlot(
-    $('kernel-icon-slot'),
-    'server',
-    14,
-    lastKernelMode === 'wasm' ? '#4fd1c5' : '#b38cf7',
-  );
+  renderSessionState();
   winMgr.refreshLabels();
+}
+
+function renderSessionState(): void {
+  const retry = sessionState.kind === 'disconnected' || sessionState.kind === 'remote-failed';
+  const modeLabel = lastKernelMode === 'wasm' ? t('kernel.local') : t('kernel.remote');
+  const kernelLabel = retry ? t('kernel.reconnect') : modeLabel;
+  $('kernel-label').textContent = kernelLabel;
+  $('kernel-btn').title = retry ? kernelLabel : t('kernel.connect_title');
+  setIconSlot($('kernel-icon-slot'), 'server', 14, lastKernelMode === 'wasm' ? '#4fd1c5' : '#b38cf7');
+  cfgLaunch.disabled = sessionState.kind === 'connecting';
+  cfgLaunch.textContent =
+    sessionState.kind === 'connecting' ? t('kernel.connecting')
+      : cfgMode.value !== 'remote' ? t('kernel.launch')
+      : retry ? t('kernel.retry_join') : t('kernel.join');
+  const message = sessionState.kind === 'disconnected' ? t('kernel.disconnected')
+    : sessionState.kind === 'remote-failed' ? t('kernel.remote_error')
+    : sessionState.kind === 'local-failed' ? t('kernel.error', { msg: sessionState.message })
+    : '';
+  cfgError.hidden = !message;
+  cfgError.textContent = retry ? `${message} ${t('kernel.rejoin_note')}` : message;
+  if (!latestView) {
+    pauseButton.disabled = true;
+    playAgainButton.disabled = true;
+  }
 }
 
 function forceRefreshPanels(): void {
@@ -230,6 +266,7 @@ function forceRefreshPanels(): void {
 }
 
 function updateHud(view: PlayerView): void {
+  lastHudView = view;
   const s = view.self_ship;
 
   const yps = view.years_per_second;
@@ -279,7 +316,13 @@ function updateHud(view: PlayerView): void {
     13,
     isPaused ? '#5ce0a0' : '#e6b85c',
   );
-  $('pause-btn').title = `${isPaused ? t('action.resume') : t('action.pause')} (Space)`;
+  const canControl = canControlMatch();
+  const pauseLabel = canControl ? (isPaused ? t('action.resume') : t('action.pause')) : t('kernel.host_only');
+  pauseButton.disabled = !canControl;
+  pauseButton.title = canControl ? `${pauseLabel} (Space)` : pauseLabel;
+  pauseButton.setAttribute('aria-label', pauseLabel);
+  playAgainButton.disabled = !canControl;
+  playAgainButton.title = canControl ? '' : t('kernel.host_only');
 
   // Nearest star badge + live activity indicator
   let nearestStar = view.stars[0];
@@ -418,29 +461,66 @@ function populateConfigForm(mode: KernelMode, remoteUrl: string, cfg: MatchConfi
   cfgWallSpeed.value = String(cfg.wall_close_speed);
   cfgYps.value = String(cfg.years_per_second);
   updateConfigReadouts();
+  renderSessionState();
 }
 
-async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: string): Promise<void> {
-  cfgError.hidden = true;
+function clearSession(): void {
   unsubSnapshot?.();
+  unsubSnapshot = null;
   kernel?.disconnect();
-
-  const nextKernel: GameKernel =
-    mode === 'wasm' ? new WasmKernel('./vv_wasm.wasm') : new RemoteWsKernel(remoteUrl);
-  const res = await nextKernel.connect(config);
-
-  kernel = nextKernel;
-  catalog = res.catalog;
-  lastKernelMode = mode;
-  lastConfig = config;
-  lastRemoteUrl = remoteUrl;
-  saveStoredSessionSettings({ mode, remoteUrl, config });
+  kernel = null;
+  shipId = null;
+  catalog = null;
+  latestView = null;
+  lastHudView = null;
   selection = { kind: 'none' };
   selectedSlot = null;
   alertTray.resetDismissed();
   activePanelPointer = false;
   refreshOnNextSnapshot = false;
+  simAccum = 0;
+  heldKeys.clear();
+  dragMode = 'none';
+  endOverlay.hidden = true;
+}
 
+function openSessionModal(): void {
+  populateConfigForm(lastKernelMode, lastRemoteUrl, lastConfig);
+  sessionModal.hidden = false;
+}
+
+async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: string): Promise<void> {
+  if (sessionState.kind === 'connecting') return;
+  clearSession();
+  lastKernelMode = mode;
+  lastConfig = config;
+  lastRemoteUrl = remoteUrl;
+  sessionState = { kind: 'connecting' };
+  renderSessionState();
+
+  const nextKernel = mode === 'wasm' ? new WasmKernel() : new RemoteWsKernel(remoteUrl);
+  let res;
+  try {
+    res = nextKernel.mode === 'wasm' ? await nextKernel.connect(config)
+      : await nextKernel.connect(config, () => {
+        clearSession();
+        sessionState = { kind: 'disconnected' };
+        openSessionModal();
+      });
+  } catch (err) {
+    sessionState = mode === 'remote' ? { kind: 'remote-failed' }
+      : { kind: 'local-failed', message: err instanceof Error ? err.message : String(err) };
+    if (sessionModal.hidden) openSessionModal();
+    else renderSessionState();
+    return;
+  }
+
+  kernel = nextKernel;
+  shipId = res.shipId;
+  catalog = res.catalog;
+  sessionState = { kind: 'idle' };
+  sessionModal.hidden = true;
+  saveStoredSessionSettings({ mode, remoteUrl, config });
   unsubSnapshot = kernel.onSnapshot((view) => {
     latestView = view;
     if (refreshOnNextSnapshot && !activePanelPointer) {
@@ -450,7 +530,7 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
   });
   latestView = kernel.getLatestView();
   chart.centerOnShip();
-  applyStaticTranslations();
+  renderSessionState();
   forceRefreshPanels();
 }
 
@@ -500,20 +580,12 @@ onLocaleChange(() => {
   forceRefreshPanels();
 });
 
-$('pause-btn').addEventListener('click', () => {
-  if (!latestView) return;
-  const paused = latestView.match_state.phase !== 'paused';
-  sendCommand({ type: 'set_paused', paused });
-});
-
-$('kernel-btn').addEventListener('click', () => {
-  populateConfigForm(lastKernelMode, lastRemoteUrl, lastConfig);
-  cfgError.hidden = true;
-  sessionModal.hidden = false;
-});
+pauseButton.addEventListener('click', togglePause);
+$('kernel-btn').addEventListener('click', openSessionModal);
 
 cfgMode.addEventListener('change', () => {
   cfgUrlRow.hidden = cfgMode.value !== 'remote';
+  renderSessionState();
 });
 
 for (const input of [cfgMapSize, cfgStarDensity, cfgPlanetRarity, cfgYps]) {
@@ -536,7 +608,7 @@ $('cfg-cancel').addEventListener('click', () => {
   sessionModal.hidden = true;
 });
 
-$('cfg-launch').addEventListener('click', async () => {
+cfgLaunch.addEventListener('click', () => {
   const mode = cfgMode.value === 'remote' ? 'remote' : 'wasm';
   const cfg = sanitizeMatchConfig({
     seed: Number(cfgSeed.value),
@@ -552,31 +624,18 @@ $('cfg-launch').addEventListener('click', async () => {
     years_per_second: Number(cfgYps.value),
   });
   const remoteUrl = cfgUrl.value.trim() || 'ws://localhost:8787/ws';
-  const btn = $<HTMLButtonElement>('cfg-launch');
-  btn.disabled = true;
-  btn.textContent = t('kernel.connecting');
-  try {
-    await startSession(mode, cfg, remoteUrl);
-    sessionModal.hidden = true;
-  } catch (err) {
-    cfgError.textContent = t('kernel.error', {
-      msg: err instanceof Error ? err.message : String(err),
-    });
-    cfgError.hidden = false;
-  } finally {
-    btn.disabled = false;
-    btn.textContent = t('kernel.launch');
-  }
+  void startSession(mode, cfg, remoteUrl);
 });
 
-$('play-again-btn').addEventListener('click', () => {
+playAgainButton.addEventListener('click', () => {
+  if (!kernel || !latestView || !canControlMatch()) return;
   const nextCfg: MatchConfig = {
     ...lastConfig,
     seed: Math.floor(Math.random() * 900000) + 10000,
   };
   lastConfig = nextCfg;
   saveStoredSessionSettings({ mode: lastKernelMode, remoteUrl: lastRemoteUrl, config: nextCfg });
-  kernel?.resetMatch(nextCfg);
+  kernel.resetMatch(nextCfg);
   selection = { kind: 'none' };
   chart.centerOnShip();
   forceRefreshPanels();
@@ -697,6 +756,7 @@ window.addEventListener('keydown', (e) => {
     }
     return;
   }
+  if (!sessionModal.hidden) return;
   if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key >= '1' && e.key <= '6') {
     const idx = Number(e.key) - 1;
     const winId = WINDOW_ORDER[idx];
@@ -704,10 +764,9 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.code === 'Space') {
+    if (e.target instanceof HTMLButtonElement) return;
     e.preventDefault();
-    if (latestView) {
-      sendCommand({ type: 'set_paused', paused: latestView.match_state.phase !== 'paused' });
-    }
+    togglePause();
     return;
   }
   if (e.code === 'KeyX') {
@@ -772,8 +831,9 @@ function frame(now: number): void {
   }
 
   if (latestView) {
-    chart.draw(latestView, selection, showVectors, dt);
-    updateHud(latestView);
+    const chartView = kernel?.mode === 'remote' ? kernel.sampleChartView(now) ?? latestView : latestView;
+    chart.draw(chartView, selection, showVectors, dt);
+    if (kernel?.mode !== 'remote' || latestView !== lastHudView) updateHud(latestView);
     if (catalog && !activePanelPointer && now - lastPanelRenderAt >= PANEL_REFRESH_MS) {
       winMgr.renderOpenWindows(latestView, catalog, getUiState());
       winMgr.syncDockBadges(latestView);
@@ -788,19 +848,11 @@ function frame(now: number): void {
   requestAnimationFrame(frame);
 }
 
-// Boot immediately into single-player Local WASM match!
+// Boot the saved session; the frame loop must also run after a failed initial connection.
 hydrateTablerIcons(document);
 applyStaticTranslations();
 if (import.meta.env.DEV) {
   void import('./dev/agentation.ts').then(({ mountAgentation }) => mountAgentation());
 }
-startSession(lastKernelMode, lastConfig, lastRemoteUrl)
-  .then(() => {
-    requestAnimationFrame(frame);
-  })
-  .catch((err) => {
-    populateConfigForm(lastKernelMode, lastRemoteUrl, lastConfig);
-    cfgError.textContent = String(err);
-    cfgError.hidden = false;
-    sessionModal.hidden = false;
-  });
+void startSession(lastKernelMode, lastConfig, lastRemoteUrl);
+requestAnimationFrame(frame);

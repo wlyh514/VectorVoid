@@ -34,8 +34,12 @@ cargo run -p vv-server
 # Listens on ws://0.0.0.0:8787/ws — select "Local WASM" in the top bar to switch to Multiplayer.
 ```
 
-Deploy the web client and server together; old JSON WebSocket clients are incompatible.
+Deploy the web client and server together. Both must negotiate the `vv.protobuf.v2` WebSocket subprotocol; earlier patch and JSON clients are incompatible.
 Each player gets a visibility-filtered snapshot, then 20 Hz patches against the last sent view. A match reset or a requested resync sends a full snapshot. Route previews refresh at 5 Hz during steady flight and on navigation changes.
+
+Connect the host first. The player in slot 0 controls pause and match reset. Disconnecting frees a slot; rejoining takes the first available slot, not necessarily the original ship. This is a trusted-network lobby, not an authenticated account system.
+
+For playtests, run `cargo run --release -p vv-server`. `curl http://localhost:8787/metrics` reports current connections and cumulative timings, update counts, payload bytes and resync requests since startup. For two readings, divide the change in `state_payload_bytes_total` by elapsed seconds and multiply by `8 / 1_000_000` for aggregate outbound Mbps, excluding transport overhead. `simulation_overruns_total` counts steps that exceed the 60 Hz budget including time waiting for the world lock.
 
 `crates/vv-server/wire.proto` defines the multiplayer protocol. Cargo generates Rust bindings at build time. After changing the schema, run `pnpm --dir web generate:wire` and include the updated TypeScript bindings.
 

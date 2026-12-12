@@ -6,6 +6,11 @@ import type {
   TechSpec,
 } from '../protocol.ts';
 
+export const MOCK_REMOTE_SESSION = {
+  url: 'ws://localhost:8787/ws',
+  guestShipId: 1,
+};
+
 export const MOCK_BLUEPRINTS: readonly BlueprintSpec[] = [
   {
     id: 'habitat_module',

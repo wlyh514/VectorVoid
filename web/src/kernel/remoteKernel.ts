@@ -1,8 +1,11 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from '@bufbuild/protobuf';
 import type { Command, MatchConfig, PlayerView, StaticCatalog } from '../protocol.ts';
-import type { GameKernel } from './types.ts';
+import { RenderInterpolator } from '../render/interpolation.ts';
+import { REMOTE_HOST_SHIP_ID, type GameKernel } from './types.ts';
 import { applyViewPatch, fromCatalog, fromPlayerView, toCommand, toMatchConfig } from './remoteProtocol.ts';
 import { ClientFrameSchema, ServerFrameSchema, type Delta, type Snapshot } from './wire_pb.ts';
+
+const CONNECTION_TIMEOUT_MS = 6000;
 
 interface Baseline {
   readonly epoch: number;
@@ -13,7 +16,10 @@ interface Baseline {
 interface Connection {
   readonly socket: WebSocket;
   readonly fail: (error: Error) => void;
-  ready: boolean;
+  readonly dispose: () => void;
+  readonly onDisconnect: (() => void) | undefined;
+  shipId: number | null;
+  lastPublicationAt: number;
   baseline: Baseline | null;
   resyncPending: boolean;
 }
@@ -34,29 +40,50 @@ export class RemoteWsKernel implements GameKernel {
   readonly mode = 'remote' as const;
   private readonly url: string;
   private connection: Connection | null = null;
+  private readonly interpolation = new RenderInterpolator();
   private readonly listeners = new Set<(view: PlayerView) => void>();
 
   constructor(url: string) {
     this.url = url;
   }
 
-  connect(config: MatchConfig): Promise<{ shipId: number; catalog: StaticCatalog }> {
+  connect(config: MatchConfig, onDisconnect?: () => void): Promise<{ shipId: number; catalog: StaticCatalog }> {
     this.disconnect();
     return new Promise((resolve, reject) => {
-      const socket = new WebSocket(this.url);
+      const socket = new WebSocket(this.url, 'vv.protobuf.v2');
       socket.binaryType = 'arraybuffer';
+      const page = typeof document === 'undefined' ? null : document;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const checkTimeout = () => {
+        if (page?.hidden) return;
+        const remaining = CONNECTION_TIMEOUT_MS - (performance.now() - connection.lastPublicationAt);
+        if (remaining > 0) timer = setTimeout(checkTimeout, remaining);
+        else this.close(connection, new Error(connection.shipId === null
+          ? 'Connection timed out' : 'Server state stream timed out'));
+      };
+      const onVisibilityChange = () => {
+        clearTimeout(timer);
+        if (page?.hidden) return;
+        // Background timer throttling is not evidence of a stalled connection.
+        connection.lastPublicationAt = performance.now();
+        timer = setTimeout(checkTimeout, CONNECTION_TIMEOUT_MS);
+      };
       const connection: Connection = {
         socket,
-        ready: false,
+        onDisconnect,
+        shipId: null,
         baseline: null,
         resyncPending: false,
-        fail: (error) => {
+        lastPublicationAt: performance.now(),
+        fail: reject,
+        dispose: () => {
           clearTimeout(timer);
-          reject(error);
+          page?.removeEventListener('visibilitychange', onVisibilityChange);
         },
       };
       this.connection = connection;
-      const timer = setTimeout(() => this.close(connection, new Error('Connection timed out')), 6000);
+      page?.addEventListener('visibilitychange', onVisibilityChange);
+      onVisibilityChange();
 
       socket.addEventListener('open', () => {
         if (this.connection !== connection) return;
@@ -70,15 +97,15 @@ export class RemoteWsKernel implements GameKernel {
         } catch {
           return;
         }
-        if (!connection.ready) {
+        if (connection.shipId === null) {
           if (body.case === 'error') {
             this.close(connection, new Error(body.value));
           } else if (body.case === 'welcome') {
             try {
               if (!body.value.catalog) throw new Error('Server welcome did not include a catalog');
               const catalog = fromCatalog(body.value.catalog);
-              clearTimeout(timer);
-              connection.ready = true;
+              connection.lastPublicationAt = performance.now();
+              connection.shipId = body.value.shipId;
               resolve({ shipId: body.value.shipId, catalog });
             } catch (error) {
               this.close(connection, error instanceof Error ? error : new Error(String(error)));
@@ -95,16 +122,20 @@ export class RemoteWsKernel implements GameKernel {
     });
   }
 
-  private close(connection: Connection, error: Error): void {
+  private close(connection: Connection, error: Error, intentional = false): void {
     if (this.connection !== connection) return;
     this.connection = null;
-    if (!connection.ready) connection.fail(error);
+    connection.dispose();
+    this.interpolation.reset();
+    if (connection.shipId === null) connection.fail(error);
     connection.socket.close();
+    if (connection.shipId !== null && !intentional) connection.onDisconnect?.();
   }
 
   private resync(connection: Connection): void {
     if (connection.resyncPending) return;
     connection.resyncPending = true;
+    this.interpolation.reset();
     send(connection.socket, { body: { case: 'resync', value: true } });
   }
 
@@ -123,6 +154,10 @@ export class RemoteWsKernel implements GameKernel {
     } catch {
       this.resync(connection);
       return;
+    }
+    if (connection.resyncPending || (previous &&
+        (epoch !== previous.epoch || seq !== ((previous.seq + 1) >>> 0)))) {
+      this.interpolation.reset();
     }
     connection.resyncPending = false;
     this.publish(connection, { epoch, seq, view: mapped });
@@ -150,6 +185,8 @@ export class RemoteWsKernel implements GameKernel {
 
   private publish(connection: Connection, baseline: Baseline): void {
     connection.baseline = baseline;
+    connection.lastPublicationAt = performance.now();
+    this.interpolation.push(baseline.view, connection.lastPublicationAt);
     for (const listener of this.listeners) {
       if (this.connection !== connection) break;
       listener(baseline.view);
@@ -162,16 +199,25 @@ export class RemoteWsKernel implements GameKernel {
 
   sendCommand(cmd: Command): void {
     const connection = this.connection;
-    if (connection?.ready) send(connection.socket, { body: { case: 'command', value: toCommand(cmd) } });
+    if (connection && connection.shipId !== null &&
+        (cmd.type !== 'set_paused' || connection.shipId === REMOTE_HOST_SHIP_ID)) {
+      send(connection.socket, { body: { case: 'command', value: toCommand(cmd) } });
+    }
   }
 
   resetMatch(config: MatchConfig): void {
     const connection = this.connection;
-    if (connection?.ready) send(connection.socket, { body: { case: 'resetMatch', value: toMatchConfig(config) } });
+    if (connection?.shipId === REMOTE_HOST_SHIP_ID) {
+      send(connection.socket, { body: { case: 'resetMatch', value: toMatchConfig(config) } });
+    }
   }
 
   getLatestView(): PlayerView | null {
     return this.connection?.baseline?.view ?? null;
+  }
+
+  sampleChartView(now: number): PlayerView | null {
+    return this.interpolation.sample(now);
   }
 
   onSnapshot(listener: (view: PlayerView) => void): () => void {
@@ -180,7 +226,7 @@ export class RemoteWsKernel implements GameKernel {
   }
 
   disconnect(): void {
-    if (this.connection) this.close(this.connection, new Error('Disconnected'));
+    if (this.connection) this.close(this.connection, new Error('Disconnected'), true);
     this.listeners.clear();
   }
 }

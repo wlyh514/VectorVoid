@@ -260,6 +260,41 @@ function fromOwnShip(s: Wire.OwnShipView): Domain.OwnShipView {
   };
 }
 
+function applyOwnShip(s: Domain.OwnShipView, p: Wire.OwnShipPatch): Domain.OwnShipView {
+  return {
+    id: p.id ?? s.id, name: p.name ?? s.name, color: p.color ?? s.color,
+    pos: p.pos ? fromVec(p.pos) : s.pos, vel: p.vel ? fromVec(p.vel) : s.vel,
+    thrust: p.thrust ? fromVec(p.thrust) : s.thrust,
+    heading: p.heading ?? s.heading, engine_power: p.enginePower ?? s.engine_power,
+    gravity: p.gravity ? fromVec(p.gravity) : s.gravity,
+    drive_penalty: p.drivePenalty ? fromVec(p.drivePenalty) : s.drive_penalty,
+    net_accel: p.netAccel ? fromVec(p.netAccel) : s.net_accel,
+    alive: p.alive ?? s.alive, extracted: p.extracted ?? s.extracted,
+    death_reason: p.deathReason ? deathReason.optional(p.deathReason.value) : s.death_reason,
+    hp: p.hp ?? s.hp, max_hp: p.maxHp ?? s.max_hp,
+    taking_wall_damage: p.takingWallDamage ?? s.taking_wall_damage, sensor_range: p.sensorRange ?? s.sensor_range,
+    resources: p.resources ? fromResources(p.resources) : s.resources,
+    caps: p.caps ? fromResources(p.caps) : s.caps,
+    population: p.population ?? s.population, max_population: p.maxPopulation ?? s.max_population,
+    active_ratio: p.activeRatio ?? s.active_ratio, biomass_depleted: p.biomassDepleted ?? s.biomass_depleted,
+    slots: p.slots ? p.slots.items.map(fromSlot) : s.slots,
+    weapon_cooldowns: p.weaponCooldowns?.items ?? s.weapon_cooldowns,
+    inventory: p.inventory ? p.inventory.items.map(fromModule) : s.inventory,
+    factory_queue: p.factoryQueue ? p.factoryQueue.items.map(blueprint.decode) : s.factory_queue,
+    factory_progress: p.factoryProgress ?? s.factory_progress,
+    rates: p.rates ? fromRates(p.rates) : s.rates,
+    completed_tech_mask: p.completedTechMask ?? s.completed_tech_mask,
+    tech_progress: p.techProgress?.items ?? s.tech_progress,
+    active_projects: p.activeProjects ? p.activeProjects.items.map(tech.decode) : s.active_projects,
+    max_research_projects: p.maxResearchProjects ?? s.max_research_projects,
+    nav_mode: p.navMode === undefined ? s.nav_mode : navMode.decode(p.navMode),
+    cruise_speed: p.cruiseSpeed ?? s.cruise_speed,
+    route: p.route ? p.route.items.map(fromRouteStop) : s.route, orbit_captured: p.orbitCaptured ?? s.orbit_captured,
+    target_ship: p.targetShip ? p.targetShip.value ?? null : s.target_ship,
+    auto_engage: p.autoEngage ?? s.auto_engage, drone_jamming: p.droneJamming ?? s.drone_jamming,
+  };
+}
+
 function fromStar(s: Wire.StarView): Domain.StarView {
   return {
     id: s.id, name: s.name, pos: fromVec(required(s.pos, 'star position')), radius: s.radius, mu: s.mu,
@@ -276,6 +311,15 @@ function fromPlanet(p: Wire.PlanetView): Domain.PlanetView {
   };
 }
 
+function applyPlanet(p: Domain.PlanetView, u: Wire.PlanetUpdate): Domain.PlanetView {
+  return {
+    id: p.id, star_id: u.starId ?? p.star_id, name: u.name ?? p.name,
+    kind: u.kind === undefined ? p.kind : planetKind.decode(u.kind),
+    pos: u.pos ? fromVec(u.pos) : p.pos, radius: u.radius ?? p.radius, orbit_range: u.orbitRange ?? p.orbit_range,
+    seed: u.seed ?? p.seed, currently_visible: u.currentlyVisible ?? p.currently_visible,
+  };
+}
+
 function fromGate(g: Wire.WarpGateView): Domain.WarpGateView {
   return { id: g.id, name: g.name, pos: fromVec(required(g.pos, 'gate position')), status: g.status ? fromGateStatus(g.status) : null };
 }
@@ -286,6 +330,17 @@ function fromContact(c: Wire.ContactShipView): Domain.ContactShipView {
     pos: fromVec(required(c.pos, 'contact position')), vel: fromVec(required(c.vel, 'contact velocity')),
     heading: c.heading, engine_power: c.enginePower, hp: c.hp, max_hp: c.maxHp,
     drone_jamming: c.droneJamming, exposed_by_pulsar: c.exposedByPulsar,
+  };
+}
+
+function applyContact(c: Domain.ContactShipView, u: Wire.ContactUpdate): Domain.ContactShipView {
+  return {
+    id: c.id, name: u.name ?? c.name, color: u.color ?? c.color,
+    personality: u.personality ? personality.optional(u.personality.value) : c.personality,
+    pos: u.pos ? fromVec(u.pos) : c.pos, vel: u.vel ? fromVec(u.vel) : c.vel,
+    heading: u.heading ?? c.heading, engine_power: u.enginePower ?? c.engine_power,
+    hp: u.hp ?? c.hp, max_hp: u.maxHp ?? c.max_hp,
+    drone_jamming: u.droneJamming ?? c.drone_jamming, exposed_by_pulsar: u.exposedByPulsar ?? c.exposed_by_pulsar,
   };
 }
 
@@ -332,16 +387,23 @@ export function fromPlayerView(v: Wire.PlayerView): Domain.PlayerView {
   };
 }
 
-function applyEntities<W extends { id: number }, D extends { readonly id: number }>(
+function applyEntities<W extends { id: number }, D extends { readonly id: number }, U extends { id: number }>(
   previous: readonly D[],
-  patch: { upserts: readonly W[]; removals: readonly number[]; order?: Wire.Order | undefined } | undefined,
+  patch: { upserts: readonly W[]; updates?: readonly U[]; removals: readonly number[]; order?: Wire.Order | undefined } | undefined,
   decode: (entity: W) => D,
+  update?: (previous: D, patch: U) => D,
 ): readonly D[] {
-  if (!patch || (!patch.order && !patch.removals.length && !patch.upserts.length)) return previous;
+  if (!patch || (!patch.order && !patch.removals.length && !patch.upserts.length && !patch.updates?.length)) return previous;
   const byId = new Map<number, D>();
   for (const entity of previous) byId.set(entity.id, entity);
   for (const id of patch.removals) byId.delete(id);
   for (const entity of patch.upserts) byId.set(entity.id, decode(entity));
+  if (patch.updates?.length) {
+    const apply = required(update, 'entity update decoder');
+    for (const patchEntity of patch.updates) {
+      byId.set(patchEntity.id, apply(required(byId.get(patchEntity.id), 'updated entity'), patchEntity));
+    }
+  }
   if (!patch.order) return Array.from(byId.values());
 
   if (patch.order.ids.length !== byId.size) throw new Error('Incomplete patch entity order');
@@ -357,9 +419,9 @@ export function applyViewPatch(v: Domain.PlayerView, p: Wire.ViewPatch): Domain.
     tick: p.tick === undefined ? v.tick : Number(p.tick), time: p.time ?? v.time,
     time_years: p.timeYears ?? v.time_years, years_per_second: p.yearsPerSecond ?? v.years_per_second,
     map_half_size: p.mapHalfSize ?? v.map_half_size, match_state: p.matchState ? fromMatchState(p.matchState) : v.match_state,
-    walls: p.walls ? fromWalls(p.walls) : v.walls, self_ship: p.selfShip ? fromOwnShip(p.selfShip) : v.self_ship,
-    stars: applyEntities(v.stars, p.stars, fromStar), planets: applyEntities(v.planets, p.planets, fromPlanet),
-    gates: applyEntities(v.gates, p.gates, fromGate), contacts: applyEntities(v.contacts, p.contacts, fromContact),
+    walls: p.walls ? fromWalls(p.walls) : v.walls, self_ship: p.selfShip ? applyOwnShip(v.self_ship, p.selfShip) : v.self_ship,
+    stars: applyEntities(v.stars, p.stars, fromStar), planets: applyEntities(v.planets, p.planets, fromPlanet, applyPlanet),
+    gates: applyEntities(v.gates, p.gates, fromGate), contacts: applyEntities(v.contacts, p.contacts, fromContact, applyContact),
     mines: applyEntities(v.mines, p.mines, fromMine), tracers: applyEntities(v.tracers, p.tracers, fromTracer),
     debris: applyEntities(v.debris, p.debris, fromDebris), route_preview: p.routePreview ? fromRoutePreview(p.routePreview) : v.route_preview,
     events: p.events ? p.events.items.map(fromGameEvent) : v.events, civs: applyEntities(v.civs, p.civs, fromCiv),

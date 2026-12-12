@@ -1,19 +1,34 @@
 // Run against a disposable vv-server: this test resets the match.
 import assert from 'node:assert/strict';
-import { fromBinary } from '@bufbuild/protobuf';
+import { create, fromBinary, toBinary } from '@bufbuild/protobuf';
 import { DEFAULT_MATCH_CONFIG } from '../src/configStorage.ts';
 import { RemoteWsKernel } from '../src/kernel/remoteKernel.ts';
-import { ServerFrameSchema } from '../src/kernel/wire_pb.ts';
+import { ClientFrameSchema, ServerFrameSchema } from '../src/kernel/wire_pb.ts';
 
 const url = process.argv[2];
 assert.ok(url, 'Expected the WebSocket URL of a disposable server');
+// A client using the previous patch format must never receive state or claim a slot.
+await new Promise((resolve, reject) => {
+  const old = new WebSocket(url);
+  const timeout = setTimeout(() => {
+    old.close();
+    reject(new Error('Legacy connection was not rejected'));
+  }, 3000);
+  old.onmessage = () => reject(new Error('State delivered without protocol negotiation'));
+  old.onclose = () => {
+    clearTimeout(timeout);
+    resolve();
+  };
+});
 let drop = false;
 let snapshots = 0;
+const sockets = [];
 // Lose one decoded WebSocket message between the transport and the kernel.
 // The following delta must trigger a real resync round trip, not a partial view.
 globalThis.WebSocket = class extends WebSocket {
   constructor(...args) {
     super(...args);
+    sockets.push(this);
     this.addEventListener('message', (event) => {
       const { body } = fromBinary(ServerFrameSchema, new Uint8Array(event.data));
       if (body.case === 'snapshot') snapshots++;
@@ -79,10 +94,27 @@ try {
     assert.equal(peers[1].getLatestView().self_ship.id, 2);
     assert.equal(kernel.getLatestView().self_ship.id, 0);
     assert.equal(peers[1].getLatestView().self_ship.name, 'Peer 1');
+    // Bypass UI permission checks. A valid command on the same ordered socket
+    // establishes that the server has already handled both forbidden requests.
+    const send = (body) => sockets[1].send(toBinary(ClientFrameSchema, create(ClientFrameSchema, { body })));
+    send({ case: 'resetMatch', value: { mapHalfSize: 8100, aiCount: 3 } });
+    send({ case: 'command', value: { action: { case: 'setPaused', value: { paused: true } } } });
+    send({ case: 'command', value: { action: { case: 'setCruiseSpeed', value: { speed: 81 } } } });
+    await until(() => peers[0].getLatestView()?.self_ship.cruise_speed === 81);
+    const guest = peers[0].getLatestView();
+    assert.equal(guest.map_half_size, 6400);
+    assert.equal(guest.match_state.phase, 'running');
+    const endpoint = new URL('/metrics', url);
+    endpoint.protocol = endpoint.protocol === 'wss:' ? 'https:' : 'http:';
+    const metrics = await (await fetch(endpoint)).json();
+    assert.equal(metrics.clients, 3);
+    assert.equal(metrics.resync_requests_total, 1);
+    assert.ok(metrics.state_frames_total > 3 && metrics.state_payload_bytes_total > metrics.state_frames_total);
+    assert.ok(metrics.simulation_step_ns_total > 0 && metrics.view_build_ns_total > 0);
   } finally {
     for (const peer of peers) peer.disconnect();
   }
-  console.log('PASS: welcome, delta, same-tick command, dropped delta, resync, reset, full lobby, viewer isolation');
+  console.log('PASS: delta recovery, reset, full lobby, viewer isolation, host permissions, metrics');
 } finally {
   kernel.disconnect();
 }
