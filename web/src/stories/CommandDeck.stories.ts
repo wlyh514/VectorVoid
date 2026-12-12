@@ -24,6 +24,7 @@ interface WindowStoryArgs {
   biomassDepleted: boolean;
   lowFuel: boolean;
   pulsarBoost: boolean;
+  navMode: PlayerView['self_ship']['nav_mode'];
 }
 
 function applyMockCommand(view: PlayerView, cmd: Command): PlayerView {
@@ -77,6 +78,7 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
     biomassDepleted: args.biomassDepleted,
     lowFuel: args.lowFuel,
     pulsarBoost: args.pulsarBoost,
+    navMode: args.navMode,
   });
   let currentWindow: WindowId = args.windowId;
   let uiState: PanelUiState = {
@@ -204,6 +206,7 @@ const meta: Meta<WindowStoryArgs> = {
     biomassDepleted: { control: 'boolean' },
     lowFuel: { control: 'boolean' },
     pulsarBoost: { control: 'boolean' },
+    navMode: { control: 'select', options: ['manual', 'autopilot', 'orbiting', 'following'] },
   },
   args: {
     windowId: 'resources',
@@ -214,6 +217,7 @@ const meta: Meta<WindowStoryArgs> = {
     biomassDepleted: false,
     lowFuel: false,
     pulsarBoost: true,
+    navMode: 'autopilot',
   },
   render: (args) => createWindowStory(args),
 };
@@ -234,6 +238,7 @@ export const ShipBiomassDepleted: Story = { args: { windowId: 'ship', shipSubTab
 export const TechWindow: Story = { args: { windowId: 'tech', techSubTab: 'research', pulsarBoost: true } };
 export const TechCompletedTab: Story = { args: { windowId: 'tech', techSubTab: 'completed', pulsarBoost: false } };
 export const NavWindow: Story = { args: { windowId: 'nav' } };
+export const NavOrbitLocked: Story = { args: { windowId: 'nav', navMode: 'orbiting' } };
 export const NavLowFuelWarning: Story = { args: { windowId: 'nav', lowFuel: true } };
 export const CombatWindow: Story = { args: { windowId: 'combat' } };
 export const LogWindow: Story = { args: { windowId: 'log' } };

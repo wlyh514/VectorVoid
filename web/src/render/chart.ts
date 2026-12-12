@@ -25,7 +25,7 @@ import {
 } from '../ui/icons.ts';
 
 const THRUST_DRAG_RANGE = 110;
-const MIN_ZOOM = 0.048;
+const MIN_ZOOM = 0.015;
 const MAX_ZOOM = 2.1;
 const PLANET_ICON_ZOOM_THRESHOLD = 0.22;
 
@@ -674,9 +674,10 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         if (!s) return;
         tx = sx(s.pos.x);
         ty = sy(s.pos.y);
-        ctx.strokeStyle = '#74e2f288';
-        ctx.lineWidth = 1.3;
-        if (!view.self_ship.orbit_captured || idx > 0) ctx.setLineDash([7, 5]);
+        const locked = idx === 0 && view.self_ship.nav_mode === 'orbiting';
+        ctx.strokeStyle = locked ? '#5ce0a0cc' : '#74e2f288';
+        ctx.lineWidth = locked ? 1.8 : 1.3;
+        if (!locked) ctx.setLineDash([7, 5]);
         ctx.beginPath();
         ctx.arc(tx, ty, stop.radius * zoom, 0, TAU);
         ctx.stroke();
@@ -686,9 +687,10 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         if (!p) return;
         tx = sx(p.pos.x);
         ty = sy(p.pos.y);
-        ctx.strokeStyle = '#6ee7a899';
-        ctx.lineWidth = 1.3;
-        ctx.setLineDash([5, 4]);
+        const locked = idx === 0 && view.self_ship.nav_mode === 'orbiting';
+        ctx.strokeStyle = locked ? '#5ce0a0e0' : '#6ee7a899';
+        ctx.lineWidth = locked ? 1.8 : 1.3;
+        if (!locked) ctx.setLineDash([5, 4]);
         ctx.beginPath();
         ctx.arc(tx, ty, stop.radius * zoom, 0, TAU);
         ctx.stroke();
@@ -703,6 +705,14 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         if (!c) return;
         tx = sx(c.pos.x);
         ty = sy(c.pos.y);
+        const locked = idx === 0 && view.self_ship.nav_mode === 'following';
+        if (locked) {
+          ctx.strokeStyle = '#5ce0a0aa';
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.arc(tx, ty, stop.stand_off * zoom, 0, TAU);
+          ctx.stroke();
+        }
       } else if (stop.kind === 'loot_debris') {
         const d = view.debris.find((db) => db.id === stop.debris_id);
         if (!d) return;

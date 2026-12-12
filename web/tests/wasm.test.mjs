@@ -33,28 +33,49 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
   assert.ok(catalog.techs.length >= 12);
 
   const ok = withIn(
-    { seed: 42071, player_name: 'Vanguard', player_color: '#74e2f2', ai_count: 5 },
+    {
+      seed: 42071,
+      player_name: 'Vanguard',
+      player_color: '#74e2f2',
+      ai_count: 5,
+      map_half_size: 7200,
+      star_density: 1.3,
+      planet_rarity: 0.8,
+      pulsar_count: 4,
+      gate_count: 5,
+      wall_close_speed: 6.5,
+      years_per_second: 2.0,
+    },
     (p, l) => ex.vv_init(p, l),
   );
   assert.equal(ok, 1);
 
   const v0 = readOut(ex.vv_get_view(0));
   assert.equal(v0.self_ship.slots.length, 16);
-  assert.equal(v0.gates.length, 4);
+  assert.equal(v0.gates.length, 5);
   assert.equal(v0.civs.length, 6);
-  assert.ok(v0.stars.some((s) => s.is_pulsar));
+  assert.equal(v0.map_half_size, 7200);
+  assert.equal(v0.years_per_second, 2.0);
+  assert.equal(v0.stars.filter((s) => s.is_pulsar).length, 4);
 
-  // Issue waypoint route command and step 120 ticks (2 seconds)
+  // Step 10 ticks in starter star orbit -> transitions to locked Orbiting state
+  ex.vv_step(10);
+  const vOrbit = readOut(ex.vv_get_view(0));
+  assert.equal(vOrbit.self_ship.nav_mode, 'orbiting');
+  assert.ok(Math.abs(vOrbit.time_years - vOrbit.time * 2.0) < 1e-6);
+
+  // Issue waypoint route command and step 120 ticks (2 seconds = 4 years)
   const cmdOk = withIn(
-    { type: 'push_route_stop', stop: { kind: 'waypoint', x: 1000, y: -500 } },
+    { type: 'set_route', stops: [{ kind: 'waypoint', x: 1000, y: -500 }] },
     (p, l) => ex.vv_apply_command(0, p, l),
   );
   assert.equal(cmdOk, 1);
 
   ex.vv_step(120);
   const v1 = readOut(ex.vv_get_view(0));
-  assert.equal(v1.tick, 120);
-  assert.ok(v1.time > 1.9);
+  assert.equal(v1.tick, 130);
+  assert.ok(v1.time > 2.1);
+  assert.ok(v1.time_years > 4.2);
   assert.ok(v1.route_preview.points.length >= 4);
   assert.equal(typeof v1.self_ship.rates.flows.fuel_out_facilities, 'number');
   assert.ok(v1.self_ship.rates.flows.fuel_out_facilities > 0);

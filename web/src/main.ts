@@ -1,4 +1,10 @@
 import {
+  DEFAULT_MATCH_CONFIG,
+  loadStoredSessionSettings,
+  sanitizeMatchConfig,
+  saveStoredSessionSettings,
+} from './configStorage.ts';
+import {
   getLocale,
   onLocaleChange,
   setLocale,
@@ -21,8 +27,6 @@ import { createAlertTray, type AlertAction } from './ui/alerts.ts';
 import { hydrateTablerIcons, setIconSlot } from './ui/icons.ts';
 import {
   bindPanelActions,
-  formatSigned,
-  formatTime,
   renderContextInspector,
   type BlueprintFilter,
   type PanelUiState,
@@ -31,6 +35,7 @@ import {
   type WindowId,
 } from './ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from './ui/resourceCharts.ts';
+import { formatSignedPerYear, formatYearClock, ratePerYear } from './ui/timeFormat.ts';
 import { createWindowManager, WINDOW_ORDER } from './ui/windowManager.ts';
 
 const SIM_HZ = 60;
@@ -61,6 +66,17 @@ const cfgName = $<HTMLInputElement>('cfg-name');
 const cfgColor = $<HTMLInputElement>('cfg-color');
 const cfgAi = $<HTMLInputElement>('cfg-ai');
 const cfgSeed = $<HTMLInputElement>('cfg-seed');
+const cfgMapSize = $<HTMLInputElement>('cfg-map-size');
+const cfgMapSizeVal = $<HTMLElement>('cfg-map-size-val');
+const cfgStarDensity = $<HTMLInputElement>('cfg-star-density');
+const cfgStarDensityVal = $<HTMLElement>('cfg-star-density-val');
+const cfgPlanetRarity = $<HTMLInputElement>('cfg-planet-rarity');
+const cfgPlanetRarityVal = $<HTMLElement>('cfg-planet-rarity-val');
+const cfgPulsars = $<HTMLInputElement>('cfg-pulsars');
+const cfgGates = $<HTMLInputElement>('cfg-gates');
+const cfgWallSpeed = $<HTMLInputElement>('cfg-wall-speed');
+const cfgYps = $<HTMLInputElement>('cfg-yps');
+const cfgYpsVal = $<HTMLElement>('cfg-yps-val');
 const cfgError = $<HTMLElement>('cfg-error');
 
 let kernel: GameKernel | null = null;
@@ -80,14 +96,10 @@ let activePanelPointer = false;
 let refreshOnNextSnapshot = false;
 let lastPanelRenderAt = 0;
 
-let lastConfig: MatchConfig = {
-  seed: 42071,
-  player_name: 'Vanguard',
-  player_color: '#74e2f2',
-  ai_count: 5,
-};
-let lastKernelMode: KernelMode = 'wasm';
-let lastRemoteUrl = 'ws://localhost:8787/ws';
+const initialStored = loadStoredSessionSettings();
+let lastConfig: MatchConfig = initialStored.config;
+let lastKernelMode: KernelMode = initialStored.mode;
+let lastRemoteUrl = initialStored.remoteUrl;
 
 function getUiState(): PanelUiState {
   return {
@@ -105,7 +117,7 @@ function sendCommand(cmd: Command): void {
   kernel?.sendCommand(cmd);
   if (cmd.type === 'set_manual_thrust') {
     if (kernel?.mode === 'remote') {
-      if (prevNavMode === 'autopilot') refreshOnNextSnapshot = true;
+      if (prevNavMode !== undefined && prevNavMode !== 'manual') refreshOnNextSnapshot = true;
     } else if (latestView && latestView.self_ship.nav_mode !== prevNavMode) {
       forceRefreshPanels();
     }
@@ -220,6 +232,9 @@ function forceRefreshPanels(): void {
 function updateHud(view: PlayerView): void {
   const s = view.self_ship;
 
+  const yps = view.years_per_second;
+  const clockLabel = formatYearClock(view.time, yps);
+
   // Match status & clock cluster
   const statusPill = $('match-status-pill');
   statusPill.dataset['phase'] = view.match_state.phase;
@@ -231,8 +246,8 @@ function updateHud(view: PlayerView): void {
         : view.match_state.phase === 'extracted'
           ? t('status.extracted')
           : t('status.defeated');
-  statusPill.title = `${statusText} · ${formatTime(view.time)}`;
-  $('match-clock').textContent = formatTime(view.time);
+  statusPill.title = `${statusText} · ${clockLabel} (${t('time.scale_badge', { rate: yps.toFixed(1) })})`;
+  $('match-clock').textContent = clockLabel;
 
   const wallPill = $('wall-pill');
   const wallDist = Math.min(
@@ -286,6 +301,8 @@ function updateHud(view: PlayerView): void {
     );
   }
   const activityParts: string[] = [];
+  if (s.nav_mode === 'orbiting') activityParts.push(t('nav.mode_orbiting'));
+  else if (s.nav_mode === 'following') activityParts.push(t('nav.mode_following'));
   if (s.rates.refueling_star !== null) activityParts.push(`${t('telemetry.fuel')} +`);
   if (s.rates.pulsar_bonus > 0.05) {
     activityParts.push(t('tech.pulsar_boost', { pct: Math.round(s.rates.pulsar_bonus * 100) }));
@@ -318,23 +335,23 @@ function updateHud(view: PlayerView): void {
   $('tel-fuel').textContent = s.resources.fuel.toFixed(0);
   $('tel-fuel-cap').textContent = `/${Math.round(s.caps.fuel)}`;
   $('bar-fuel').style.width = `${Math.min(100, (s.resources.fuel / Math.max(1, s.caps.fuel)) * 100)}%`;
-  setRate($('rate-fuel'), s.rates.fuel_net);
+  setRate($('rate-fuel'), s.rates.fuel_net, yps);
 
   $('tel-bio').textContent = s.resources.biomass.toFixed(0);
   $('tel-bio-cap').textContent = `/${Math.round(s.caps.biomass)}`;
   $('bar-bio').style.width = `${Math.min(100, (s.resources.biomass / Math.max(1, s.caps.biomass)) * 100)}%`;
-  setRate($('rate-bio'), s.rates.biomass_net);
+  setRate($('rate-bio'), s.rates.biomass_net, yps);
 
   $('tel-min').textContent = s.resources.mineral.toFixed(0);
   $('tel-min-cap').textContent = `/${Math.round(s.caps.mineral)}`;
   $('bar-min').style.width = `${Math.min(100, (s.resources.mineral / Math.max(1, s.caps.mineral)) * 100)}%`;
-  setRate($('rate-min'), s.rates.mineral_net);
+  setRate($('rate-min'), s.rates.mineral_net, yps);
 
   $('tel-pop').textContent = s.rates.active_population.toFixed(0);
   $('tel-pop-cap').textContent = `/${s.population.toFixed(0)}`;
   $('bar-pop').style.width = `${Math.min(100, (s.population / Math.max(1, s.max_population)) * 100)}%`;
 
-  $('tel-sci').textContent = `+${s.rates.research_rate.toFixed(1)}/s`;
+  $('tel-sci').textContent = `+${ratePerYear(s.rates.research_rate, yps).toFixed(1)}${t('time.per_year')}`;
 
   // End-of-match overlay
   const ms = view.match_state;
@@ -345,7 +362,7 @@ function updateHud(view: PlayerView): void {
       $('end-title').textContent = t('end.victory_title');
       $('end-detail').textContent = t('end.victory_detail', {
         name: s.name,
-        time: formatTime(view.time),
+        time: clockLabel,
       });
     } else {
       $('end-title').textContent = t('end.other_win_title');
@@ -362,10 +379,45 @@ function updateHud(view: PlayerView): void {
   }
 }
 
-function setRate(el: HTMLElement, value: number): void {
-  el.textContent = `${formatSigned(value)}`;
-  el.classList.toggle('pos', value > 0.05);
-  el.classList.toggle('neg', value < -0.05);
+function setRate(el: HTMLElement, valuePerSec: number, yearsPerSecond: number): void {
+  const perYear = ratePerYear(valuePerSec, yearsPerSecond);
+  el.textContent = `${formatSignedPerYear(valuePerSec, yearsPerSecond)}`;
+  el.classList.toggle('pos', perYear > 0.05);
+  el.classList.toggle('neg', perYear < -0.05);
+}
+
+function updateConfigReadouts(): void {
+  cfgMapSizeVal.textContent = `${Math.round(Number(cfgMapSize.value) || DEFAULT_MATCH_CONFIG.map_half_size)} km`;
+  const density = Number(cfgStarDensity.value) || DEFAULT_MATCH_CONFIG.star_density;
+  cfgStarDensityVal.textContent = `${density.toFixed(1)}×`;
+  const rarity = Number(cfgPlanetRarity.value) || DEFAULT_MATCH_CONFIG.planet_rarity;
+  const rarityTag =
+    rarity < 0.85
+      ? t('kernel.rarity_abundant')
+      : rarity > 1.25
+        ? t('kernel.rarity_scarce')
+        : t('kernel.rarity_normal');
+  cfgPlanetRarityVal.textContent = `${rarity.toFixed(1)}× (${rarityTag})`;
+  const yps = Number(cfgYps.value) || DEFAULT_MATCH_CONFIG.years_per_second;
+  cfgYpsVal.textContent = t('time.scale_badge', { rate: yps.toFixed(1) });
+}
+
+function populateConfigForm(mode: KernelMode, remoteUrl: string, cfg: MatchConfig): void {
+  cfgMode.value = mode;
+  cfgUrlRow.hidden = mode !== 'remote';
+  cfgUrl.value = remoteUrl;
+  cfgName.value = cfg.player_name;
+  cfgColor.value = cfg.player_color;
+  cfgAi.value = String(cfg.ai_count);
+  cfgSeed.value = String(cfg.seed);
+  cfgMapSize.value = String(cfg.map_half_size);
+  cfgStarDensity.value = String(cfg.star_density);
+  cfgPlanetRarity.value = String(cfg.planet_rarity);
+  cfgPulsars.value = String(cfg.pulsar_count);
+  cfgGates.value = String(cfg.gate_count);
+  cfgWallSpeed.value = String(cfg.wall_close_speed);
+  cfgYps.value = String(cfg.years_per_second);
+  updateConfigReadouts();
 }
 
 async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: string): Promise<void> {
@@ -382,6 +434,7 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
   lastKernelMode = mode;
   lastConfig = config;
   lastRemoteUrl = remoteUrl;
+  saveStoredSessionSettings({ mode, remoteUrl, config });
   selection = { kind: 'none' };
   selectedSlot = null;
   alertTray.resetDismissed();
@@ -454,13 +507,7 @@ $('pause-btn').addEventListener('click', () => {
 });
 
 $('kernel-btn').addEventListener('click', () => {
-  cfgMode.value = lastKernelMode;
-  cfgUrlRow.hidden = lastKernelMode !== 'remote';
-  cfgUrl.value = lastRemoteUrl;
-  cfgName.value = lastConfig.player_name;
-  cfgColor.value = lastConfig.player_color;
-  cfgAi.value = String(lastConfig.ai_count);
-  cfgSeed.value = String(lastConfig.seed);
+  populateConfigForm(lastKernelMode, lastRemoteUrl, lastConfig);
   cfgError.hidden = true;
   sessionModal.hidden = false;
 });
@@ -469,23 +516,47 @@ cfgMode.addEventListener('change', () => {
   cfgUrlRow.hidden = cfgMode.value !== 'remote';
 });
 
+for (const input of [cfgMapSize, cfgStarDensity, cfgPlanetRarity, cfgYps]) {
+  input.addEventListener('input', updateConfigReadouts);
+}
+
+$('cfg-reset').addEventListener('click', () => {
+  populateConfigForm(
+    cfgMode.value === 'remote' ? 'remote' : 'wasm',
+    cfgUrl.value.trim() || 'ws://localhost:8787/ws',
+    {
+      ...DEFAULT_MATCH_CONFIG,
+      player_name: cfgName.value.trim() || DEFAULT_MATCH_CONFIG.player_name,
+      player_color: cfgColor.value || DEFAULT_MATCH_CONFIG.player_color,
+    },
+  );
+});
+
 $('cfg-cancel').addEventListener('click', () => {
   sessionModal.hidden = true;
 });
 
 $('cfg-launch').addEventListener('click', async () => {
   const mode = cfgMode.value === 'remote' ? 'remote' : 'wasm';
-  const cfg: MatchConfig = {
-    seed: Math.max(1, Number(cfgSeed.value) || 42071),
-    player_name: cfgName.value.trim() || 'Vanguard',
-    player_color: cfgColor.value || '#74e2f2',
-    ai_count: Math.max(1, Math.min(7, Number(cfgAi.value) || 5)),
-  };
+  const cfg = sanitizeMatchConfig({
+    seed: Number(cfgSeed.value),
+    player_name: cfgName.value,
+    player_color: cfgColor.value,
+    ai_count: Number(cfgAi.value),
+    map_half_size: Number(cfgMapSize.value),
+    star_density: Number(cfgStarDensity.value),
+    planet_rarity: Number(cfgPlanetRarity.value),
+    pulsar_count: Number(cfgPulsars.value),
+    gate_count: Number(cfgGates.value),
+    wall_close_speed: Number(cfgWallSpeed.value),
+    years_per_second: Number(cfgYps.value),
+  });
+  const remoteUrl = cfgUrl.value.trim() || 'ws://localhost:8787/ws';
   const btn = $<HTMLButtonElement>('cfg-launch');
   btn.disabled = true;
   btn.textContent = t('kernel.connecting');
   try {
-    await startSession(mode, cfg, cfgUrl.value.trim() || 'ws://localhost:8787/ws');
+    await startSession(mode, cfg, remoteUrl);
     sessionModal.hidden = true;
   } catch (err) {
     cfgError.textContent = t('kernel.error', {
@@ -504,6 +575,7 @@ $('play-again-btn').addEventListener('click', () => {
     seed: Math.floor(Math.random() * 900000) + 10000,
   };
   lastConfig = nextCfg;
+  saveStoredSessionSettings({ mode: lastKernelMode, remoteUrl: lastRemoteUrl, config: nextCfg });
   kernel?.resetMatch(nextCfg);
   selection = { kind: 'none' };
   chart.centerOnShip();
@@ -518,7 +590,7 @@ $('vectors-btn').addEventListener('click', () => {
 });
 $('snap-btn').addEventListener('click', () => chart.centerOnShip());
 $('galaxy-btn').addEventListener('click', () => {
-  chart.setGalaxyOverview(catalog?.map_half_size ?? 5600);
+  chart.setGalaxyOverview(latestView?.map_half_size ?? catalog?.map_half_size ?? 5600);
 });
 $('zoom-in-btn').addEventListener('click', () => chart.zoomBy(1.38));
 $('zoom-out-btn').addEventListener('click', () => chart.zoomBy(1 / 1.38));
@@ -647,7 +719,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.code === 'KeyG') {
-    chart.setGalaxyOverview(catalog?.map_half_size ?? 5600);
+    chart.setGalaxyOverview(latestView?.map_half_size ?? catalog?.map_half_size ?? 5600);
     return;
   }
   if (e.code === 'KeyV') {
@@ -722,11 +794,12 @@ applyStaticTranslations();
 if (import.meta.env.DEV) {
   void import('./dev/agentation.ts').then(({ mountAgentation }) => mountAgentation());
 }
-startSession('wasm', lastConfig, lastRemoteUrl)
+startSession(lastKernelMode, lastConfig, lastRemoteUrl)
   .then(() => {
     requestAnimationFrame(frame);
   })
   .catch((err) => {
+    populateConfigForm(lastKernelMode, lastRemoteUrl, lastConfig);
     cfgError.textContent = String(err);
     cfgError.hidden = false;
     sessionModal.hidden = false;

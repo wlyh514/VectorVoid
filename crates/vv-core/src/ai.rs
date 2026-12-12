@@ -431,15 +431,17 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, rng: &mut Rng, out: &mut Vec<Comm
             }
             AiPersonality::Archivist => {
                 // Camp a Rare Pulse Star to accelerate research dramatically!
-                nearest_safe_star(true).map(|sid| {
-                    let star = &ctx.galaxy.stars[sid as usize];
-                    let (r, dir) = default_star_orbit(phys, star.pos, star.radius);
-                    RouteStop::OrbitStar {
-                        star_id: sid,
-                        radius: (star.radius + 130.0).min(r),
-                        direction: dir,
-                    }
-                })
+                nearest_safe_star(true)
+                    .or_else(|| nearest_safe_star(false))
+                    .map(|sid| {
+                        let star = &ctx.galaxy.stars[sid as usize];
+                        let (r, dir) = default_star_orbit(phys, star.pos, star.radius);
+                        RouteStop::OrbitStar {
+                            star_id: sid,
+                            radius: (star.radius + 130.0).min(r),
+                            direction: dir,
+                        }
+                    })
             }
             AiPersonality::Nomad => {
                 // Flee if enemy too close; otherwise harvest habitable or rocky worlds peacefully.
@@ -496,15 +498,17 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, rng: &mut Rng, out: &mut Vec<Comm
                         }
                     })
                 } else {
-                    nearest_safe_star(true).map(|sid| {
-                        let star = &ctx.galaxy.stars[sid as usize];
-                        let (r, dir) = default_star_orbit(phys, star.pos, star.radius);
-                        RouteStop::OrbitStar {
-                            star_id: sid,
-                            radius: r,
-                            direction: dir,
-                        }
-                    })
+                    nearest_safe_star(true)
+                        .or_else(|| nearest_safe_star(false))
+                        .map(|sid| {
+                            let star = &ctx.galaxy.stars[sid as usize];
+                            let (r, dir) = default_star_orbit(phys, star.pos, star.radius);
+                            RouteStop::OrbitStar {
+                                star_id: sid,
+                                radius: r,
+                                direction: dir,
+                            }
+                        })
                 }
             }
         }

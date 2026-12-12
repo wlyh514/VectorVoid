@@ -21,7 +21,7 @@ export const TopRibbonStates: StoryObj = {
       {
         critical: false,
         phase: 'running',
-        clock: '03:08',
+        clock: '188.0 yr',
         wall: '1840 km',
         alert: false,
         civs: '5/6',
@@ -29,7 +29,7 @@ export const TopRibbonStates: StoryObj = {
       {
         critical: true,
         phase: 'paused',
-        clock: '05:42',
+        clock: '342.5 yr',
         wall: '210 km',
         alert: true,
         civs: '3/6',
@@ -78,7 +78,7 @@ export const TopRibbonStates: StoryObj = {
             </button>
             <button class="res-chip res-sci" type="button">
               ${ti('microscope', { size: 14 })}
-              <span class="res-chip-val">+${s.rates.research_rate.toFixed(1)}/s</span>
+              <span class="res-chip-val">+${s.rates.research_rate.toFixed(1)}${t('time.per_year')}</span>
             </button>
           </div>
           <div class="ribbon-right">
@@ -213,13 +213,63 @@ export const SessionSetupModal: StoryObj = {
             </label>
             <label class="field">
               <span>${t('kernel.seed')}</span>
-              <input type="number" min="1" max="999999" value="42071" />
+              <input type="number" min="1" max="9999999" value="42071" />
+            </label>
+          </div>
+          <div class="form-section-head">${t('kernel.section_galaxy')}</div>
+          <div class="field-row-2">
+            <label class="field">
+              <span class="field-head">
+                <span>${t('kernel.map_size')}</span>
+                <strong class="mono-val">5600 km</strong>
+              </span>
+              <input class="range-input" type="range" min="3200" max="12000" step="400" value="5600" />
+            </label>
+            <label class="field">
+              <span class="field-head">
+                <span>${t('kernel.years_per_sec')}</span>
+                <strong class="mono-val">1.0 yr/s</strong>
+              </span>
+              <input type="number" min="0.1" max="50" step="0.1" value="1.0" />
+            </label>
+          </div>
+          <div class="field-row-2">
+            <label class="field">
+              <span class="field-head">
+                <span>${t('kernel.star_density')}</span>
+                <strong class="mono-val">1.0×</strong>
+              </span>
+              <input class="range-input" type="range" min="0.4" max="2.5" step="0.1" value="1.0" />
+            </label>
+            <label class="field">
+              <span class="field-head">
+                <span>${t('kernel.planet_rarity')}</span>
+                <strong class="mono-val">1.0× (${t('kernel.rarity_normal')})</strong>
+              </span>
+              <input class="range-input" type="range" min="0.4" max="2.5" step="0.1" value="1.0" />
+            </label>
+          </div>
+          <div class="field-row-3">
+            <label class="field">
+              <span>${t('kernel.pulsar_count')}</span>
+              <input type="number" min="0" max="8" value="3" />
+            </label>
+            <label class="field">
+              <span>${t('kernel.gate_count')}</span>
+              <input type="number" min="1" max="8" value="4" />
+            </label>
+            <label class="field">
+              <span>${t('kernel.wall_speed')}</span>
+              <input type="number" min="0" max="30" step="0.5" value="8.5" />
             </label>
           </div>
         </div>
-        <div class="modal-actions">
-          <button class="btn-secondary" type="button">${t('kernel.cancel')}</button>
-          <button class="btn-primary" type="button">${t('kernel.launch')}</button>
+        <div class="modal-actions modal-actions-split">
+          <button class="btn-secondary" type="button">${t('kernel.reset_defaults')}</button>
+          <div class="modal-actions-right">
+            <button class="btn-secondary" type="button">${t('kernel.cancel')}</button>
+            <button class="btn-primary" type="button">${t('kernel.launch')}</button>
+          </div>
         </div>
       </div>
     `;
@@ -238,7 +288,7 @@ export const MatchEndModals: StoryObj = {
     stage.innerHTML = `
       <div class="modal-card">
         <h2>${t('end.victory_title')}</h2>
-        <p>${t('end.victory_detail', { name: 'Vanguard', time: '06:14' })}</p>
+        <p>${t('end.victory_detail', { name: 'Vanguard', time: '374.0 yr' })}</p>
         <button class="btn-primary" type="button">${t('end.play_again')}</button>
       </div>
       <div class="modal-card" style="border-top-color: var(--danger)">

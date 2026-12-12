@@ -49,7 +49,7 @@
 
         <button class="res-chip res-sci" type="button" data-win-open="tech" data-i18n-title="dock.tech" title="Research">
           <span data-ti="microscope" data-ti-size="14"></span>
-          <span class="res-chip-val" id="tel-sci">+0.0/s</span>
+          <span class="res-chip-val" id="tel-sci">+0.0/yr</span>
         </button>
       </div>
 
@@ -72,7 +72,7 @@
 
         <div class="clock-cluster" id="match-status-pill" data-phase="running" title="Match clock">
           <span class="status-lamp"></span>
-          <span class="clock-text" id="match-clock">00:00</span>
+          <span class="clock-text" id="match-clock">0.0 yr</span>
           <button class="clock-pause-btn" id="pause-btn" type="button" title="Pause (Space)" aria-label="Pause">
             <span id="pause-icon-slot" data-ti="player-pause" data-ti-size="13"></span>
           </button>
@@ -200,14 +200,69 @@
             </label>
             <label class="field">
               <span data-i18n="kernel.seed">Galaxy seed</span>
-              <input id="cfg-seed" type="number" min="1" max="999999" value="42071" />
+              <input id="cfg-seed" type="number" min="1" max="9999999" value="42071" />
             </label>
           </div>
+
+          <div class="form-section-head" data-i18n="kernel.section_galaxy">Galaxy &amp; time rules</div>
+
+          <div class="field-row-2">
+            <label class="field">
+              <span class="field-head">
+                <span data-i18n="kernel.map_size">Map radius (km)</span>
+                <strong class="mono-val" id="cfg-map-size-val">5600 km</strong>
+              </span>
+              <input class="range-input" id="cfg-map-size" type="range" min="3200" max="12000" step="400" value="5600" />
+            </label>
+            <label class="field">
+              <span class="field-head">
+                <span data-i18n="kernel.years_per_sec">Time scale (yr/s)</span>
+                <strong class="mono-val" id="cfg-yps-val">1.0 yr/s</strong>
+              </span>
+              <input id="cfg-yps" type="number" min="0.1" max="50" step="0.1" value="1.0" />
+            </label>
+          </div>
+
+          <div class="field-row-2">
+            <label class="field">
+              <span class="field-head">
+                <span data-i18n="kernel.star_density">Star density</span>
+                <strong class="mono-val" id="cfg-star-density-val">1.0×</strong>
+              </span>
+              <input class="range-input" id="cfg-star-density" type="range" min="0.4" max="2.5" step="0.1" value="1.0" />
+            </label>
+            <label class="field">
+              <span class="field-head">
+                <span data-i18n="kernel.planet_rarity">Planet rarity</span>
+                <strong class="mono-val" id="cfg-planet-rarity-val">1.0×</strong>
+              </span>
+              <input class="range-input" id="cfg-planet-rarity" type="range" min="0.4" max="2.5" step="0.1" value="1.0" />
+            </label>
+          </div>
+
+          <div class="field-row-3">
+            <label class="field">
+              <span data-i18n="kernel.pulsar_count">Rare pulsars</span>
+              <input id="cfg-pulsars" type="number" min="0" max="8" step="1" value="3" />
+            </label>
+            <label class="field">
+              <span data-i18n="kernel.gate_count">Warp gates</span>
+              <input id="cfg-gates" type="number" min="1" max="8" step="1" value="4" />
+            </label>
+            <label class="field">
+              <span data-i18n="kernel.wall_speed">Wall speed (km/s)</span>
+              <input id="cfg-wall-speed" type="number" min="0" max="30" step="0.5" value="8.5" />
+            </label>
+          </div>
+
           <p class="form-error" id="cfg-error" hidden></p>
         </div>
-        <div class="modal-actions">
-          <button class="btn-secondary" id="cfg-cancel" type="button" data-i18n="kernel.cancel">Close</button>
-          <button class="btn-primary" id="cfg-launch" type="button" data-i18n="kernel.launch">Launch match</button>
+        <div class="modal-actions modal-actions-split">
+          <button class="btn-secondary" id="cfg-reset" type="button" data-i18n="kernel.reset_defaults">Defaults</button>
+          <div class="modal-actions-right">
+            <button class="btn-secondary" id="cfg-cancel" type="button" data-i18n="kernel.cancel">Close</button>
+            <button class="btn-primary" id="cfg-launch" type="button" data-i18n="kernel.launch">Launch match</button>
+          </div>
         </div>
       </div>
     </div>

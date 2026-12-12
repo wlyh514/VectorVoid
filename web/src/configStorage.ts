@@ -1,0 +1,97 @@
+import type { KernelMode } from './kernel/types.ts';
+import type { MatchConfig } from './protocol.ts';
+
+const STORAGE_KEY = 'vv.sessionConfig.v1';
+
+export interface StoredSessionSettings {
+  readonly mode: KernelMode;
+  readonly remoteUrl: string;
+  readonly config: MatchConfig;
+}
+
+export const DEFAULT_MATCH_CONFIG: MatchConfig = {
+  seed: 42071,
+  player_name: 'Vanguard',
+  player_color: '#74e2f2',
+  ai_count: 5,
+  map_half_size: 5600,
+  star_density: 1.0,
+  planet_rarity: 1.0,
+  pulsar_count: 3,
+  gate_count: 4,
+  wall_close_speed: 8.5,
+  years_per_second: 1.0,
+};
+
+export const DEFAULT_SESSION_SETTINGS: StoredSessionSettings = {
+  mode: 'wasm',
+  remoteUrl: 'ws://localhost:8787/ws',
+  config: DEFAULT_MATCH_CONFIG,
+};
+
+function clampNum(raw: unknown, fallback: number, min: number, max: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  return Math.min(max, Math.max(min, raw));
+}
+
+function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
+  return Math.round(clampNum(raw, fallback, min, max));
+}
+
+export function sanitizeMatchConfig(raw: Partial<Record<keyof MatchConfig, unknown>>): MatchConfig {
+  const nameRaw = typeof raw.player_name === 'string' ? raw.player_name.trim() : '';
+  const colorRaw =
+    typeof raw.player_color === 'string' && /^#[0-9a-fA-F]{6}$/.test(raw.player_color)
+      ? raw.player_color
+      : DEFAULT_MATCH_CONFIG.player_color;
+
+  return {
+    seed: clampInt(raw.seed, DEFAULT_MATCH_CONFIG.seed, 1, 9999999),
+    player_name: nameRaw.slice(0, 24) || DEFAULT_MATCH_CONFIG.player_name,
+    player_color: colorRaw,
+    ai_count: clampInt(raw.ai_count, DEFAULT_MATCH_CONFIG.ai_count, 1, 7),
+    map_half_size: clampInt(raw.map_half_size, DEFAULT_MATCH_CONFIG.map_half_size, 3200, 12000),
+    star_density: Math.round(clampNum(raw.star_density, DEFAULT_MATCH_CONFIG.star_density, 0.4, 2.5) * 10) / 10,
+    planet_rarity: Math.round(clampNum(raw.planet_rarity, DEFAULT_MATCH_CONFIG.planet_rarity, 0.4, 2.5) * 10) / 10,
+    pulsar_count: clampInt(raw.pulsar_count, DEFAULT_MATCH_CONFIG.pulsar_count, 0, 8),
+    gate_count: clampInt(raw.gate_count, DEFAULT_MATCH_CONFIG.gate_count, 1, 8),
+    wall_close_speed: Math.round(clampNum(raw.wall_close_speed, DEFAULT_MATCH_CONFIG.wall_close_speed, 0, 30) * 10) / 10,
+    years_per_second: Math.round(clampNum(raw.years_per_second, DEFAULT_MATCH_CONFIG.years_per_second, 0.1, 50) * 10) / 10,
+  };
+}
+
+export function loadStoredSessionSettings(): StoredSessionSettings {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return DEFAULT_SESSION_SETTINGS;
+    }
+    const rawText = window.localStorage.getItem(STORAGE_KEY);
+    if (!rawText) return DEFAULT_SESSION_SETTINGS;
+    const parsed = JSON.parse(rawText) as Record<string, unknown>;
+    const mode: KernelMode = parsed['mode'] === 'remote' ? 'remote' : 'wasm';
+    const remoteUrl =
+      typeof parsed['remoteUrl'] === 'string' && parsed['remoteUrl'].trim().length > 0
+        ? parsed['remoteUrl'].trim()
+        : DEFAULT_SESSION_SETTINGS.remoteUrl;
+    const rawCfg =
+      parsed['config'] && typeof parsed['config'] === 'object'
+        ? (parsed['config'] as Partial<Record<keyof MatchConfig, unknown>>)
+        : {};
+    return {
+      mode,
+      remoteUrl,
+      config: sanitizeMatchConfig(rawCfg),
+    };
+  } catch {
+    return DEFAULT_SESSION_SETTINGS;
+  }
+}
+
+export function saveStoredSessionSettings(settings: StoredSessionSettings): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota or private browsing errors.
+  }
+}

@@ -306,6 +306,8 @@ export function createMockPlayerView(overrides?: {
   criticalHull?: boolean;
   pulsarBoost?: boolean;
   phase?: PlayerView['match_state'];
+  navMode?: PlayerView['self_ship']['nav_mode'];
+  yearsPerSecond?: number;
 }): PlayerView {
   // Bitmask: wideband_sensors (0) + ion_injectors (3) + core_drills (6) + proximity_mines (11)
   const completedMask = (1 << 0) | (1 << 3) | (1 << 6) | (1 << 11);
@@ -313,10 +315,15 @@ export function createMockPlayerView(overrides?: {
   const biomassDepleted = overrides?.biomassDepleted ?? false;
   const lowFuel = overrides?.lowFuel ?? false;
   const criticalHull = overrides?.criticalHull ?? false;
+  const yearsPerSecond = overrides?.yearsPerSecond ?? 1.0;
+  const navMode = overrides?.navMode ?? 'autopilot';
 
   return {
     tick: 11280,
     time: 188,
+    time_years: 188 * yearsPerSecond,
+    years_per_second: yearsPerSecond,
+    map_half_size: 5600,
     match_state: overrides?.phase ?? { phase: 'running' },
     walls: {
       min_x: -4180,
@@ -398,14 +405,14 @@ export function createMockPlayerView(overrides?: {
       tech_progress: [28, 22, 0, 34, 0, 12, 44, 0, 0, 0, 0, 48, 52, 0],
       active_projects: ['ancient_cipher', 'deep_scan_array'],
       max_research_projects: 2,
-      nav_mode: 'autopilot',
+      nav_mode: navMode,
       cruise_speed: 108,
       route: [
         { kind: 'waypoint', x: 1450, y: -780 },
         { kind: 'orbit_planet', planet_id: 1, radius: 56, direction: 1 },
         { kind: 'dock_gate', gate_id: 0 },
       ],
-      orbit_captured: false,
+      orbit_captured: navMode === 'orbiting' || navMode === 'following',
       target_ship: 1,
       auto_engage: true,
       drone_jamming: 0.24,

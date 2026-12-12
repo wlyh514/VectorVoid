@@ -100,7 +100,7 @@ const meta: Meta<ConsoleStoryArgs> = {
           </button>
           <button class="res-chip res-sci" type="button" data-win-open="tech" title="${t('dock.tech')}">
             ${ti('microscope', { size: 14 })}
-            <span class="res-chip-val">+${s.rates.research_rate.toFixed(1)}/s</span>
+            <span class="res-chip-val">+${s.rates.research_rate.toFixed(1)}${t('time.per_year')}</span>
           </button>
         </div>
         <div class="ribbon-right">
@@ -113,7 +113,7 @@ const meta: Meta<ConsoleStoryArgs> = {
           <span class="meta-readout civs-pill" title="${t('status.civs_alive', { alive: 5, total: 6 })}">${ti('flag', { size: 13 })}<span>5/6</span></span>
           <div class="clock-cluster" data-phase="running">
             <span class="status-lamp"></span>
-            <span class="clock-text">03:08</span>
+            <span class="clock-text">188.0 yr</span>
             <button class="clock-pause-btn" type="button" title="${t('action.pause')}">${ti('player-pause', { size: 13 })}</button>
           </div>
           <button class="pill-button icon-pill-btn" type="button">${ti('server', { size: 14 })}<span class="pill-btn-text">${t('kernel.local')}</span></button>

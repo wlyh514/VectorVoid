@@ -6,8 +6,30 @@ use crate::ship::{
     AiPersonality, DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode, RouteStop, ShipId,
     FACILITY_SLOTS,
 };
-use crate::world::{DeathWalls, GateStatus, PlanetKind, StarStyle};
+use crate::world::{
+    DeathWalls, GalaxyConfig, GateStatus, PlanetKind, StarStyle, DEFAULT_YEARS_PER_SECOND,
+    MAP_HALF_SIZE, WALL_CLOSE_SPEED,
+};
 use serde::{Deserialize, Serialize};
+
+fn default_map_half_size() -> f64 {
+    MAP_HALF_SIZE
+}
+fn default_unit_scale() -> f64 {
+    1.0
+}
+fn default_pulsar_count() -> usize {
+    3
+}
+fn default_gate_count() -> usize {
+    4
+}
+fn default_wall_close_speed() -> f64 {
+    WALL_CLOSE_SPEED
+}
+fn default_years_per_second() -> f64 {
+    DEFAULT_YEARS_PER_SECOND
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MatchConfig {
@@ -15,6 +37,33 @@ pub struct MatchConfig {
     pub player_name: String,
     pub player_color: String,
     pub ai_count: usize,
+    #[serde(default = "default_map_half_size")]
+    pub map_half_size: f64,
+    #[serde(default = "default_unit_scale")]
+    pub star_density: f64,
+    #[serde(default = "default_unit_scale")]
+    pub planet_rarity: f64,
+    #[serde(default = "default_pulsar_count")]
+    pub pulsar_count: usize,
+    #[serde(default = "default_gate_count")]
+    pub gate_count: usize,
+    #[serde(default = "default_wall_close_speed")]
+    pub wall_close_speed: f64,
+    #[serde(default = "default_years_per_second")]
+    pub years_per_second: f64,
+}
+
+impl MatchConfig {
+    pub fn galaxy_config(&self) -> GalaxyConfig {
+        GalaxyConfig {
+            map_half_size: self.map_half_size,
+            star_density: self.star_density,
+            planet_rarity: self.planet_rarity,
+            pulsar_count: self.pulsar_count,
+            gate_count: self.gate_count,
+            wall_close_speed: self.wall_close_speed,
+        }
+    }
 }
 
 impl Default for MatchConfig {
@@ -24,6 +73,13 @@ impl Default for MatchConfig {
             player_name: "Vanguard".to_string(),
             player_color: "#74e2f2".to_string(),
             ai_count: 5,
+            map_half_size: MAP_HALF_SIZE,
+            star_density: 1.0,
+            planet_rarity: 1.0,
+            pulsar_count: 3,
+            gate_count: 4,
+            wall_close_speed: WALL_CLOSE_SPEED,
+            years_per_second: DEFAULT_YEARS_PER_SECOND,
         }
     }
 }
@@ -266,6 +322,9 @@ pub struct CivSummary {
 pub struct PlayerView {
     pub tick: u64,
     pub time: f64,
+    pub time_years: f64,
+    pub years_per_second: f64,
+    pub map_half_size: f64,
     pub match_state: MatchState,
     pub walls: DeathWalls,
     pub self_ship: OwnShipView,

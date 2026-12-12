@@ -22,13 +22,14 @@ use crate::ship::{
 };
 use crate::world::{
     Galaxy, GateStatus, PlanetKind, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS, GATE_EXTRACT_RADIUS,
-    MAP_HALF_SIZE, WALL_DPS,
+    MAP_HALF_SIZE, MAX_YEARS_PER_SECOND, MIN_YEARS_PER_SECOND, WALL_DPS,
 };
 
 const BIOMASS_PER_ACTIVE_POP_SEC: f64 = 0.042;
 const PLANET_BIOMASS_EXTRACT_RATE: f64 = 4.6;
 const PLANET_MINERAL_EXTRACT_RATE: f64 = 4.2;
 const PLANET_RINGED_FUEL_RATE: f64 = 1.4;
+const WEAPON_FUEL_RATE_TAU: f64 = 4.0;
 const AI_THINK_INTERVAL_TICKS: u64 = 30; // 0.5s decision cadence
 const MAX_EVENTS_PER_SHIP: usize = 32;
 
@@ -45,6 +46,7 @@ const AI_ROSTER: &[(&str, &str, AiPersonality)] = &[
 pub struct GameWorld {
     pub tick: u64,
     pub time: f64,
+    pub years_per_second: f64,
     pub paused: bool,
     pub winner: Option<ShipId>,
     pub galaxy: Galaxy,
@@ -89,12 +91,16 @@ impl GameWorld {
     pub fn new(config: MatchConfig) -> Self {
         let ai_count = config.ai_count.clamp(1, 7);
         let total_ships = 1 + ai_count;
-        let galaxy = Galaxy::generate(config.seed, total_ships);
+        let years_per_second = config
+            .years_per_second
+            .clamp(MIN_YEARS_PER_SECOND, MAX_YEARS_PER_SECOND);
+        let galaxy = Galaxy::generate(config.seed, total_ships, config.galaxy_config());
         let mut rng = Rng::new(config.seed ^ 0x517c_c1b7_2722_0a95);
 
         let mut world = Self {
             tick: 0,
             time: 0.0,
+            years_per_second,
             paused: false,
             winner: None,
             galaxy,
@@ -318,13 +324,11 @@ impl GameWorld {
                 }
                 let t = Vec2::new(x, y).clamped_len(1.0);
                 self.physics[idx].thrust = t;
-                self.navs[idx].mode = NavMode::Manual;
-                self.navs[idx].orbit_captured = false;
+                self.navs[idx].enter_manual();
             }
             Command::CutThrust => {
                 self.physics[idx].thrust = Vec2::ZERO;
-                self.navs[idx].mode = NavMode::Manual;
-                self.navs[idx].orbit_captured = false;
+                self.navs[idx].enter_manual();
             }
             Command::SetCruiseSpeed { speed } => {
                 if speed.is_finite() {
@@ -333,23 +337,24 @@ impl GameWorld {
             }
             Command::SetRoute { stops } => {
                 self.navs[idx].route = stops;
-                self.navs[idx].mode = if self.navs[idx].route.is_empty() {
-                    NavMode::Manual
+                if self.navs[idx].route.is_empty() {
+                    self.navs[idx].enter_manual();
                 } else {
-                    NavMode::Autopilot
-                };
-                self.navs[idx].orbit_captured = false;
+                    self.navs[idx].enter_autopilot();
+                }
             }
             Command::PushRouteStop { stop } => {
                 if self.navs[idx].route.len() < 12 {
+                    let was_empty = self.navs[idx].route.is_empty();
                     self.navs[idx].route.push(stop);
-                    self.navs[idx].mode = NavMode::Autopilot;
+                    if was_empty || self.navs[idx].mode == NavMode::Manual {
+                        self.navs[idx].enter_autopilot();
+                    }
                 }
             }
             Command::ClearRoute => {
                 self.navs[idx].route.clear();
-                self.navs[idx].mode = NavMode::Manual;
-                self.navs[idx].orbit_captured = false;
+                self.navs[idx].enter_manual();
                 self.physics[idx].thrust = Vec2::ZERO;
             }
             Command::SetActivePopRatio { ratio } => {
@@ -508,6 +513,8 @@ impl GameWorld {
                     let w = bp.spec().weapon.unwrap();
                     if self.economies[idx].resources.fuel >= w.fuel_per_shot {
                         self.economies[idx].resources.fuel -= w.fuel_per_shot;
+                        self.economies[idx].rates.flows.fuel_out_weapons +=
+                            w.fuel_per_shot / WEAPON_FUEL_RATE_TAU;
                         self.combats[idx].cooldowns[slot_i] = w.cooldown;
                         let dir = Vec2::new(dir_x, dir_y).normalized_or_zero();
                         let eject_dir = if dir.len_sq() > 0.1 {
@@ -550,7 +557,9 @@ impl GameWorld {
         self.time += dt;
 
         // 1. Advance 4 Walls of Death.
-        self.galaxy.walls.step(self.time, dt);
+        self.galaxy
+            .walls
+            .step(self.time, dt, self.galaxy.wall_min_half);
 
         // 2. Periodically run homogeneous AI brains.
         if self.tick % AI_THINK_INTERVAL_TICKS == 0 {
@@ -564,75 +573,95 @@ impl GameWorld {
         }
 
         // 4. Step physics for every living ship.
+        // Step non-Following ships first so ships in locked Following state read their
+        // target's exact current-tick position & velocity with zero 1-tick lag.
         let ship_count = self.metas.len();
-        // Snapshot physics positions for FollowShip without cloning whole world.
         let mut snap_physics: Vec<ShipPhysics> = Vec::with_capacity(ship_count);
         snap_physics.extend_from_slice(&self.physics);
 
-        for i in 0..ship_count {
-            if !self.physics[i].alive || self.physics[i].extracted {
-                continue;
+        for pass in 0..2 {
+            if pass == 1 {
+                snap_physics.clear();
+                snap_physics.extend_from_slice(&self.physics);
             }
-            let fuel = self.economies[i].resources.fuel;
-            let fuel_eff = self.techs[i].fuel_efficiency_mult();
-            let solar_mult = self.techs[i].solar_refuel_mult();
-            let targets = DynamicTargets {
-                ships: &snap_physics,
-                last_seen_ships: &self.intels[i].last_seen_ships,
-                debris_positions: &self.debris_pos_buf,
-            };
-
-            let out = step_ship_physics(
-                &mut self.physics[i],
-                &mut self.navs[i],
-                fuel,
-                fuel_eff,
-                solar_mult,
-                &self.galaxy,
-                self.time,
-                dt,
-                Some(&targets),
-            );
-
-            if out.advance_stop && !self.navs[i].route.is_empty() {
-                self.navs[i].route.remove(0);
-                if self.navs[i].route.is_empty() {
-                    self.navs[i].mode = NavMode::Manual;
-                    self.physics[i].thrust = Vec2::ZERO;
-                }
-            }
-
-            let econ = &mut self.economies[i];
-            let fuel_cap = econ.caps.fuel;
-            let fuel_delta = out.fuel_refilled - out.fuel_spent;
-            econ.resources.add_clamped(ResourceKind::Fuel, fuel_delta, fuel_cap);
-            econ.rates.fuel_net = fuel_delta / dt;
-            econ.rates.refueling_star = out.refueling_star;
-            econ.rates.pulsar_bonus = out.pulsar_bonus;
-
-            if out.star_impact {
-                self.kill_ship(i as ShipId, DeathReason::StarImpact);
-                continue;
-            }
-            if out.planet_impact_damage > 0.0 {
-                self.hulls[i].hp -= out.planet_impact_damage;
-                if self.hulls[i].hp <= 0.0 {
-                    self.kill_ship(i as ShipId, DeathReason::HullDestroyed);
+            for i in 0..ship_count {
+                if !self.physics[i].alive || self.physics[i].extracted {
                     continue;
                 }
-            }
-
-            // Death Wall damage check.
-            let outside = self.galaxy.walls.is_outside(self.physics[i].pos);
-            let was_outside = self.hulls[i].taking_wall_damage;
-            self.hulls[i].taking_wall_damage = outside;
-            if outside {
-                if !was_outside {
-                    self.push_event(i as ShipId, GameEvent::WallWarning { time: self.time });
+                let is_following = self.navs[i].mode == NavMode::Following;
+                if (pass == 0 && is_following) || (pass == 1 && !is_following) {
+                    continue;
                 }
-                self.hulls[i].hp -= WALL_DPS * dt;
-                if self.hulls[i].hp <= 0.0 {
-                    self.kill_ship(i as ShipId, DeathReason::DeathWall);
+                let fuel = self.economies[i].resources.fuel;
+                let fuel_eff = self.techs[i].fuel_efficiency_mult();
+                let solar_mult = self.techs[i].solar_refuel_mult();
+                let targets = DynamicTargets {
+                    ships: &snap_physics,
+                    last_seen_ships: &self.intels[i].last_seen_ships,
+                    debris_positions: &self.debris_pos_buf,
+                };
+
+                let out = step_ship_physics(
+                    &mut self.physics[i],
+                    &mut self.navs[i],
+                    fuel,
+                    fuel_eff,
+                    solar_mult,
+                    &self.galaxy,
+                    self.time,
+                    dt,
+                    Some(&targets),
+                );
+
+                if out.advance_stop && !self.navs[i].route.is_empty() {
+                    self.navs[i].route.remove(0);
+                    if self.navs[i].route.is_empty() {
+                        self.navs[i].enter_manual();
+                        self.physics[i].thrust = Vec2::ZERO;
+                    } else {
+                        self.navs[i].enter_autopilot();
+                    }
+                }
+
+                let econ = &mut self.economies[i];
+                let fuel_cap = econ.caps.fuel;
+                let fuel_delta = out.fuel_refilled - out.fuel_spent;
+                econ.resources
+                    .add_clamped(ResourceKind::Fuel, fuel_delta, fuel_cap);
+                econ.rates.fuel_net = fuel_delta / dt;
+                econ.rates.refueling_star = out.refueling_star;
+                econ.rates.pulsar_bonus = out.pulsar_bonus;
+                econ.rates.flows.fuel_in_solar = out.fuel_refilled / dt;
+                econ.rates.flows.fuel_out_engines = out.fuel_spent / dt;
+                econ.rates.flows.fuel_out_weapons *= (1.0 - dt / WEAPON_FUEL_RATE_TAU).max(0.0);
+                if econ.rates.flows.fuel_out_weapons < 1e-4 {
+                    econ.rates.flows.fuel_out_weapons = 0.0;
+                }
+
+                if out.star_impact {
+                    self.kill_ship(i as ShipId, DeathReason::StarImpact);
+                    continue;
+                }
+                if out.planet_impact_damage > 0.0 {
+                    self.hulls[i].hp -= out.planet_impact_damage;
+                    if self.hulls[i].hp <= 0.0 {
+                        self.kill_ship(i as ShipId, DeathReason::HullDestroyed);
+                        continue;
+                    }
+                }
+
+                // Death Wall damage check.
+                let outside = self.galaxy.walls.is_outside(self.physics[i].pos);
+                let was_outside = self.hulls[i].taking_wall_damage;
+                self.hulls[i].taking_wall_damage = outside;
+                if outside {
+                    if !was_outside {
+                        self.push_event(i as ShipId, GameEvent::WallWarning { time: self.time });
+                    }
+                    self.hulls[i].hp -= WALL_DPS * dt;
+                    if self.hulls[i].hp <= 0.0 {
+                        self.kill_ship(i as ShipId, DeathReason::DeathWall);
+                    }
                 }
             }
         }
@@ -745,12 +774,18 @@ impl GameWorld {
 
             // Planet orbit resource extraction (Biomass from Habitable, Mineral from Rocky, trace Fuel from Ringed).
             let mut biomass_gain = 0.0;
-            let mut mineral_gain = 0.0;
+            let mut rocky_mineral_gain = 0.0;
+            let mut ringed_mineral_gain = 0.0;
             let mut fuel_planet_gain = 0.0;
             let mut extracting_planet = None;
+            let mut best_extract_dist = f64::INFINITY;
+            let locked_planet_id = match self.navs[i].lock {
+                Some(crate::ship::OrbitFollowLock::OrbitPlanet { planet_id, .. }) => Some(planet_id),
+                _ => None,
+            };
             for planet in &self.galaxy.planets {
                 let star = &self.galaxy.stars[planet.star_id as usize];
-                if (star.pos.x - pos.x).abs() > 1100.0 || (star.pos.y - pos.y).abs() > 1100.0 {
+                if (star.pos.x - pos.x).abs() > 1300.0 || (star.pos.y - pos.y).abs() > 1300.0 {
                     continue;
                 }
                 let p_pos = planet.position_at(star.pos, self.time);
@@ -758,22 +793,33 @@ impl GameWorld {
                 let max_d = planet.extract_distance();
                 if dist <= max_d {
                     let proximity = (1.0 - (dist / max_d) * 0.45).clamp(0.4, 1.0);
-                    extracting_planet = Some(planet.id);
+                    if locked_planet_id == Some(planet.id)
+                        || (extracting_planet != locked_planet_id && dist < best_extract_dist)
+                    {
+                        best_extract_dist = dist;
+                        extracting_planet = Some(planet.id);
+                    }
                     match planet.kind {
                         PlanetKind::Habitable => {
                             biomass_gain += PLANET_BIOMASS_EXTRACT_RATE * proximity;
                         }
                         PlanetKind::Rocky => {
-                            mineral_gain += PLANET_MINERAL_EXTRACT_RATE * mining_mult * proximity;
+                            rocky_mineral_gain +=
+                                PLANET_MINERAL_EXTRACT_RATE * mining_mult * proximity;
                         }
                         PlanetKind::Ringed => {
                             fuel_planet_gain += PLANET_RINGED_FUEL_RATE * proximity;
-                            mineral_gain += 0.8 * mining_mult * proximity;
+                            ringed_mineral_gain += 0.8 * mining_mult * proximity;
                         }
                     }
                 }
             }
+            let mineral_gain = rocky_mineral_gain + ringed_mineral_gain;
             econ.rates.extracting_planet = extracting_planet;
+            econ.rates.flows.biomass_in_planet = biomass_gain;
+            econ.rates.flows.mineral_in_rocky = rocky_mineral_gain;
+            econ.rates.flows.mineral_in_ringed = ringed_mineral_gain;
+            econ.rates.flows.fuel_in_planet = fuel_planet_gain;
 
             // Active population & biomass consumption.
             let active_pop = econ.population * econ.active_ratio;
@@ -843,6 +889,8 @@ impl GameWorld {
             econ.rates.mineral_net = mineral_gain;
             econ.rates.active_population = eff_active_pop;
             econ.rates.workers_per_slot = workers_per_slot;
+            econ.rates.flows.fuel_out_facilities = fuel_upkeep;
+            econ.rates.flows.biomass_out_crew = bio_burn;
 
             self.combats[i].drone_jamming = drone_jamming.min(0.60);
 
@@ -859,12 +907,21 @@ impl GameWorld {
             let mut built_bp: Option<BlueprintId> = None;
             if powered_facilities && factory_work > 0.0 && !econ.factory_queue.is_empty() {
                 let bp = econ.factory_queue[0];
+                let bp_spec = bp.spec();
+                let frac_per_sec = factory_work / bp_spec.build_work.max(1.0);
+                econ.rates.flows.factory_mineral_rate = bp_spec.build_cost.mineral * frac_per_sec;
+                econ.rates.flows.factory_fuel_rate = bp_spec.build_cost.fuel * frac_per_sec;
+                econ.rates.flows.factory_biomass_rate = bp_spec.build_cost.biomass * frac_per_sec;
                 econ.factory_progress += factory_work * dt;
-                if econ.factory_progress >= bp.spec().build_work {
+                if econ.factory_progress >= bp_spec.build_work {
                     econ.factory_progress = 0.0;
                     econ.factory_queue.remove(0);
                     built_bp = Some(bp);
                 }
+            } else {
+                econ.rates.flows.factory_mineral_rate = 0.0;
+                econ.rates.flows.factory_fuel_rate = 0.0;
+                econ.rates.flows.factory_biomass_rate = 0.0;
             }
 
             // Research progress across active projects ([1, research_stations]).
@@ -1159,6 +1216,8 @@ impl GameWorld {
 
                 // Fire weapon!
                 self.economies[i].resources.fuel -= w.fuel_per_shot;
+                self.economies[i].rates.flows.fuel_out_weapons +=
+                    w.fuel_per_shot / WEAPON_FUEL_RATE_TAU;
                 self.combats[i].cooldowns[s] = w.cooldown;
 
                 // Compute hit chance (Drones reduce opponent artillery accuracy!).
@@ -1288,6 +1347,9 @@ impl GameWorld {
         // 4. Drift debris & channel looting for nearby living ships.
         for econ in &mut self.economies {
             econ.rates.looting_debris = None;
+            econ.rates.flows.fuel_in_debris = 0.0;
+            econ.rates.flows.biomass_in_debris = 0.0;
+            econ.rates.flows.mineral_in_debris = 0.0;
         }
         let mut salvaged_events: Vec<(ShipId, BlueprintId)> = Vec::new();
         for deb in &mut self.debris {
@@ -1321,6 +1383,21 @@ impl GameWorld {
                     if take > 0.0 {
                         *deb.resources.get_mut(kind) -= take;
                         econ.resources.add_clamped(kind, take, caps.get(kind));
+                        let rate = take / dt;
+                        match kind {
+                            ResourceKind::Fuel => {
+                                econ.rates.flows.fuel_in_debris += rate;
+                                econ.rates.fuel_net += rate;
+                            }
+                            ResourceKind::Biomass => {
+                                econ.rates.flows.biomass_in_debris += rate;
+                                econ.rates.biomass_net += rate;
+                            }
+                            ResourceKind::Mineral => {
+                                econ.rates.flows.mineral_in_debris += rate;
+                                econ.rates.mineral_net += rate;
+                            }
+                        }
                     }
                 }
 
@@ -1568,7 +1645,7 @@ impl GameWorld {
             last_seen_ships: &intel.last_seen_ships,
             debris_positions: &debris_pairs,
         };
-        let preview_secs = if nav.mode == NavMode::Autopilot && !nav.route.is_empty() {
+        let preview_secs = if nav.mode != NavMode::Manual && !nav.route.is_empty() {
             34.0
         } else {
             16.0
@@ -1603,6 +1680,9 @@ impl GameWorld {
         PlayerView {
             tick: self.tick,
             time: self.time,
+            time_years: self.time * self.years_per_second,
+            years_per_second: self.years_per_second,
+            map_half_size: self.galaxy.map_half_size,
             match_state,
             walls: self.galaxy.walls,
             self_ship: OwnShipView {
@@ -1867,6 +1947,7 @@ mod tests {
             player_name: "Tester".into(),
             player_color: "#74e2f2".into(),
             ai_count: 5,
+            ..MatchConfig::default()
         });
         // Simulate 90 seconds of full 60Hz gameplay with 5 AI personalities.
         w.step_ticks(90 * 60);
@@ -1877,5 +1958,230 @@ mod tests {
         // At least one AI civilization should have completed at least one tech in 90s.
         let any_ai_researched = w.techs[1..].iter().any(|t| t.completed_mask != 0);
         assert!(any_ai_researched);
+    }
+
+    #[test]
+    fn custom_match_config_knobs_and_year_scale_work() {
+        let abundant = GameWorld::new(MatchConfig {
+            seed: 7771,
+            map_half_size: 8400.0,
+            star_density: 1.8,
+            planet_rarity: 0.5,
+            pulsar_count: 5,
+            gate_count: 6,
+            wall_close_speed: 0.0,
+            years_per_second: 2.5,
+            ..MatchConfig::default()
+        });
+        let scarce = GameWorld::new(MatchConfig {
+            seed: 7771,
+            map_half_size: 3600.0,
+            star_density: 0.5,
+            planet_rarity: 2.2,
+            pulsar_count: 1,
+            gate_count: 2,
+            wall_close_speed: 14.0,
+            years_per_second: 0.5,
+            ..MatchConfig::default()
+        });
+
+        assert_eq!(abundant.galaxy.map_half_size, 8400.0);
+        assert_eq!(abundant.galaxy.gates.len(), 6);
+        assert_eq!(abundant.galaxy.stars.iter().filter(|s| s.is_pulsar).count(), 5);
+        assert_eq!(scarce.galaxy.gates.len(), 2);
+        assert_eq!(scarce.galaxy.stars.iter().filter(|s| s.is_pulsar).count(), 1);
+        assert!(abundant.galaxy.stars.len() > scarce.galaxy.stars.len());
+        let avg_planets_abundant =
+            abundant.galaxy.planets.len() as f64 / abundant.galaxy.stars.len() as f64;
+        let avg_planets_scarce =
+            scarce.galaxy.planets.len() as f64 / scarce.galaxy.stars.len() as f64;
+        assert!(avg_planets_abundant > avg_planets_scarce + 0.8);
+
+        // Verify wall_close_speed = 0 keeps walls open and time_years scales by years_per_second.
+        let mut w = abundant;
+        w.step_ticks(30 * 60);
+        let view = w.build_player_view(0);
+        assert!(!view.walls.active);
+        assert_eq!(view.years_per_second, 2.5);
+        assert!((view.time_years - view.time * 2.5).abs() < 1e-6);
+        assert_eq!(view.map_half_size, 8400.0);
+    }
+
+    #[test]
+    fn autopilot_approaches_fast_inner_planet_locks_orbit_and_extracts() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        let starter_star_id = w.galaxy.spawn_star_ids[0];
+        let star_planets = w.galaxy.star_planets(starter_star_id);
+        // Pick the innermost (fastest-moving) habitable planet in the starter system!
+        let hab = star_planets
+            .iter()
+            .find(|p| p.kind == PlanetKind::Habitable)
+            .unwrap()
+            .clone();
+
+        // Place ship 750 km away from the star so it must transit, lead-intercept, and insert into orbit.
+        let star_pos = w.galaxy.stars[starter_star_id as usize].pos;
+        w.physics[0].pos = star_pos + Vec2::new(750.0, 220.0);
+        w.physics[0].vel = Vec2::new(-18.0, 24.0);
+        w.economies[0].resources.fuel = w.economies[0].caps.fuel;
+        w.economies[0].resources.biomass = 40.0;
+
+        let desired_r = hab.radius * 2.1 + 26.0;
+        w.apply_command(
+            0,
+            Command::SetRoute {
+                stops: vec![RouteStop::OrbitPlanet {
+                    planet_id: hab.id,
+                    radius: desired_r,
+                    direction: 1,
+                }],
+            },
+        );
+        assert_eq!(w.navs[0].mode, NavMode::Autopilot);
+
+        // Step up to 35 seconds until the ship enters locked Orbiting state.
+        let mut locked_at_tick = None;
+        for tick in 1..=(35 * 60) {
+            w.step_ticks(1);
+            if w.navs[0].mode == NavMode::Orbiting {
+                locked_at_tick = Some(tick);
+                break;
+            }
+        }
+        assert!(
+            locked_at_tick.is_some(),
+            "ship should transition from Autopilot into locked Orbiting state around moving inner planet"
+        );
+
+        let (locked_r, precomputed_fuel_rate) = match w.navs[0].lock {
+            Some(crate::ship::OrbitFollowLock::OrbitPlanet {
+                planet_id,
+                radius,
+                fuel_per_sec,
+                ..
+            }) => {
+                assert_eq!(planet_id, hab.id);
+                (radius, fuel_per_sec)
+            }
+            other => panic!("expected OrbitPlanet lock, got {:?}", other),
+        };
+
+        // Hold orbit for 30 full seconds (more than a full revolution around the star!).
+        let bio_at_lock = w.economies[0].resources.biomass;
+        let fuel_eff = w.techs[0].fuel_efficiency_mult();
+        for _ in 0..(30 * 60) {
+            w.step_ticks(1);
+            assert_eq!(w.navs[0].mode, NavMode::Orbiting);
+            let p_pos = w.galaxy.planet_position(hab.id, w.time);
+            let dist = w.physics[0].pos.dist(p_pos);
+            assert!(
+                (dist - locked_r).abs() < 1e-3,
+                "locked ship must track planet at exact orbit radius (got {dist}, expected {locked_r})"
+            );
+            assert_eq!(w.economies[0].rates.extracting_planet, Some(hab.id));
+            assert!(
+                (w.economies[0].rates.flows.fuel_out_engines - precomputed_fuel_rate * fuel_eff)
+                    .abs()
+                    < 1e-4,
+                "engine fuel rate must match pre-computed station-keeping burn"
+            );
+        }
+        assert!(
+            w.economies[0].resources.biomass > bio_at_lock + 20.0,
+            "locked orbit around habitable planet must reliably harvest biomass"
+        );
+
+        // Issuing manual thrust exits the locked state seamlessly without teleporting.
+        let pos_before = w.physics[0].pos;
+        w.apply_command(0, Command::CutThrust);
+        assert_eq!(w.navs[0].mode, NavMode::Manual);
+        assert!(w.navs[0].lock.is_none());
+        assert_eq!(w.physics[0].pos, pos_before);
+    }
+
+    #[test]
+    fn autopilot_follow_ship_transitions_into_locked_following_state() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        // Put both ships in open space with ship 1 cruising smoothly, ship 0 approaching.
+        w.physics[1].pos = Vec2::new(200.0, 0.0);
+        w.physics[1].vel = Vec2::new(30.0, 12.0);
+        w.navs[1].route.clear();
+        w.navs[1].enter_manual();
+        w.physics[1].thrust = Vec2::ZERO;
+
+        w.physics[0].pos = Vec2::new(-240.0, -40.0);
+        w.physics[0].vel = Vec2::new(35.0, 10.0);
+        w.economies[0].resources.fuel = w.economies[0].caps.fuel;
+        w.update_intel();
+
+        w.apply_command(
+            0,
+            Command::SetRoute {
+                stops: vec![RouteStop::FollowShip {
+                    target_id: 1,
+                    stand_off: 180.0,
+                }],
+            },
+        );
+        assert_eq!(w.navs[0].mode, NavMode::Autopilot);
+
+        let mut entered_following = false;
+        for _ in 0..(25 * 60) {
+            w.step_ticks(1);
+            if w.navs[0].mode == NavMode::Following {
+                entered_following = true;
+                break;
+            }
+        }
+        assert!(entered_following, "ship should transition into Following lock");
+        assert!(matches!(
+            w.navs[0].lock,
+            Some(crate::ship::OrbitFollowLock::FollowShip { target_id: 1, .. })
+        ));
+
+        // Hold formation for 5 seconds and check exact stand-off tracking.
+        for _ in 0..(5 * 60) {
+            w.step_ticks(1);
+            assert_eq!(w.navs[0].mode, NavMode::Following);
+            let dist = w.physics[0].pos.dist(w.physics[1].pos);
+            assert!((dist - 180.0).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn planet_orbit_lock_releases_when_fuel_runs_out() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        let hab = w
+            .galaxy
+            .planets
+            .iter()
+            .find(|p| p.kind == PlanetKind::Habitable)
+            .unwrap()
+            .clone();
+        let star = &w.galaxy.stars[hab.star_id as usize];
+        let target_r = hab.radius + 32.0;
+        let p_pos = hab.position_at(star.pos, w.time);
+        let p_vel = hab.velocity_at(w.time);
+        let rel_speed = (hab.mu / target_r).sqrt();
+        w.physics[0].pos = p_pos + Vec2::new(target_r, 0.0);
+        w.physics[0].vel = p_vel + Vec2::new(0.0, rel_speed);
+        w.apply_command(
+            0,
+            Command::SetRoute {
+                stops: vec![RouteStop::OrbitPlanet {
+                    planet_id: hab.id,
+                    radius: target_r,
+                    direction: 1,
+                }],
+            },
+        );
+        w.step_ticks(2);
+        assert_eq!(w.navs[0].mode, NavMode::Orbiting);
+
+        // Drain fuel to 0 -> lock must cleanly release back to Autopilot (cannot maintain station-keeping).
+        w.economies[0].resources.fuel = 0.0;
+        w.step_ticks(1);
+        assert_eq!(w.navs[0].mode, NavMode::Autopilot);
+        assert!(w.navs[0].lock.is_none());
     }
 }

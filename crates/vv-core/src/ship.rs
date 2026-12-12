@@ -111,6 +111,25 @@ impl FacilitySlot {
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct ResourceFlows {
+    pub fuel_in_solar: f64,
+    pub fuel_in_planet: f64,
+    pub fuel_in_debris: f64,
+    pub fuel_out_engines: f64,
+    pub fuel_out_facilities: f64,
+    pub fuel_out_weapons: f64,
+    pub biomass_in_planet: f64,
+    pub biomass_in_debris: f64,
+    pub biomass_out_crew: f64,
+    pub mineral_in_rocky: f64,
+    pub mineral_in_ringed: f64,
+    pub mineral_in_debris: f64,
+    pub factory_mineral_rate: f64,
+    pub factory_fuel_rate: f64,
+    pub factory_biomass_rate: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct EconomyRates {
     pub fuel_net: f64,
     pub biomass_net: f64,
@@ -124,6 +143,7 @@ pub struct EconomyRates {
     pub extracting_planet: Option<u16>,
     pub looting_debris: Option<u32>,
     pub docking_gate: Option<u8>,
+    pub flows: ResourceFlows,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -334,6 +354,37 @@ pub enum RouteStop {
 pub enum NavMode {
     Manual,
     Autopilot,
+    Orbiting,
+    Following,
+}
+
+/// Pre-computed locked orbital / formation-following state.
+/// Autopilot transitions a ship into this state once position & velocity match.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OrbitFollowLock {
+    OrbitStar {
+        star_id: u16,
+        radius: f64,
+        direction: i8,
+        angle: f64,
+        angular_rate: f64,
+        fuel_per_sec: f64,
+    },
+    OrbitPlanet {
+        planet_id: u16,
+        radius: f64,
+        direction: i8,
+        angle: f64,
+        angular_rate: f64,
+        fuel_per_sec: f64,
+    },
+    FollowShip {
+        target_id: ShipId,
+        stand_off: f64,
+        bearing: f64,
+        fuel_per_sec: f64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -342,6 +393,63 @@ pub struct ShipNav {
     pub cruise_speed: f64,
     pub route: Vec<RouteStop>,
     pub orbit_captured: bool,
+    pub lock: Option<OrbitFollowLock>,
+}
+
+impl ShipNav {
+    #[inline]
+    pub fn enter_manual(&mut self) {
+        self.mode = NavMode::Manual;
+        self.orbit_captured = false;
+        self.lock = None;
+    }
+
+    #[inline]
+    pub fn enter_autopilot(&mut self) {
+        self.mode = NavMode::Autopilot;
+        self.orbit_captured = false;
+        self.lock = None;
+    }
+
+    #[inline]
+    pub fn enter_lock(&mut self, lock: OrbitFollowLock) {
+        self.mode = match lock {
+            OrbitFollowLock::OrbitStar { .. } | OrbitFollowLock::OrbitPlanet { .. } => {
+                NavMode::Orbiting
+            }
+            OrbitFollowLock::FollowShip { .. } => NavMode::Following,
+        };
+        self.orbit_captured = true;
+        self.lock = Some(lock);
+    }
+
+    #[inline]
+    pub fn lock_matches_route(&self) -> bool {
+        let Some(lock) = self.lock else {
+            return false;
+        };
+        let Some(first) = self.route.first() else {
+            return false;
+        };
+        match (self.mode, lock, *first) {
+            (
+                NavMode::Orbiting,
+                OrbitFollowLock::OrbitStar { star_id: a, .. },
+                RouteStop::OrbitStar { star_id: b, .. },
+            ) => a == b,
+            (
+                NavMode::Orbiting,
+                OrbitFollowLock::OrbitPlanet { planet_id: a, .. },
+                RouteStop::OrbitPlanet { planet_id: b, .. },
+            ) => a == b,
+            (
+                NavMode::Following,
+                OrbitFollowLock::FollowShip { target_id: a, .. },
+                RouteStop::FollowShip { target_id: b, .. },
+            ) => a == b,
+            _ => false,
+        }
+    }
 }
 
 impl Default for ShipNav {
@@ -351,6 +459,7 @@ impl Default for ShipNav {
             cruise_speed: DEFAULT_CRUISE_SPEED,
             route: Vec::new(),
             orbit_captured: false,
+            lock: None,
         }
     }
 }

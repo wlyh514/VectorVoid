@@ -1,6 +1,7 @@
 import { t } from '../i18n/index.ts';
 import type { BlueprintSpec, FacilityKind, PlayerView, StaticCatalog } from '../protocol.ts';
 import { ti, type TablerIconName } from './icons.ts';
+import { formatDurationYears, formatSignedPerYear, ratePerYear } from './timeFormat.ts';
 
 export type ResourceFocus = 'all' | 'fuel' | 'biomass' | 'mineral' | 'population';
 export type ProjectionHorizon = 60 | 120 | 300;
@@ -80,11 +81,6 @@ function esc(text: string): string {
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
-}
-
-function formatSignedRate(n: number): string {
-  const rounded = Math.abs(n) < 0.05 ? 0 : n;
-  return `${rounded >= 0 ? '+' : ''}${rounded.toFixed(1)}`;
 }
 
 function findBlueprint(catalog: StaticCatalog, id: string): BlueprintSpec | undefined {
@@ -511,14 +507,15 @@ function renderProjectionSvg(
     })
     .join('');
 
-  // X time axis labels
+  // X time axis labels (in game years)
+  const yps = view.years_per_second;
   const xTicks = [0, 0.25, 0.5, 0.75, 1];
   const xAxisHtml = xTicks
     .map((frac) => {
-      const sec = Math.round(frac * model.horizonSec);
+      const sec = frac * model.horizonSec;
       const x = padL + frac * plotW;
-      const label = sec === 0 ? '0s' : `+${sec}s`;
-      return `<text x="${x.toFixed(1)}" y="${H - 7}" text-anchor="${frac === 0 ? 'start' : frac === 1 ? 'end' : 'middle'}" fill="#7c93ae" font-size="9.5" font-family="var(--mono)">${label}</text>`;
+      const label = frac === 0 ? '0' : `+${formatDurationYears(sec, yps)}`;
+      return `<text x="${x.toFixed(1)}" y="${H - 7}" text-anchor="${frac === 0 ? 'start' : frac === 1 ? 'end' : 'middle'}" fill="#7c93ae" font-size="9.5" font-family="var(--mono)">${esc(label)}</text>`;
     })
     .join('');
 
@@ -625,7 +622,7 @@ function donutArcPath(
 
 function renderPieSvg(
   slices: readonly PieSlice[],
-  total: number,
+  totalPerYear: number,
   sign: '+' | '-',
   accentColor: string,
   ariaLabel: string,
@@ -637,7 +634,7 @@ function renderPieSvg(
   const innerR = 33;
 
   let ringsHtml = '';
-  if (slices.length === 0 || total <= 0.004) {
+  if (slices.length === 0 || totalPerYear <= 0.004) {
     ringsHtml = `<circle cx="${cx}" cy="${cy}" r="${(outerR + innerR) * 0.5}" fill="none" stroke="#22354e" stroke-width="${outerR - innerR}" stroke-dasharray="4 4" />`;
   } else if (slices.length === 1) {
     const only = slices[0]!;
@@ -657,24 +654,16 @@ function renderPieSvg(
       .join('');
   }
 
-  const centerText = total <= 0.004 ? '0.0' : `${sign}${total.toFixed(1)}`;
+  const centerText = totalPerYear <= 0.004 ? '0.0' : `${sign}${totalPerYear.toFixed(1)}`;
   return `<svg class="pie-svg" viewBox="0 0 120 120" role="img" aria-label="${esc(ariaLabel)}" data-key="${key}">
     <circle cx="${cx}" cy="${cy}" r="${innerR - 2}" fill="#0a1320" />
     ${ringsHtml}
-    <text x="${cx}" y="${cy - 1}" text-anchor="middle" fill="${total <= 0.004 ? '#7c93ae' : accentColor}" font-size="14" font-weight="700" font-family="var(--mono)">${centerText}</text>
-    <text x="${cx}" y="${cy + 13}" text-anchor="middle" fill="#7c93ae" font-size="9.5" font-family="var(--mono)">/sec</text>
+    <text x="${cx}" y="${cy - 1}" text-anchor="middle" fill="${totalPerYear <= 0.004 ? '#7c93ae' : accentColor}" font-size="14" font-weight="700" font-family="var(--mono)">${centerText}</text>
+    <text x="${cx}" y="${cy + 13}" text-anchor="middle" fill="#7c93ae" font-size="9.5" font-family="var(--mono)">${esc(t('time.per_year'))}</text>
   </svg>`;
 }
 
-function formatEtaDuration(sec: number): string {
-  const s = Math.max(1, Math.round(sec));
-  if (s < 120) return `${s}s`;
-  const m = Math.round(s / 60);
-  if (m >= 15) return '>15m';
-  return `~${m}m`;
-}
-
-function formatRunwayBadge(runway: SeriesRunway): { text: string; tone: string } {
+function formatRunwayBadge(runway: SeriesRunway, yearsPerSecond: number): { text: string; tone: string } {
   switch (runway.status) {
     case 'empty':
       return { text: t('res.depleted'), tone: 'danger' };
@@ -682,12 +671,12 @@ function formatRunwayBadge(runway: SeriesRunway): { text: string; tone: string }
       return { text: t('res.at_cap'), tone: 'ok' };
     case 'draining':
       return {
-        text: t('res.depletes_in', { sec: formatEtaDuration(runway.etaSec ?? 0) }),
+        text: t('res.depletes_in', { dur: formatDurationYears(runway.etaSec ?? 0, yearsPerSecond) }),
         tone: (runway.etaSec ?? 999) < 45 ? 'danger' : 'warn',
       };
     case 'growing':
       return {
-        text: t('res.full_in', { sec: formatEtaDuration(runway.etaSec ?? 0) }),
+        text: t('res.full_in', { dur: formatDurationYears(runway.etaSec ?? 0, yearsPerSecond) }),
         tone: 'ok',
       };
     case 'stable':
@@ -702,6 +691,8 @@ export function renderResourcesPanelHtml(
   horizon: ProjectionHorizon,
 ): string {
   const ship = view.self_ship;
+  const yps = view.years_per_second;
+  const perYear = t('time.per_year');
   const model = computeResourceProjection(view, horizon);
   const breakdown = computeFlowBreakdown(view, catalog, focus);
 
@@ -725,7 +716,7 @@ export function renderResourcesPanelHtml(
   const horizons: ProjectionHorizon[] = [60, 120, 300];
   const horizonBtnsHtml = horizons
     .map(
-      (h) => `<button type="button" class="horizon-btn ${horizon === h ? 'is-active' : ''}" data-key="res-h-${h}" data-action="set-res-horizon" data-horizon="${h}">${esc(t(`res.horizon_${h}`))}</button>`,
+      (h) => `<button type="button" class="horizon-btn ${horizon === h ? 'is-active' : ''}" data-key="res-h-${h}" data-action="set-res-horizon" data-horizon="${h}">${esc(formatDurationYears(h, yps))}</button>`,
     )
     .join('');
 
@@ -746,13 +737,14 @@ export function renderResourcesPanelHtml(
   const summaryCardsHtml = cardsData
     .map((c) => {
       const runway = model.runways[c.id];
-      const badge = formatRunwayBadge(runway);
+      const badge = formatRunwayBadge(runway, yps);
       const pct = Math.min(100, Math.round((c.cur / Math.max(1, c.cap)) * 100));
       const isSel = focus === c.id;
+      const rateYr = ratePerYear(c.rate, yps);
       return `<button type="button" class="res-kpi ${isSel ? 'is-focused' : ''}" data-key="kpi-${c.id}" data-action="set-res-focus" data-focus="${c.id}" title="${esc(c.label)}">
         <div class="res-kpi-top">
           <span class="res-kpi-label">${ti(RESOURCE_ICONS[c.id], { size: 13, color: c.color })}</span>
-          <span class="rate-num ${c.rate > 0.04 ? 'pos' : c.rate < -0.04 ? 'neg' : ''}">${formatSignedRate(c.rate)}/s</span>
+          <span class="rate-num ${rateYr > 0.04 ? 'pos' : rateYr < -0.04 ? 'neg' : ''}">${formatSignedPerYear(c.rate, yps)}${esc(perYear)}</span>
         </div>
         <div class="res-kpi-val">
           <strong>${c.cur.toFixed(0)}</strong><span class="tel-sub">/${Math.round(c.cap)}</span>
@@ -783,10 +775,15 @@ export function renderResourcesPanelHtml(
           ? Math.round(ship.caps.mineral)
           : Math.round(ship.max_population);
 
+  const horizonLabel = formatDurationYears(horizon, yps);
   const projSub =
     focus === 'all'
-      ? t('res.projection_sub_all', { sec: horizon })
-      : t('res.projection_sub_single', { name: focusName, sec: horizon, cap: focusCap });
+      ? t('res.projection_sub_all', { dur: horizonLabel })
+      : t('res.projection_sub_single', { name: focusName, dur: horizonLabel, cap: focusCap });
+
+  const incomeTotalYr = ratePerYear(breakdown.incomeTotal, yps);
+  const expenseTotalYr = ratePerYear(breakdown.expenseTotal, yps);
+  const netYr = ratePerYear(breakdown.net, yps);
 
   const renderLegend = (slices: readonly PieSlice[], sign: '+' | '-', emptyTitle: string, emptyHint: string) => {
     if (slices.length === 0) {
@@ -800,7 +797,7 @@ export function renderResourcesPanelHtml(
         (sl) => `<div class="pie-legend-row" data-key="leg-${sign}-${sl.id}">
           ${ti(sl.icon, { size: 12, color: sl.color })}
           <span class="pie-leg-name">${esc(sl.label)}</span>
-          <span class="mono-val">${sign}${sl.value.toFixed(2)}/s</span>
+          <span class="mono-val">${sign}${ratePerYear(sl.value, yps).toFixed(2)}${esc(perYear)}</span>
           <span class="pie-leg-pct">${Math.round(sl.share * 100)}%</span>
         </div>`,
       )
@@ -828,26 +825,26 @@ export function renderResourcesPanelHtml(
     <section class="panel-block res-pie-section" data-key="res-breakdown">
       <div class="block-head">
         <h3>${esc(t('res.income_title'))} / ${esc(t('res.expense_title'))}</h3>
-        <span class="mono-val ${breakdown.net > 0.04 ? 'pos' : breakdown.net < -0.04 ? 'neg' : ''}">${esc(t('res.net_balance'))}: ${formatSignedRate(breakdown.net)}/s</span>
+        <span class="mono-val ${netYr > 0.04 ? 'pos' : netYr < -0.04 ? 'neg' : ''}">${esc(t('res.net_balance'))}: ${formatSignedPerYear(breakdown.net, yps)}${esc(perYear)}</span>
       </div>
       <div class="pie-split-grid">
         <div class="pie-card" data-key="pie-card-in">
           <div class="pie-card-title">
             <span>${esc(t('res.income_title'))}</span>
-            <span class="rate-num pos">+${breakdown.incomeTotal.toFixed(2)}/s</span>
+            <span class="rate-num pos">+${incomeTotalYr.toFixed(2)}${esc(perYear)}</span>
           </div>
           <div class="pie-body">
-            ${renderPieSvg(breakdown.incomeSlices, breakdown.incomeTotal, '+', '#5ce0a0', t('res.income_title'), 'pie-svg-in')}
+            ${renderPieSvg(breakdown.incomeSlices, incomeTotalYr, '+', '#5ce0a0', t('res.income_title'), 'pie-svg-in')}
             ${renderLegend(breakdown.incomeSlices, '+', t('res.no_income'), t('res.no_income_hint'))}
           </div>
         </div>
         <div class="pie-card" data-key="pie-card-out">
           <div class="pie-card-title">
             <span>${esc(t('res.expense_title'))}</span>
-            <span class="rate-num neg">-${breakdown.expenseTotal.toFixed(2)}/s</span>
+            <span class="rate-num neg">-${expenseTotalYr.toFixed(2)}${esc(perYear)}</span>
           </div>
           <div class="pie-body">
-            ${renderPieSvg(breakdown.expenseSlices, breakdown.expenseTotal, '-', '#ef6c72', t('res.expense_title'), 'pie-svg-out')}
+            ${renderPieSvg(breakdown.expenseSlices, expenseTotalYr, '-', '#ef6c72', t('res.expense_title'), 'pie-svg-out')}
             ${renderLegend(breakdown.expenseSlices, '-', t('res.no_expense'), t('res.no_expense_hint'))}
           </div>
         </div>

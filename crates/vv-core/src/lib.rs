@@ -13,5 +13,8 @@ pub use engine::GameWorld;
 pub use math::Vec2;
 pub use physics::{default_planet_orbit, default_star_orbit, RoutePreview, SIM_DT};
 pub use protocol::{Command, GameEvent, MatchConfig, MatchState, PlayerView};
-pub use ship::{AiPersonality, DeathReason, FacilitySlot, ModuleItem, NavMode, RouteStop, ShipId};
-pub use world::{DeathWalls, GateStatus, PlanetKind, StarStyle};
+pub use ship::{
+    AiPersonality, DeathReason, FacilitySlot, ModuleItem, NavMode, OrbitFollowLock, RouteStop,
+    ShipId,
+};
+pub use world::{DeathWalls, GalaxyConfig, GateStatus, PlanetKind, StarStyle};

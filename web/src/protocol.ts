@@ -112,7 +112,7 @@ export type PlanetKind = 'habitable' | 'rocky' | 'ringed';
 export type AiPersonality = 'warlord' | 'archivist' | 'nomad' | 'sentinel' | 'fabricator';
 export type DeathReason = 'hull_destroyed' | 'star_impact' | 'death_wall';
 export type ProjectileKind = 'artillery' | 'drone_beam' | 'mine_blast';
-export type NavMode = 'manual' | 'autopilot';
+export type NavMode = 'manual' | 'autopilot' | 'orbiting' | 'following';
 
 export interface ModuleItem {
   readonly item_id: number;
@@ -347,6 +347,9 @@ export interface CivSummary {
 export interface PlayerView {
   readonly tick: number;
   readonly time: number;
+  readonly time_years: number;
+  readonly years_per_second: number;
+  readonly map_half_size: number;
   readonly match_state: MatchState;
   readonly walls: DeathWalls;
   readonly self_ship: OwnShipView;
@@ -367,6 +370,13 @@ export interface MatchConfig {
   readonly player_name: string;
   readonly player_color: string;
   readonly ai_count: number;
+  readonly map_half_size: number;
+  readonly star_density: number;
+  readonly planet_rarity: number;
+  readonly pulsar_count: number;
+  readonly gate_count: number;
+  readonly wall_close_speed: number;
+  readonly years_per_second: number;
 }
 
 export type Command =

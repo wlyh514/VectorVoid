@@ -35,6 +35,7 @@ import {
   type ProjectionHorizon,
   type ResourceFocus,
 } from './resourceCharts.ts';
+import { formatDurationYears, formatYearClock, ratePerYear } from './timeFormat.ts';
 
 export type WindowId = 'resources' | 'ship' | 'tech' | 'nav' | 'combat' | 'log';
 export type DrawerTab = WindowId;
@@ -127,7 +128,7 @@ function blueprintMatchesFilter(bp: BlueprintSpec, filter: BlueprintFilter): boo
   return bp.kind === 'storage';
 }
 
-function blueprintStatChips(bp: BlueprintSpec): string[] {
+function blueprintStatChips(bp: BlueprintSpec, yearsPerSecond: number): string[] {
   const stats: string[] = [];
   if (bp.pop_cap_bonus > 0) stats.push(`+${bp.pop_cap_bonus} Pop`);
   if (bp.research_per_worker > 0) stats.push(`${bp.research_per_worker.toFixed(2)} Sci/w`);
@@ -138,7 +139,9 @@ function blueprintStatChips(bp: BlueprintSpec): string[] {
   if (bp.weapon) {
     stats.push(`${Math.round(bp.weapon.range)}km · ${Math.round(bp.weapon.damage)} dmg`);
   }
-  if (bp.fuel_upkeep > 0) stats.push(`-${bp.fuel_upkeep.toFixed(2)} F/s`);
+  if (bp.fuel_upkeep > 0) {
+    stats.push(`-${ratePerYear(bp.fuel_upkeep, yearsPerSecond).toFixed(2)} F${t('time.per_year')}`);
+  }
   return stats;
 }
 
@@ -230,6 +233,7 @@ export function renderDrawerPanel(
   const bpFilter: BlueprintFilter = uiState.blueprintFilter ?? 'all';
   const techSubTab: TechSubTab = uiState.techSubTab ?? 'research';
   const ship = view.self_ship;
+  const yps = view.years_per_second;
 
   if (tab === 'resources') {
     patchHtml(
@@ -300,7 +304,7 @@ export function renderDrawerPanel(
                 ${spec ? ti(facilityIconName(spec.kind), { size: 14 }) : ''}
                 <span class="slot-name">${esc(tBlueprint(slot.module.blueprint))}</span>
               </div>
-              <div class="slot-sub">${esc(t('ship.slot_equipping', { sec: slot.remaining.toFixed(1) }))}</div>
+              <div class="slot-sub">${esc(t('ship.slot_equipping', { dur: formatDurationYears(slot.remaining, yps) }))}</div>
               <div class="mini-bar striped"><span style="width:${pct}%"></span></div>
             </div>`;
           }
@@ -409,7 +413,7 @@ export function renderDrawerPanel(
             const remWork = Math.max(0, spec.build_work - ship.factory_progress);
             const etaText =
               factoryWorkRate > 0.02 && ship.resources.fuel > 0.1
-                ? t('ship.queue_eta', { sec: Math.max(1, Math.ceil(remWork / factoryWorkRate)) })
+                ? t('ship.queue_eta', { dur: formatDurationYears(remWork / factoryWorkRate, yps) })
                 : t('ship.queue_stalled');
             return `<div class="queue-active-card" style="--slot-accent:${accent}" data-key="queue-0-${bp}">
               <div class="queue-active-icon">${ti(facilityIconName(kind), { size: 22 })}</div>
@@ -472,10 +476,10 @@ export function renderDrawerPanel(
         if (bp.build_cost.biomass > 0) {
           costParts.push(`<span class="cost-chip ${hasBio ? '' : 'is-short'}">${ti('leaf', { size: 11 })}${bp.build_cost.biomass}</span>`);
         }
-        const buildSec = factoryWorkRate > 0.02 ? Math.ceil(bp.build_work / factoryWorkRate) : bp.equip_time;
-        costParts.push(`<span class="cost-chip">${ti('clock', { size: 11 })}${buildSec}s</span>`);
+        const buildSec = factoryWorkRate > 0.02 ? bp.build_work / factoryWorkRate : bp.equip_time;
+        costParts.push(`<span class="cost-chip">${ti('clock', { size: 11 })}${esc(formatDurationYears(buildSec, yps))}</span>`);
 
-        const statsHtml = blueprintStatChips(bp)
+        const statsHtml = blueprintStatChips(bp, yps)
           .map((st) => `<span class="stat-pill">${esc(st)}</span>`)
           .join('');
 
@@ -638,7 +642,10 @@ export function renderDrawerPanel(
       const cost = spec?.cost ?? 1;
       const pct = Math.min(100, Math.round((prog / Math.max(1, cost)) * 100));
       const rem = Math.max(0, cost - prog);
-      const eta = ratePerProject > 0.01 ? t('tech.eta', { sec: Math.max(1, Math.ceil(rem / ratePerProject)) }) : '—';
+      const eta =
+        ratePerProject > 0.01
+          ? t('tech.eta', { dur: formatDurationYears(rem / ratePerProject, yps) })
+          : '—';
       const accent = spec ? TECH_CAT_ACCENTS[spec.category] : '#4fd1c5';
       const catLabel = spec ? tTechCategory(spec.category) : '';
       const catIcon = spec ? techCategoryIconName(spec.category) : 'microscope';
@@ -679,7 +686,7 @@ export function renderDrawerPanel(
               const rem = Math.max(0, spec.cost - prog);
               const eta =
                 estOptionRate > 0.01
-                  ? t('tech.eta', { sec: Math.max(1, Math.ceil(rem / estOptionRate)) })
+                  ? t('tech.eta', { dur: formatDurationYears(rem / estOptionRate, yps) })
                   : null;
               const accent = TECH_CAT_ACCENTS[spec.category];
               const catLabel = tTechCategory(spec.category);
@@ -718,7 +725,7 @@ export function renderDrawerPanel(
             <h3 class="row-title-with-icon">${ti('microscope', { size: 14 })}${esc(t('tech.title', { active: ship.active_projects.length, max: ship.max_research_projects }))}</h3>
             <div class="tech-rate-group">
               ${pulsarPct > 0 ? `<span class="meta-pill pulsar-pill row-title-with-icon" data-key="pulsar-pill">${ti('sparkles', { size: 11 })}${esc(t('tech.pulsar_boost', { pct: pulsarPct }))}</span>` : ''}
-              <span class="mono-val">${esc(t('tech.rate', { rate: ship.rates.research_rate.toFixed(2) }))}</span>
+              <span class="mono-val">${esc(t('tech.rate', { rate: ratePerYear(ship.rates.research_rate, yps).toFixed(2) }))}</span>
             </div>
           </div>
           <div class="tech-queue-list" data-key="rslots">${queueSlotsHtml}</div>
@@ -770,14 +777,30 @@ export function renderDrawerPanel(
       )
       .join('');
 
+    const navBadgeClass =
+      ship.nav_mode === 'orbiting' || ship.nav_mode === 'following'
+        ? 'good'
+        : ship.nav_mode === 'autopilot'
+          ? 'cyan'
+          : '';
+    const navModeLabel =
+      ship.nav_mode === 'orbiting'
+        ? t('nav.mode_orbiting')
+        : ship.nav_mode === 'following'
+          ? t('nav.mode_following')
+          : ship.nav_mode === 'autopilot'
+            ? t('nav.mode_autopilot')
+            : t('nav.mode_manual');
+    const previewEta = formatDurationYears(preview.estimated_time, yps);
+
     patchHtml(
       container,
       `
       <section class="panel-block" data-key="nav-ctrl">
         <div class="block-head">
           <h3 class="row-title-with-icon">${ti('compass', { size: 14 })}${esc(t('nav.title'))}</h3>
-          <span class="meta-pill ${ship.nav_mode === 'autopilot' ? 'cyan' : ''}">
-            ${esc(ship.nav_mode === 'autopilot' ? t('nav.mode_autopilot') : t('nav.mode_manual'))}
+          <span class="meta-pill ${navBadgeClass}">
+            ${esc(navModeLabel)}
           </span>
         </div>
 
@@ -797,11 +820,11 @@ export function renderDrawerPanel(
               preview.runs_out_of_fuel
                 ? t('nav.fuel_warn', {
                     cost: preview.estimated_fuel_cost.toFixed(1),
-                    eta: preview.estimated_time.toFixed(0),
+                    eta: previewEta,
                   })
                 : t('nav.fuel_ok', {
                     cost: preview.estimated_fuel_cost.toFixed(1),
-                    eta: preview.estimated_time.toFixed(0),
+                    eta: previewEta,
                   }),
             )}</strong>
           </div>
@@ -855,7 +878,7 @@ export function renderDrawerPanel(
         </div>
         <div class="weapon-sub">
           <span>${Math.round(spec.weapon.range)}km · ${Math.round(spec.weapon.damage)} dmg</span>
-          <span class="mono-val">${cd <= 0 ? ti('circle-check', { size: 13, title: t('combat.ready') }) : `${cd.toFixed(1)}s`}</span>
+          <span class="mono-val">${cd <= 0 ? ti('circle-check', { size: 13, title: t('combat.ready') }) : esc(formatDurationYears(cd, yps))}</span>
         </div>
         <div class="mini-bar"><span style="width:${pct}%;background:${accent}"></span></div>
       </div>`);
@@ -972,7 +995,7 @@ export function renderDrawerPanel(
     .reverse()
     .map(
       (ev, revIdx) => `<div class="event-row tone-${eventTone(ev.kind)}" data-key="ev-${view.events.length - 1 - revIdx}">
-        <span class="mono-val">${formatTime(ev.time)}</span>
+        <span class="mono-val">${esc(formatYearClock(ev.time, yps))}</span>
         ${ti(eventIconName(ev.kind), { size: 13 })}
         <span>${esc(formatEventText(ev))}</span>
       </div>`,
