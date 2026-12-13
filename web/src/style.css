@@ -1745,12 +1745,11 @@ select:focus-visible {
 }
 
 .cmd-window-tech .win-body {
-  overflow: hidden;
+  overflow-y: auto;
 }
 
 .tech-panel-layout {
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1838,8 +1837,7 @@ select:focus-visible {
 }
 
 .tech-options-panel {
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1853,7 +1851,6 @@ select:focus-visible {
 .tech-options-scroll {
   flex: 1 1 auto;
   min-height: 0;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2536,7 +2533,6 @@ select:focus-visible {
    ========================================================= */
 @media (max-width: 1120px) {
   .ribbon-brand h1,
-  .civs-pill,
   .clock-phase {
     display: none;
   }
@@ -2547,7 +2543,6 @@ select:focus-visible {
 }
 
 @media (max-width: 860px) {
-  .wall-pill,
   .chart-hint {
     display: none;
   }
@@ -2735,6 +2730,87 @@ select:focus-visible {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  .res-filter-bar {
+    flex-shrink: 0;
+    flex-wrap: nowrap;
+    gap: 4px;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .res-filter-bar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .res-filter-btn {
+    flex: 1 0 auto;
+    padding: 5px 7px;
+    min-height: 28px;
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .wall-pill,
+  .civs-pill {
+    padding: 0 6px;
+    font-size: 10.5px;
+    gap: 3px;
+  }
+
+  .civs-pill {
+    display: none;
+  }
+
+  .ribbon-brand {
+    display: none;
+  }
+
+  .ribbon-right {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    gap: 3px;
+  }
+
+  .clock-cluster {
+    padding: 0 2px;
+    gap: 3px;
+  }
+
+  .clock-cluster .status-lamp {
+    display: none;
+  }
+
+  .chart-top-right .objective-pill {
+    max-width: 185px;
+    font-size: 10.5px;
+    padding: 4px 8px;
+  }
+
+  .chart-footer .chart-hint-mobile {
+    display: block;
+  }
+
+  .modal-card.session-card {
+    display: flex;
+    flex-direction: column;
+    max-height: 90dvh;
+    padding-bottom: 0;
+  }
+
+  .modal-card.session-card .form-grid {
+    overflow-y: auto;
+    padding-bottom: 10px;
+  }
+
+  .modal-card.session-card .modal-actions-split {
+    position: sticky;
+    bottom: 0;
+    background: linear-gradient(180deg, rgba(11, 20, 34, 0.92), rgba(8, 15, 27, 0.99));
+    margin: 0 -18px;
+    padding: 10px 18px 14px;
+    border-top: 1px solid var(--line);
+  }
+
   .pie-split-grid,
   .weapon-grid,
   .nav-metrics-grid {
@@ -2776,6 +2852,331 @@ select:focus-visible {
   .dock-label {
     font-size: 9px;
   }
+}
+
+/* =========================================================
+   Playtest UX & Tactical Clarity Additions
+   ========================================================= */
+
+.clock-speed-btn {
+  height: 22px;
+  min-width: 28px;
+  padding: 0 6px;
+  border-radius: 3px;
+  border: 1px solid rgba(132, 155, 181, 0.35);
+  background: rgba(16, 30, 48, 0.85);
+  color: #a9c1dc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.clock-speed-btn:hover {
+  border-color: var(--cyan);
+  color: #eaf7ff;
+}
+
+.clock-speed-btn.is-boosted {
+  border-color: rgba(79, 209, 197, 0.65);
+  background: rgba(79, 209, 197, 0.16);
+  color: var(--cyan);
+}
+
+.win-pin-btn.is-pinned {
+  border-color: rgba(79, 209, 197, 0.55);
+  background: rgba(79, 209, 197, 0.14);
+}
+
+@media (max-width: 419px) {
+  .ribbon-right .wall-pill:not(.is-alert) {
+    display: none;
+  }
+}
+
+@media (max-width: 359px) {
+  .ribbon-right {
+    flex-wrap: wrap;
+  }
+}
+
+.objective-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 250px;
+  padding: 5px 10px;
+  border-radius: 4px;
+  border: 1px solid rgba(230, 184, 92, 0.36);
+  background: rgba(9, 17, 30, 0.88);
+  color: #e6ecf5;
+  font-size: 11.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 14px rgba(3, 8, 16, 0.45);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.objective-pill:hover {
+  border-color: var(--cyan);
+  background: rgba(14, 28, 46, 0.94);
+}
+
+.objective-pill[data-state='active-gate'] {
+  border-color: rgba(92, 224, 160, 0.72);
+  background: rgba(14, 42, 34, 0.92);
+  color: #9bf5c7;
+}
+
+.objective-pill[data-state='ready'] {
+  border-color: rgba(79, 209, 197, 0.65);
+  color: #aef4ec;
+}
+
+.objective-pill[data-state='activating'] {
+  border-color: rgba(247, 190, 124, 0.7);
+  color: #ffdbb0;
+}
+
+.objective-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart-hint-mobile {
+  display: none;
+  font-size: 10.5px;
+  color: #8ea7c4;
+  text-shadow: 0 1px 4px #040812;
+}
+
+/* Field Guide modal */
+.guide-card {
+  width: min(560px, 92vw);
+  max-height: 86dvh;
+  overflow-y: auto;
+}
+
+.guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.guide-head h2 {
+  margin: 0;
+}
+
+.guide-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.guide-section {
+  padding: 10px 12px;
+  border-radius: 4px;
+  border: 1px solid rgba(56, 82, 114, 0.5);
+  background: rgba(11, 22, 37, 0.75);
+}
+
+.guide-section h3 {
+  margin: 0 0 5px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #e2edf9;
+}
+
+.guide-section p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #a9c0d8;
+}
+
+/* Ship & Facilities polish */
+.is-cargo-highlight {
+  border-color: rgba(79, 209, 197, 0.45) !important;
+  background: rgba(15, 36, 46, 0.55) !important;
+}
+
+.item-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.slot-stat-line {
+  font-size: 10.5px;
+  color: #8ea7c4;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.empty-slots-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(68, 96, 128, 0.4);
+}
+
+.empty-slots-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.empty-slot-chip {
+  height: 24px;
+  min-width: 34px;
+  padding: 0 7px;
+  border-radius: 3px;
+  border: 1px dashed rgba(94, 126, 160, 0.45);
+  background: rgba(10, 20, 34, 0.65);
+  color: #7d96b3;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.empty-slot-chip:hover,
+.empty-slot-chip.is-selected {
+  border-style: solid;
+  border-color: var(--cyan);
+  background: rgba(79, 209, 197, 0.14);
+  color: #d6f7f3;
+}
+
+.bp-req-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid rgba(242, 182, 109, 0.35);
+  background: rgba(242, 182, 109, 0.1);
+  color: #f2c98a;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+/* Tech Extraction Roadmap */
+.tech-roadmap-block {
+  border-color: rgba(230, 184, 92, 0.34);
+  background: rgba(26, 24, 18, 0.42);
+}
+
+.tech-roadmap-block.is-complete {
+  border-color: rgba(92, 224, 160, 0.5);
+  background: rgba(14, 38, 32, 0.55);
+}
+
+.roadmap-chain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.roadmap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 3px;
+  border: 1px solid rgba(72, 98, 128, 0.45);
+  background: rgba(12, 22, 36, 0.8);
+  color: #9bb3cd;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.roadmap-chip.is-done {
+  border-color: rgba(92, 224, 160, 0.45);
+  background: rgba(92, 224, 160, 0.12);
+  color: #82f0bb;
+}
+
+.roadmap-chip.is-active {
+  border-color: rgba(79, 209, 197, 0.65);
+  background: rgba(79, 209, 197, 0.18);
+  color: #aef4ec;
+  cursor: pointer;
+}
+
+.roadmap-chip.is-avail {
+  border-color: rgba(230, 184, 92, 0.55);
+  background: rgba(230, 184, 92, 0.12);
+  color: #f6d591;
+  cursor: pointer;
+}
+
+.roadmap-chip.is-avail:hover {
+  border-color: var(--cyan);
+  color: #ffffff;
+}
+
+.roadmap-chip:disabled {
+  cursor: default;
+}
+
+/* Economy All-mode per-resource net pills */
+.res-all-net-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.res-net-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid rgba(72, 98, 128, 0.45);
+  background: rgba(10, 19, 32, 0.78);
+  color: #d6e4f2;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+/* Navigation hold banner */
+.nav-hold-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 7px 9px;
+  border-radius: 4px;
+  border: 1px solid rgba(242, 182, 109, 0.45);
+  background: rgba(242, 182, 109, 0.1);
+  color: #f6d29a;
+  font-size: 11px;
+}
+
+.meta-pill.danger-pill {
+  border-color: rgba(239, 108, 114, 0.6);
+  background: rgba(239, 108, 114, 0.16);
+  color: #ff999e;
 }
 
 @media (prefers-reduced-motion: reduce) {

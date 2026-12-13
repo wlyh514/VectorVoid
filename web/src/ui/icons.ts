@@ -15,10 +15,12 @@ import compassSvg from '@tabler/icons/filled/compass.svg?raw';
 import diamondSvg from '@tabler/icons/filled/diamond.svg?raw';
 import directionArrowsSvg from '@tabler/icons/filled/direction-arrows.svg?raw';
 import engineSvg from '@tabler/icons/filled/engine.svg?raw';
+import eyeSvg from '@tabler/icons/filled/eye.svg?raw';
 import flagSvg from '@tabler/icons/filled/flag.svg?raw';
 import flameSvg from '@tabler/icons/filled/flame.svg?raw';
 import flask2Svg from '@tabler/icons/filled/flask-2.svg?raw';
 import gaugeSvg from '@tabler/icons/filled/gauge.svg?raw';
+import helpCircleSvg from '@tabler/icons/filled/help-circle.svg?raw';
 import home2Svg from '@tabler/icons/filled/home-2.svg?raw';
 import leafSvg from '@tabler/icons/filled/leaf.svg?raw';
 import lockSvg from '@tabler/icons/filled/lock.svg?raw';
@@ -68,10 +70,12 @@ const RAW_ICONS = {
   diamond: diamondSvg,
   'direction-arrows': directionArrowsSvg,
   engine: engineSvg,
+  eye: eyeSvg,
   flag: flagSvg,
   flame: flameSvg,
   'flask-2': flask2Svg,
   gauge: gaugeSvg,
+  'help-circle': helpCircleSvg,
   'home-2': home2Svg,
   leaf: leafSvg,
   lock: lockSvg,
@@ -122,10 +126,12 @@ export const ICON_COLORS: Record<TablerIconName, string> = {
   diamond: '#df9b74',
   'direction-arrows': '#b38cf7',
   engine: '#4fd1c5',
+  eye: '#60b8ff',
   flag: '#4fd1c5',
   flame: '#f2b66d',
   'flask-2': '#4fd1c5',
   gauge: '#4fd1c5',
+  'help-circle': '#8fb7db',
   'home-2': '#5ce0a0',
   leaf: '#5ce0a0',
   lock: '#f2b66d',

@@ -57,6 +57,7 @@ export interface PanelCallbacks {
   selectSlot(index: number | null): void;
   getSelectedSlot(): number | null;
   clearSelection(): void;
+  focusWorldPoint?: (x: number, y: number) => void;
   setResourceFocus?: (focus: ResourceFocus) => void;
   setResourceHorizon?: (horizon: ProjectionHorizon) => void;
   setShipSubTab?: (tab: ShipSubTab) => void;
@@ -285,51 +286,63 @@ export function renderDrawerPanel(
     `;
 
     if (shipSubTab === 'modules') {
-      const slotsHtml = ship.slots
-        .map((slot, i) => {
-          const sel = selectedSlot === i ? ' is-selected' : '';
-          if (slot.state === 'empty') {
-            return `<div class="slot-card is-empty${sel}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
-              <span class="slot-idx">${i + 1}</span>
-              <span class="slot-name">${esc(t('ship.slot_empty'))}</span>
-            </div>`;
-          }
-          if (slot.state === 'equipping') {
-            const spec = blueprintSpec(catalog, slot.module.blueprint);
-            const accent = spec ? FACILITY_ACCENTS[spec.kind] : '#c8a25a';
-            const pct = Math.round(((slot.total - slot.remaining) / Math.max(0.1, slot.total)) * 100);
-            return `<div class="slot-card is-equipping${sel}" style="--slot-accent:${accent}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
-              <div class="slot-top">
-                <span class="slot-idx">${i + 1}</span>
-                ${spec ? ti(facilityIconName(spec.kind), { size: 14 }) : ''}
-                <span class="slot-name">${esc(tBlueprint(slot.module.blueprint))}</span>
-              </div>
-              <div class="slot-sub">${esc(t('ship.slot_equipping', { dur: formatDurationYears(slot.remaining, yps) }))}</div>
-              <div class="mini-bar striped"><span style="width:${pct}%"></span></div>
-            </div>`;
-          }
+      const activeSlotCards: string[] = [];
+      const emptySlotChips: string[] = [];
+
+      ship.slots.forEach((slot, i) => {
+        const sel = selectedSlot === i ? ' is-selected' : '';
+        if (slot.state === 'empty') {
+          emptySlotChips.push(
+            `<button type="button" class="empty-slot-chip${sel}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}" title="${esc(t('ship.slot_empty'))} #${i + 1}">#${i + 1}</button>`,
+          );
+          return;
+        }
+        if (slot.state === 'equipping') {
           const spec = blueprintSpec(catalog, slot.module.blueprint);
-          const kindTag = spec ? tFacilityKind(spec.kind) : '';
-          const facIcon = spec ? facilityIconName(spec.kind) : 'box';
-          const accent = spec ? FACILITY_ACCENTS[spec.kind] : '#4fd1c5';
-          return `<div class="slot-card is-active ${slot.enabled ? '' : 'is-off'}${sel}" style="--slot-accent:${accent}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
+          const accent = spec ? FACILITY_ACCENTS[spec.kind] : '#c8a25a';
+          const pct = Math.round(((slot.total - slot.remaining) / Math.max(0.1, slot.total)) * 100);
+          activeSlotCards.push(`<div class="slot-card is-equipping${sel}" style="--slot-accent:${accent}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}">
             <div class="slot-top">
               <span class="slot-idx">${i + 1}</span>
-              ${ti(facIcon, { size: 14, title: kindTag })}
+              ${spec ? ti(facilityIconName(spec.kind), { size: 14 }) : ''}
               <span class="slot-name">${esc(tBlueprint(slot.module.blueprint))}</span>
-              ${spec ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
             </div>
-            <div class="slot-actions">
-              <button type="button" class="icon-chip-btn ${slot.enabled ? 'is-on' : ''}" data-key="toggle-${i}" data-action="toggle-slot" data-slot="${i}" data-enabled="${slot.enabled ? '0' : '1'}" title="${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}" aria-label="${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}">
-                ${ti(slot.enabled ? 'toggle-right' : 'toggle-left', { size: 15 })}
-              </button>
-              <button type="button" class="icon-chip-btn" data-key="unequip-${i}" data-action="unequip-slot" data-slot="${i}" title="${esc(t('ship.unequip'))}" aria-label="${esc(t('ship.unequip'))}">
-                ${ti('player-eject', { size: 13 })}
-              </button>
-            </div>
-          </div>`;
-        })
-        .join('');
+            <div class="slot-sub">${esc(t('ship.slot_equipping', { dur: formatDurationYears(slot.remaining, yps) }))}</div>
+            <div class="mini-bar striped"><span style="width:${pct}%"></span></div>
+          </div>`);
+          return;
+        }
+        const spec = blueprintSpec(catalog, slot.module.blueprint);
+        const kindTag = spec ? tFacilityKind(spec.kind) : '';
+        const facIcon = spec ? facilityIconName(spec.kind) : 'box';
+        const accent = spec ? FACILITY_ACCENTS[spec.kind] : '#4fd1c5';
+        const statLine = spec ? blueprintStatChips(spec, yps).slice(0, 2).join(' · ') : '';
+        activeSlotCards.push(`<div class="slot-card is-active ${slot.enabled ? '' : 'is-off'}${sel}" style="--slot-accent:${accent}" data-key="slot-${i}" data-action="select-slot" data-slot="${i}" title="${esc(statLine)}">
+          <div class="slot-top">
+            <span class="slot-idx">${i + 1}</span>
+            ${ti(facIcon, { size: 14, title: kindTag })}
+            <span class="slot-name">${esc(tBlueprint(slot.module.blueprint))}</span>
+            ${spec ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
+          </div>
+          ${statLine ? `<div class="slot-stat-line">${esc(statLine)}</div>` : ''}
+          <div class="slot-actions">
+            <button type="button" class="icon-chip-btn ${slot.enabled ? 'is-on' : ''}" data-key="toggle-${i}" data-action="toggle-slot" data-slot="${i}" data-enabled="${slot.enabled ? '0' : '1'}" title="${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}" aria-label="${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}">
+              ${ti(slot.enabled ? 'toggle-right' : 'toggle-left', { size: 15 })}
+            </button>
+            <button type="button" class="icon-chip-btn" data-key="unequip-${i}" data-action="unequip-slot" data-slot="${i}" title="${esc(t('ship.unequip'))}" aria-label="${esc(t('ship.unequip'))}">
+              ${ti('player-eject', { size: 13 })}
+            </button>
+          </div>
+        </div>`);
+      });
+
+      const emptySlotsHtml =
+        emptySlotChips.length > 0
+          ? `<div class="empty-slots-bar" data-key="empty-slots-bar">
+              <span class="muted-tiny">${esc(t('ship.empty_slots_summary', { count: emptySlotChips.length }))}</span>
+              <div class="empty-slots-chips">${emptySlotChips.join('')}</div>
+            </div>`
+          : '';
 
       const invHtml =
         ship.inventory.length === 0
@@ -338,11 +351,15 @@ export function renderDrawerPanel(
               .map((item) => {
                 const spec = blueprintSpec(catalog, item.blueprint);
                 const kind = spec?.kind ?? 'storage';
+                const statSummary = spec ? blueprintStatChips(spec, yps)[0] ?? '' : '';
                 return `<div class="item-row" style="--slot-accent:${FACILITY_ACCENTS[kind]}" data-key="item-${item.item_id}">
-                  <div class="row-title-with-icon">
-                    ${ti(facilityIconName(kind), { size: 15, title: tFacilityKind(kind) })}
-                    <strong>${esc(tBlueprint(item.blueprint))}</strong>
-                    ${spec ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
+                  <div class="item-row-info">
+                    <div class="row-title-with-icon">
+                      ${ti(facilityIconName(kind), { size: 15, title: tFacilityKind(kind) })}
+                      <strong>${esc(tBlueprint(item.blueprint))}</strong>
+                      ${spec ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
+                    </div>
+                    ${statSummary ? `<span class="muted-tiny">${esc(statSummary)}</span>` : ''}
                   </div>
                   <button type="button" class="btn-sm primary icon-inline-btn" data-action="equip-item" data-item="${item.item_id}" title="${esc(t('ship.equip_prompt'))}">
                     ${ti('circle-plus', { size: 13, color: '#4fd1c5' })}
@@ -352,10 +369,37 @@ export function renderDrawerPanel(
               })
               .join('')}</div>`;
 
+      const inventoryBlockHtml = `
+        <section class="panel-block ${ship.inventory.length > 0 ? 'is-cargo-highlight' : ''}" data-key="ship-inventory">
+          <div class="block-head">
+            <h3 class="row-title-with-icon">${ti('package', { size: 14 })}${esc(t('ship.inventory_title', { count: ship.inventory.length }))}</h3>
+            ${ship.inventory.length > 0 && emptySlotChips.length > 0 ? `<span class="meta-pill cyan">${esc(t('ship.cargo_ready_banner', { count: ship.inventory.length }))}</span>` : ''}
+          </div>
+          ${invHtml}
+        </section>
+      `;
+
+      const slotsBlockHtml = `
+        <section class="panel-block" data-key="ship-slots">
+          <div class="block-head">
+            <h3>${esc(t('ship.slots_title', { used: usedSlots, total: ship.slots.length }))}</h3>
+            ${
+              selectedSlot !== null
+                ? `<span class="meta-pill cyan">#${selectedSlot + 1}</span>`
+                : ''
+            }
+          </div>
+          <div class="slot-grid">${activeSlotCards.join('')}</div>
+          ${emptySlotsHtml}
+        </section>
+      `;
+
       patchHtml(
         container,
         `
         ${subTabBarHtml}
+
+        ${ship.inventory.length > 0 ? inventoryBlockHtml : ''}
 
         <section class="panel-block" data-key="ship-pop">
           <div class="block-head">
@@ -373,24 +417,8 @@ export function renderDrawerPanel(
           ${ship.biomass_depleted ? `<div class="alert-banner danger row-title-with-icon" data-key="biomass-alert">${ti('alert-triangle', { size: 15 })}${esc(t('ship.biomass_depleted'))}</div>` : ''}
         </section>
 
-        <section class="panel-block" data-key="ship-inventory">
-          <div class="block-head">
-            <h3 class="row-title-with-icon">${ti('package', { size: 14 })}${esc(t('ship.inventory_title', { count: ship.inventory.length }))}</h3>
-          </div>
-          ${invHtml}
-        </section>
-        <section class="panel-block" data-key="ship-slots">
-          <div class="block-head">
-            <h3>${esc(t('ship.slots_title', { used: usedSlots, total: ship.slots.length }))}</h3>
-            ${
-              selectedSlot !== null
-                ? `<span class="meta-pill cyan">#${selectedSlot + 1}</span>`
-                : ''
-            }
-          </div>
-          <div class="slot-grid">${slotsHtml}</div>
-        </section>
-
+        ${slotsBlockHtml}
+        ${ship.inventory.length === 0 ? inventoryBlockHtml : ''}
       `,
       );
       return;
@@ -483,16 +511,22 @@ export function renderDrawerPanel(
           .map((st) => `<span class="stat-pill">${esc(st)}</span>`)
           .join('');
 
+        const reqTechLabel =
+          !unlocked && bp.unlock_tech
+            ? t('ship.requires_tech', { tech: tTech(bp.unlock_tech) })
+            : '';
+
         return `<div class="bp-row ${unlocked ? '' : 'is-locked'}" style="--slot-accent:${accent}" data-key="bp-${bp.id}">
           <div class="bp-icon-tile">${ti(facilityIconName(bp.kind), { size: 18 })}</div>
           <div class="bp-info">
             <div class="bp-title">
               <span>${esc(tBlueprint(bp.id))} <span class="tier-tag">T${bp.tier}</span></span>
+              ${reqTechLabel ? `<span class="bp-req-tag">${ti('lock', { size: 10, color: '#f2b66d' })}${esc(reqTechLabel)}</span>` : ''}
             </div>
             <div class="bp-stats">${statsHtml}</div>
             <div class="bp-meta cost-row">${costParts.join('')}</div>
           </div>
-          <button type="button" class="btn-sm primary icon-inline-btn" data-action="queue-bp" data-bp="${bp.id}" ${!unlocked || !affordable ? 'disabled' : ''} title="${esc(unlocked ? t('ship.factory_build') : t('ship.factory_locked'))}">
+          <button type="button" class="btn-sm primary icon-inline-btn" data-action="queue-bp" data-bp="${bp.id}" ${!unlocked || !affordable ? 'disabled' : ''} title="${esc(unlocked ? t('ship.factory_build') : reqTechLabel || t('ship.factory_locked'))}">
             ${unlocked ? `${ti('circle-plus', { size: 12, color: '#4fd1c5' })}<span>${esc(t('ship.factory_build'))}</span>` : ti('lock', { size: 13 })}
           </button>
         </div>`;
@@ -720,11 +754,48 @@ export function renderDrawerPanel(
             })
             .join('');
 
+    // Extraction Tech Roadmap (guides players directly toward Warp Gate Activation win condition)
+    const extractionChain: readonly TechId[] = [
+      'wideband_sensors',
+      'ion_injectors',
+      'ancient_cipher',
+      'warp_gate_activation',
+    ];
+    const gateUnlocked = hasTech(ship.completed_tech_mask, 'warp_gate_activation', catalog);
+    const roadmapStepsHtml = extractionChain
+      .map((tid) => {
+        const done = hasTech(ship.completed_tech_mask, tid, catalog);
+        const active = ship.active_projects.includes(tid);
+        const spec = catalog.techs.find((item) => item.id === tid);
+        const avail = spec ? canResearch(ship.completed_tech_mask, spec, catalog) : false;
+        const cls = done ? 'is-done' : active ? 'is-active' : avail ? 'is-avail' : 'is-locked';
+        return `<button type="button" class="roadmap-chip ${cls}" data-action="${avail || active ? 'toggle-tech' : ''}" data-tech="${tid}" ${done || (!avail && !active) ? 'disabled' : ''} title="${esc(tTech(tid))}">
+          ${done ? ti('circle-check', { size: 11, color: '#5ce0a0' }) : active ? ti('microscope', { size: 11, color: '#4fd1c5' }) : avail ? ti('player-play', { size: 10, color: '#f6d591' }) : tid === 'warp_gate_activation' ? ti('aperture', { size: 11, color: '#e6b85c' }) : ti('lock', { size: 10, color: '#849bb5' })}
+          <span>${esc(tTech(tid))}</span>
+        </button>`;
+      })
+      .join('');
+
+    const roadmapHtml = `
+      <section class="panel-block tech-roadmap-block ${gateUnlocked ? 'is-complete' : ''}" data-key="tech-roadmap">
+        <div class="block-head">
+          <h3 class="row-title-with-icon">${ti('aperture', { size: 13, color: '#e6b85c' })}${esc(t('tech.extraction_path'))}</h3>
+          ${gateUnlocked ? `<span class="meta-pill good">${esc(t('tech.completed'))}</span>` : ''}
+        </div>
+        ${
+          gateUnlocked
+            ? `<p class="block-sub">${esc(t('tech.extraction_done'))}</p>`
+            : `<div class="roadmap-chain">${roadmapStepsHtml}</div>`
+        }
+      </section>
+    `;
+
     patchHtml(
       container,
       `
       <div class="tech-panel-layout" data-key="tech-layout">
         ${subTabBarHtml}
+        ${roadmapHtml}
         <section class="panel-block tech-queue-block" data-key="tech-summary">
           <div class="block-head">
             <h3 class="row-title-with-icon">${ti('microscope', { size: 14 })}${esc(t('tech.title', { active: ship.active_projects.length, max: ship.max_research_projects }))}</h3>
@@ -756,10 +827,23 @@ export function renderDrawerPanel(
      ========================================================= */
   if (tab === 'nav') {
     const preview = view.route_preview;
+    const firstStop = ship.route[0];
+    const hasBlockedQueue =
+      ship.route.length > 1 &&
+      firstStop !== undefined &&
+      (firstStop.kind === 'orbit_star' || firstStop.kind === 'orbit_planet' || firstStop.kind === 'follow_ship');
+
     const stopsHtml =
       ship.route.length === 0
         ? `<p class="muted-note" data-key="route-empty">${esc(t('nav.route_empty'))}</p>`
-        : `<div class="route-timeline" data-key="route-list">${ship.route
+        : `${
+            hasBlockedQueue
+              ? `<div class="alert-banner warn nav-hold-banner" data-key="nav-hold-warn">
+                  <span>${esc(t('nav.hold_warning'))}</span>
+                  <button type="button" class="btn-sm primary" data-action="remove-stop" data-index="0">${esc(t('nav.depart_now'))}</button>
+                </div>`
+              : ''
+          }<div class="route-timeline" data-key="route-list">${ship.route
             .map(
               (stop, idx) => `<div class="route-row" data-key="route-${idx}">
                 <span class="slot-idx">${idx + 1}</span>
@@ -865,6 +949,8 @@ export function renderDrawerPanel(
     const lockedContact = view.contacts.find((c) => c.id === ship.target_ship);
     const weaponRows: string[] = [];
     let hasReadyMine = false;
+    let hasMineLauncher = false;
+    let maxWeaponRange = 0;
 
     ship.slots.forEach((slot, i) => {
       if (slot.state !== 'active') return;
@@ -872,7 +958,15 @@ export function renderDrawerPanel(
       if (!spec?.weapon) return;
       const cd = ship.weapon_cooldowns[i] ?? 0;
       const pct = cd <= 0 ? 100 : Math.max(0, Math.round((1 - cd / spec.weapon.cooldown) * 100));
-      if (spec.kind === 'mine_launcher' && slot.enabled && cd <= 0) hasReadyMine = true;
+      if (slot.enabled && spec.kind !== 'mine_launcher' && spec.weapon.range > maxWeaponRange) {
+        maxWeaponRange = spec.weapon.range;
+      }
+      if (spec.kind === 'mine_launcher') {
+        hasMineLauncher = true;
+        if (slot.enabled && cd <= 0 && ship.resources.fuel >= spec.weapon.fuel_per_shot) {
+          hasReadyMine = true;
+        }
+      }
       const accent = FACILITY_ACCENTS[spec.kind];
 
       weaponRows.push(`<div class="weapon-card ${slot.enabled ? '' : 'is-off'}" style="--slot-accent:${accent}" data-key="weapon-${i}">
@@ -890,18 +984,26 @@ export function renderDrawerPanel(
       </div>`);
     });
 
+    const sortedContacts = [...view.contacts].sort(
+      (a, b) =>
+        Math.hypot(a.pos.x - ship.pos.x, a.pos.y - ship.pos.y) -
+        Math.hypot(b.pos.x - ship.pos.x, b.pos.y - ship.pos.y),
+    );
+
     const contactsHtml =
-      view.contacts.length === 0
+      sortedContacts.length === 0
         ? `<p class="muted-note" data-key="contacts-empty">${esc(t('combat.no_contacts', { range: Math.round(ship.sensor_range) }))}</p>`
-        : `<div class="contact-list" data-key="contacts-list">${view.contacts
+        : `<div class="contact-list" data-key="contacts-list">${sortedContacts
             .map((c) => {
               const dist = Math.hypot(c.pos.x - ship.pos.x, c.pos.y - ship.pos.y);
               const locked = ship.target_ship === c.id;
+              const inRange = maxWeaponRange > 0 && dist <= maxWeaponRange;
               const hpPct = Math.max(0, Math.min(100, Math.round((c.hp / Math.max(1, c.max_hp)) * 100)));
               return `<div class="contact-card ${locked ? 'is-locked-target' : ''}" style="--slot-accent:${esc(c.color)}" data-key="contact-${c.id}">
                 <div class="contact-top">
                   <span class="civ-dot" style="background:${esc(c.color)}"></span>
                   <strong>${esc(c.name)}</strong>
+                  ${inRange ? `<span class="meta-pill danger-pill">${esc(t('combat.in_range'))}</span>` : ''}
                   <span class="mono-val">${Math.round(dist)} km</span>
                 </div>
                 <div class="contact-meta">
@@ -919,19 +1021,28 @@ export function renderDrawerPanel(
                     ${ti('navigation', { size: 12 })}
                     <span>${esc(t('combat.follow'))}</span>
                   </button>
+                  <button type="button" class="btn-sm icon-inline-btn" data-action="locate-point" data-x="${Math.round(c.pos.x)}" data-y="${Math.round(c.pos.y)}" title="${esc(t('combat.locate'))}">
+                    ${ti('eye', { size: 12 })}
+                    <span>${esc(t('combat.locate'))}</span>
+                  </button>
                 </div>
               </div>`;
             })
             .join('')}</div>`;
 
     const jamPct = Math.round(ship.drone_jamming * 100);
+    const mineTitle = hasReadyMine
+      ? t('combat.deploy_mine')
+      : hasMineLauncher
+        ? t('combat.mine_recharging')
+        : t('combat.mine_need_module');
     patchHtml(
       container,
       `
       <section class="panel-block" data-key="combat-ctrl">
         <div class="block-head">
           <h3 class="row-title-with-icon">${ti('target', { size: 14 })}${esc(t('combat.title'))}</h3>
-          <span class="meta-pill cyan">${ti('radar', { size: 11 })} ${jamPct}%</span>
+          <span class="meta-pill cyan" title="${esc(t('combat.jamming_tip', { pct: jamPct }))}">${ti('radar', { size: 11 })} ${esc(t('combat.jamming_short', { pct: jamPct }))}</span>
         </div>
 
         <label class="toggle-row">
@@ -955,7 +1066,7 @@ export function renderDrawerPanel(
       <section class="panel-block" data-key="combat-weapons">
         <div class="block-head">
           <h3>${esc(t('combat.weapons_title'))}</h3>
-          <button type="button" class="btn-sm primary icon-inline-btn" data-action="deploy-mine" ${hasReadyMine ? '' : 'disabled'}>
+          <button type="button" class="btn-sm primary icon-inline-btn" data-action="deploy-mine" ${hasReadyMine ? '' : 'disabled'} title="${esc(mineTitle)}">
             ${ti('bomb', { size: 13 })}
             <span>${esc(t('combat.deploy_mine'))}</span>
           </button>
@@ -1375,6 +1486,14 @@ export function bindPanelActions(
           type: 'set_route',
           stops: [{ kind: 'follow_ship', target_id: sid, stand_off: 360 }],
         });
+        break;
+      }
+      case 'locate-point': {
+        const x = Number(btn.dataset['x']);
+        const y = Number(btn.dataset['y']);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          cb.focusWorldPoint?.(x, y);
+        }
         break;
       }
       case 'deploy-mine': {

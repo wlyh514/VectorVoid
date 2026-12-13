@@ -74,7 +74,7 @@ function renderChartStory(args: ChartStoryArgs): HTMLElement {
         cancelAnimationFrame(rafId);
         return;
       }
-      chart.draw(view, selection, args.showVectors, 1 / 60, MOCK_CATALOG);
+      chart.draw(view, selection, args.showVectors, 1 / 60, { catalog: MOCK_CATALOG });
       rafId = requestAnimationFrame(tick);
     };
     tick();

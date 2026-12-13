@@ -76,8 +76,8 @@ export const TopRibbonStates: StoryObj = {
             </button>
             <button class="res-chip res-pop" type="button">
               ${ti('user', { size: 14 })}
-              <span class="res-chip-val">${Math.round(s.rates.active_population)}</span>
-              <span class="res-chip-cap">/${Math.round(s.population)}</span>
+              <span class="res-chip-val">${Math.round(s.population)}</span>
+              <span class="res-chip-cap">/${Math.round(s.max_population)}</span>
               <span class="res-chip-bar"><span style="width:${Math.round((s.population / s.max_population) * 100)}%"></span></span>
             </button>
             <button class="res-chip res-sci" type="button">
@@ -96,10 +96,12 @@ export const TopRibbonStates: StoryObj = {
             <div class="clock-cluster" data-phase="${v.phase}">
               <span class="status-lamp"></span>
               <span class="clock-text">${v.clock}</span>
+              ${guest ? '' : `<button class="clock-speed-btn" type="button">1×</button>`}
               <button class="clock-pause-btn" type="button" ${guest ? `disabled title="${t('kernel.host_only')}"` : ''}>
                 ${ti(v.phase === 'paused' ? 'player-play' : 'player-pause', { size: 13 })}
               </button>
             </div>
+            <button class="pill-button icon-pill-btn guide-btn" type="button" title="${t('guide.button')}">${ti('help-circle', { size: 14 })}</button>
             <button class="pill-button icon-pill-btn" type="button">${ti('server', { size: 14 })}<span class="pill-btn-text">${t(guest ? 'kernel.remote' : 'kernel.local')}</span></button>
             <button class="pill-button icon-pill-btn" type="button">${ti('message-language', { size: 14 })}<span>EN</span></button>
           </div>

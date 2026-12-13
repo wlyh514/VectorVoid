@@ -238,19 +238,47 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
     });
   }
 
-  // 9. Hostile contacts on sensors (if not already showing under-attack)
+  // 9. Hostile contacts on sensors — separate imminent nearby threats (<1800km) from distant pulsar detections
   if (view.contacts.length > 0 && !recentAttack) {
-    alerts.push({
-      id: 'hostile-contacts',
-      tone: 'warn',
-      icon: 'target',
-      iconColor: '#ef6c72',
-      badge: String(view.contacts.length),
-      title: t('alert.contact_title'),
-      desc: t('alert.contact_desc', { count: view.contacts.length }),
-      action: { kind: 'open-window', windowId: 'combat' },
-      urgent: false,
-    });
+    let closest = view.contacts[0]!;
+    let closestDist = Infinity;
+    let nearbyCount = 0;
+    for (const c of view.contacts) {
+      const d = Math.hypot(c.pos.x - s.pos.x, c.pos.y - s.pos.y);
+      if (d < 1800) nearbyCount += 1;
+      if (d < closestDist) {
+        closestDist = d;
+        closest = c;
+      }
+    }
+    if (nearbyCount > 0) {
+      alerts.push({
+        id: 'hostile-contacts-near',
+        tone: 'danger',
+        icon: 'target',
+        iconColor: '#ff7b82',
+        badge: String(nearbyCount),
+        title: t('alert.contact_nearby_title'),
+        desc: t('alert.contact_nearby_desc', {
+          name: closest.name,
+          dist: Math.round(closestDist),
+        }),
+        action: { kind: 'open-window', windowId: 'combat' },
+        urgent: closestDist < 1100,
+      });
+    } else {
+      alerts.push({
+        id: 'hostile-contacts-far',
+        tone: 'info',
+        icon: 'radar',
+        iconColor: '#b38cf7',
+        badge: String(view.contacts.length),
+        title: t('alert.contact_distant_title'),
+        desc: t('alert.contact_distant_desc', { count: view.contacts.length }),
+        action: { kind: 'open-window', windowId: 'combat' },
+        urgent: false,
+      });
+    }
   }
 
   // 10. Pulsar research boost active

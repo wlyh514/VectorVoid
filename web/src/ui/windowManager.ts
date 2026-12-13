@@ -89,8 +89,10 @@ interface ManagedWindow {
   readonly id: WindowId;
   readonly el: HTMLElement;
   readonly titleEl: HTMLElement;
+  readonly pinBtn: HTMLButtonElement;
   readonly bodyEl: HTMLElement;
   open: boolean;
+  pinned: boolean;
   zIndex: number;
   x: number | null;
   y: number | null;
@@ -106,7 +108,7 @@ export interface WindowManagerOptions {
 }
 
 export interface WindowManager {
-  open(id: WindowId, opts?: { toggle?: boolean }): void;
+  open(id: WindowId, opts?: { toggle?: boolean; keepOpen?: boolean }): void;
   close(id: WindowId): void;
   closeTopmost(): boolean;
   isOpen(id: WindowId): boolean;
@@ -194,6 +196,9 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
           <h2 class="win-title">${t(meta.titleKey)}</h2>
         </div>
         <div class="win-controls">
+          <button type="button" class="win-ctrl-btn win-pin-btn" data-role="pin" title="${t('window.pin')}" aria-label="${t('window.pin')}" aria-pressed="false">
+            ${ti('pin', { size: 14, color: '#849bb5' })}
+          </button>
           <button type="button" class="win-ctrl-btn win-close-btn" data-role="close" title="${t('window.close')}" aria-label="${t('window.close')}">
             ${ti('circle-x', { size: 15, color: '#9ab0c9' })}
           </button>
@@ -203,6 +208,7 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
     `;
 
     const titleEl = winEl.querySelector<HTMLElement>('.win-title')!;
+    const pinBtn = winEl.querySelector<HTMLButtonElement>('[data-role="pin"]')!;
     const closeBtn = winEl.querySelector<HTMLButtonElement>('[data-role="close"]')!;
     const bodyEl = winEl.querySelector<HTMLElement>('[data-role="body"]')!;
     const headerEl = winEl.querySelector<HTMLElement>('.win-header')!;
@@ -211,12 +217,32 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
       id,
       el: winEl,
       titleEl,
+      pinBtn,
       bodyEl,
       open: false,
+      pinned: false,
       zIndex: zCounter,
       x: null,
       y: null,
     };
+
+    const syncPinVisual = () => {
+      pinBtn.classList.toggle('is-pinned', managed.pinned);
+      pinBtn.setAttribute('aria-pressed', String(managed.pinned));
+      const label = managed.pinned ? t('window.unpin') : t('window.pin');
+      pinBtn.title = label;
+      pinBtn.setAttribute('aria-label', label);
+      pinBtn.innerHTML = ti(managed.pinned ? 'pinned' : 'pin', {
+        size: 14,
+        color: managed.pinned ? '#4fd1c5' : '#849bb5',
+      });
+    };
+
+    pinBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      managed.pinned = !managed.pinned;
+      syncPinVisual();
+    });
 
     winEl.addEventListener('pointerdown', () => {
       raiseWindow(managed);
@@ -260,6 +286,11 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
       managed.y = nextY;
       winEl.style.left = `${nextX}px`;
       winEl.style.top = `${nextY}px`;
+      // Dragging a window to a custom position pins it so switching tabs won't dismiss it
+      if (!managed.pinned) {
+        managed.pinned = true;
+        syncPinVisual();
+      }
     });
 
     const endDrag = (e: PointerEvent) => {
@@ -352,12 +383,21 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
         return;
       }
 
-      // On compact mobile screens, keep single bottom-sheet focus; on desktop, allow multiple open windows!
+      // On compact screens keep single sheet; on desktop replace unpinned windows cleanly
+      // so routine dock tab switching never piles overlapping windows across the star chart.
       if (compact) {
         for (const other of windows.values()) {
           if (other.id !== id) {
             other.open = false;
             other.el.hidden = true;
+          }
+        }
+      } else if (!opts?.keepOpen) {
+        for (const other of windows.values()) {
+          if (other.id !== id && other.open && !other.pinned) {
+            other.open = false;
+            other.el.hidden = true;
+            other.el.classList.remove('is-focused');
           }
         }
       }
@@ -366,6 +406,10 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
       target.open = true;
       target.el.hidden = false;
       if (!wasOpen) {
+        if (!target.pinned) {
+          target.x = null;
+          target.y = null;
+        }
         positionWindow(target);
       }
       raiseWindow(target);

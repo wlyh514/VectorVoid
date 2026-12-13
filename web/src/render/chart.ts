@@ -12,6 +12,7 @@ import {
   type SkyStar,
 } from './art.ts';
 import { createFogOfWarRenderer, type FogState } from './fogOfWar.ts';
+import { t } from '../i18n/index.ts';
 import type {
   ChartSelection,
   ContactShipView,
@@ -54,16 +55,29 @@ const PLANET_RESOURCE_ICONS: Record<PlanetKind, readonly MapResourceIcon[]> = {
 
 const wrap = (n: number, len: number) => ((n % len) + len) % len;
 
+export interface ChartDrawOptions {
+  readonly catalog: StaticCatalog;
+  readonly hover?: ChartSelection;
+  readonly showWeaponRanges?: boolean;
+}
+
 export interface ChartController {
   resize(): void;
   resetFog(): void;
-  draw(view: PlayerView, selection: ChartSelection, showVectors: boolean, dt: number, catalog: StaticCatalog): void;
+  draw(
+    view: PlayerView,
+    selection: ChartSelection,
+    showVectors: boolean,
+    dt: number,
+    opts: ChartDrawOptions,
+  ): void;
   hitTest(clientX: number, clientY: number, view: PlayerView): ChartSelection;
   screenToWorld(clientX: number, clientY: number): Vec2;
   worldToScreen(wx: number, wy: number): Vec2;
   isNearOwnShip(clientX: number, clientY: number, view: PlayerView): boolean;
   computeThrustFromDrag(clientX: number, clientY: number, view: PlayerView): Vec2;
   panBy(dxScreen: number, dyScreen: number): void;
+  focusWorldPoint(wx: number, wy: number): void;
   zoomBy(factor: number, anchorClientX?: number, anchorClientY?: number): void;
   setGalaxyOverview(mapHalf: number): void;
   centerOnShip(): void;
@@ -189,6 +203,59 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   let lastShipId = -1;
   let lastTick = -1;
 
+  // Client-side combat hit feedback (floating damage numbers + hit spark bursts + self-hit flash)
+  interface DamageFloat {
+    x: number;
+    y: number;
+    text: string;
+    color: string;
+    age: number;
+    ttl: number;
+  }
+  interface HitSpark {
+    x: number;
+    y: number;
+    vx: number;
+    vy: number;
+    color: string;
+    age: number;
+    ttl: number;
+  }
+  const damageFloats: DamageFloat[] = [];
+  const hitSparks: HitSpark[] = [];
+  const prevHpByShip = new Map<number, number>();
+  let selfHitFlash = 0;
+
+  function spawnImpactFx(wx: number, wy: number, dmg: number, isSelf: boolean): void {
+    const color = isSelf ? '#ff7b82' : '#ffcf7d';
+    damageFloats.push({
+      x: wx,
+      y: wy,
+      text: `-${Math.round(dmg)}`,
+      color,
+      age: 0,
+      ttl: 1.05,
+    });
+    if (damageFloats.length > 24) damageFloats.shift();
+    for (let i = 0; i < 6; i += 1) {
+      const a = (i / 6) * TAU + (exhaustTime * 7.3) % TAU;
+      const spd = 28 + (i % 3) * 20;
+      hitSparks.push({
+        x: wx,
+        y: wy,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        color,
+        age: 0,
+        ttl: 0.42,
+      });
+    }
+    if (hitSparks.length > 60) hitSparks.splice(0, hitSparks.length - 60);
+    if (isSelf) {
+      selfHitFlash = Math.min(1, selfHitFlash + 0.75);
+    }
+  }
+
   function resize(): void {
     width = Math.max(1, canvas.clientWidth);
     height = Math.max(1, canvas.clientHeight);
@@ -248,6 +315,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     cameraY -= dyScreen / zoom;
   }
 
+  function focusWorldPoint(wx: number, wy: number): void {
+    followShip = false;
+    cameraX = wx;
+    cameraY = wy;
+    if (zoom < 0.24) zoom = 0.36;
+  }
+
   function zoomBy(factor: number, anchorClientX?: number, anchorClientY?: number): void {
     const nextZoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * factor));
     if (anchorClientX !== undefined && anchorClientY !== undefined && !followShip) {
@@ -297,28 +371,46 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         return { kind: 'gate', gateId: g.id };
       }
     }
-    // 4. Discovered Planets
+    // 4. Discovered Planets (generous body + floating resource badge hitbox)
     for (const p of view.planets) {
       const px = sx(p.pos.x);
       const py = sy(p.pos.y);
+      const iconCount = PLANET_RESOURCE_ICONS[p.kind].length;
       if (zoom <= PLANET_ICON_ZOOM_THRESHOLD) {
-        const iconCount = PLANET_RESOURCE_ICONS[p.kind].length;
-        const hitX = iconCount > 1 ? 20 : 15;
-        const hitY = 15;
+        const hitX = iconCount > 1 ? 22 : 17;
+        const hitY = 17;
         if (Math.abs(pt.x - px) <= hitX && Math.abs(pt.y - py) <= hitY) {
           return { kind: 'planet', planetId: p.id };
         }
       } else {
-        const r = Math.max(14, p.radius * zoom + 7);
-        if (Math.hypot(pt.x - px, pt.y - py) <= r) {
+        const pr = Math.max(3, p.radius * zoom);
+        const bodyHit = Math.max(18, pr + 10);
+        if (Math.hypot(pt.x - px, pt.y - py) <= bodyHit) {
+          return { kind: 'planet', planetId: p.id };
+        }
+        // Also allow clicking the floating resource badge directly above the planet
+        const badgeSize = resourceBadgeSize(iconCount, 11);
+        const badgeY = py - pr - badgeSize.h * 0.5 - 4;
+        if (
+          Math.abs(pt.x - px) <= badgeSize.w * 0.5 + 6 &&
+          Math.abs(pt.y - badgeY) <= badgeSize.h * 0.5 + 6
+        ) {
           return { kind: 'planet', planetId: p.id };
         }
       }
     }
-    // 5. Stars
+    // 5. Stars (body + floating resource badge)
     for (const s of view.stars) {
-      const r = Math.max(18, s.radius * zoom + 8);
-      if (Math.hypot(pt.x - sx(s.pos.x), pt.y - sy(s.pos.y)) <= r) {
+      const stX = sx(s.pos.x);
+      const stY = sy(s.pos.y);
+      const sr = Math.max(4.5, s.radius * zoom);
+      const r = Math.max(20, sr + 10);
+      if (Math.hypot(pt.x - stX, pt.y - stY) <= r) {
+        return { kind: 'star', starId: s.id };
+      }
+      const starBadgeH = resourceBadgeSize(1, zoom <= PLANET_ICON_ZOOM_THRESHOLD ? 10.5 : 12).h;
+      const badgeY = stY - sr - starBadgeH * 0.5 - 4;
+      if (Math.hypot(pt.x - stX, pt.y - badgeY) <= 14) {
         return { kind: 'star', starId: s.id };
       }
     }
@@ -395,11 +487,21 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       if (x1 < width) ctx.fillRect(Math.max(0, x1), midTop, width - Math.max(0, x1), midBot - midTop);
     }
 
-    ctx.strokeStyle = active ? '#f47272cc' : '#f4727266';
-    ctx.lineWidth = active ? 2 : 1.25;
-    ctx.setLineDash([10, 6]);
+    // High-contrast Void Wall hazard border with animated dash flow when active
+    if (active) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(244, 72, 92, 0.32)';
+      ctx.lineWidth = 7;
+      ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
+      ctx.restore();
+    }
+    ctx.strokeStyle = active ? '#ff6474ee' : '#f4727280';
+    ctx.lineWidth = active ? 2.4 : 1.4;
+    ctx.setLineDash([12, 6]);
+    ctx.lineDashOffset = active ? -exhaustTime * 28 : 0;
     ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
     ctx.setLineDash([]);
+    ctx.lineDashOffset = 0;
     ctx.restore();
   }
 
@@ -677,17 +779,40 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      if (preview.impact_hazard) {
+      if (preview.impact_hazard || preview.runs_out_of_fuel) {
         const ex = sx(pts[pts.length - 2]!);
         const ey = sy(pts[pts.length - 1]!);
-        ctx.strokeStyle = '#f47272';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(ex - 5, ey - 5);
-        ctx.lineTo(ex + 5, ey + 5);
-        ctx.moveTo(ex + 5, ey - 5);
-        ctx.lineTo(ex - 5, ey + 5);
+        const label = preview.impact_hazard ? t('chart.route_hazard') : t('chart.route_low_fuel');
+        const accent = preview.impact_hazard ? '#ff7b82' : '#f7be7c';
+        if (preview.impact_hazard) {
+          ctx.strokeStyle = '#ff7b82';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(ex - 5, ey - 5);
+          ctx.lineTo(ex + 5, ey + 5);
+          ctx.moveTo(ex + 5, ey - 5);
+          ctx.lineTo(ex - 5, ey + 5);
+          ctx.stroke();
+        }
+        // Floating pill label near the mid-end of the warned trajectory (clamped inside viewport)
+        const midIdx = Math.max(0, Math.floor(pts.length / 4) * 2);
+        const lx = Math.max(76, Math.min(width - 76, sx(pts[midIdx] ?? pts[0]!)));
+        const ly = Math.max(72, Math.min(height - 72, sy(pts[midIdx + 1] ?? pts[1]!) - 14));
+        ctx.font = '700 10px "Space Grotesk", sans-serif';
+        const tw = ctx.measureText(label).width;
+        const pw = tw + 14;
+        const ph = 18;
+        ctx.fillStyle = 'rgba(12, 16, 28, 0.9)';
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.2;
+        tracePillPath(lx, ly, pw, ph);
+        ctx.fill();
         ctx.stroke();
+        ctx.fillStyle = accent;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(label, lx, ly + 0.5);
+        ctx.textBaseline = 'alphabetic';
       }
       ctx.restore();
     }
@@ -913,25 +1038,313 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.fill();
         ctx.stroke();
       } else {
-        ctx.strokeStyle =
-          tr.kind === 'artillery'
-            ? `rgba(255, 198, 128, ${frac})`
-            : `rgba(116, 226, 242, ${frac * 0.85})`;
-        ctx.lineWidth = tr.kind === 'artillery' ? 2.2 : 1.25;
-        ctx.beginPath();
-        ctx.moveTo(sx(tr.from.x), sy(tr.from.y));
-        ctx.lineTo(sx(tr.to.x), sy(tr.to.y));
-        ctx.stroke();
-        if (tr.hit) {
-          ctx.strokeStyle = `rgba(255, 208, 171, ${frac})`;
-          ctx.lineWidth = 2;
+        const x0 = sx(tr.from.x);
+        const y0 = sy(tr.from.y);
+        const x1 = sx(tr.to.x);
+        const y1 = sy(tr.to.y);
+        if (tr.kind === 'artillery') {
+          // Glowing outer plasma trail + crisp white-gold core + hit flare
+          ctx.strokeStyle = `rgba(255, 168, 96, ${frac * 0.45})`;
+          ctx.lineWidth = 5.5;
           ctx.beginPath();
-          ctx.arc(sx(tr.to.x), sy(tr.to.y), 16, 0, TAU);
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+
+          ctx.strokeStyle = `rgba(255, 224, 164, ${frac})`;
+          ctx.lineWidth = 2.0;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+
+          if (tr.hit) {
+            const flashR = (1 - frac) * 14 + 4;
+            ctx.fillStyle = `rgba(255, 198, 128, ${frac * 0.7})`;
+            ctx.beginPath();
+            ctx.arc(x1, y1, flashR, 0, TAU);
+            ctx.fill();
+          }
+        } else {
+          ctx.strokeStyle = `rgba(116, 226, 242, ${frac * 0.35})`;
+          ctx.lineWidth = 3.5;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
+          ctx.stroke();
+
+          ctx.strokeStyle = `rgba(190, 248, 255, ${frac * 0.95})`;
+          ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.moveTo(x0, y0);
+          ctx.lineTo(x1, y1);
           ctx.stroke();
         }
       }
       ctx.restore();
     }
+
+    // 4. Client-side impact sparks & floating damage numbers
+    if (hitSparks.length > 0) {
+      ctx.save();
+      for (const sp of hitSparks) {
+        const alpha = Math.max(0, 1 - sp.age / sp.ttl);
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = sp.color;
+        ctx.beginPath();
+        ctx.arc(sx(sp.x), sy(sp.y), 2.1, 0, TAU);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+    if (damageFloats.length > 0) {
+      ctx.save();
+      ctx.font = '700 12px ui-monospace, monospace';
+      ctx.textAlign = 'center';
+      for (const df of damageFloats) {
+        const frac = Math.min(1, df.age / df.ttl);
+        const alpha = frac < 0.7 ? 1 : Math.max(0, (1 - frac) / 0.3);
+        const px = sx(df.x);
+        const py = sy(df.y) - 18 - frac * 26;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = '#060c18';
+        ctx.fillText(df.text, px + 1, py + 1);
+        ctx.fillStyle = df.color;
+        ctx.fillText(df.text, px, py);
+      }
+      ctx.restore();
+    }
+  }
+
+  function paintActivityTethers(view: PlayerView): void {
+    const s = view.self_ship;
+    if (!s.alive) return;
+    const shipX = sx(s.pos.x);
+    const shipY = sy(s.pos.y);
+
+    const drawBeam = (tx: number, ty: number, color: string, widthPx: number, dash: number[]) => {
+      ctx.save();
+      ctx.strokeStyle = `${color}44`;
+      ctx.lineWidth = widthPx + 3;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(shipX, shipY);
+      ctx.stroke();
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = widthPx;
+      ctx.setLineDash(dash);
+      ctx.lineDashOffset = -exhaustTime * 32;
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(shipX, shipY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    };
+
+    // Planet extraction beam (shows clearly when siphoning Biomass / Minerals / Ringed fuel)
+    if (s.rates.extracting_planet !== null) {
+      const p = view.planets.find((pl) => pl.id === s.rates.extracting_planet);
+      if (p) {
+        const color =
+          p.kind === 'habitable' ? '#5ce0a0' : p.kind === 'rocky' ? '#df9b74' : '#f2b66d';
+        drawBeam(sx(p.pos.x), sy(p.pos.y), color, 1.8, [6, 5]);
+      }
+    }
+
+    // Star solar siphon beam (only when actually receiving noticeable solar intake)
+    if (s.rates.refueling_star !== null && s.rates.flows.fuel_in_solar > 0.15) {
+      const st = view.stars.find((star) => star.id === s.rates.refueling_star);
+      if (st) {
+        drawBeam(sx(st.pos.x), sy(st.pos.y), '#f2b66d', 1.3, [4, 7]);
+      }
+    }
+
+    // Debris salvage beam
+    if (s.rates.looting_debris !== null) {
+      const deb = view.debris.find((d) => d.id === s.rates.looting_debris);
+      if (deb) {
+        drawBeam(sx(deb.pos.x), sy(deb.pos.y), '#4fd1c5', 1.8, [5, 4]);
+      }
+    }
+
+    // Warp gate docking / activation channel beam
+    if (s.rates.docking_gate !== null) {
+      const g = view.gates.find((gt) => gt.id === s.rates.docking_gate);
+      if (g) {
+        drawBeam(sx(g.pos.x), sy(g.pos.y), '#74e2f2', 2.2, [8, 5]);
+      }
+    }
+  }
+
+  function paintWeaponRanges(view: PlayerView, catalog: StaticCatalog | null | undefined, forceShow: boolean): void {
+    const s = view.self_ship;
+    if (!s.alive) return;
+    const hasNearbyThreat =
+      s.target_ship !== null ||
+      view.contacts.some((c) => Math.hypot(c.pos.x - s.pos.x, c.pos.y - s.pos.y) < 1650);
+    if (!forceShow && !hasNearbyThreat) return;
+
+    let maxArtillery = 0;
+    let maxDrones = 0;
+    if (catalog) {
+      for (const slot of s.slots) {
+        if (slot.state !== 'active' || !slot.enabled) continue;
+        const spec = catalog.blueprints.find((b) => b.id === slot.module.blueprint);
+        if (!spec?.weapon) continue;
+        if (spec.kind === 'artillery') maxArtillery = Math.max(maxArtillery, spec.weapon.range);
+        else if (spec.kind === 'drones') maxDrones = Math.max(maxDrones, spec.weapon.range);
+      }
+    }
+
+    const shipX = sx(s.pos.x);
+    const shipY = sy(s.pos.y);
+    ctx.save();
+    if (maxArtillery > 0) {
+      ctx.strokeStyle = 'rgba(239, 108, 114, 0.34)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([7, 6]);
+      ctx.beginPath();
+      ctx.arc(shipX, shipY, maxArtillery * zoom, 0, TAU);
+      ctx.stroke();
+    }
+    if (maxDrones > 0) {
+      ctx.strokeStyle = 'rgba(79, 209, 197, 0.34)';
+      ctx.lineWidth = 1.1;
+      ctx.setLineDash([4, 5]);
+      ctx.beginPath();
+      ctx.arc(shipX, shipY, maxDrones * zoom, 0, TAU);
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+  }
+
+  function paintOffscreenIndicators(view: PlayerView): void {
+    const s = view.self_ship;
+    const padX = 68;
+    const padY = 66;
+    const drawEdgePointer = (wx: number, wy: number, label: string, color: string) => {
+      const px = sx(wx);
+      const py = sy(wy);
+      if (px >= 24 && px <= width - 24 && py >= 24 && py <= height - 24) return;
+      const dx = px - cx;
+      const dy = py - cy;
+      const angle = Math.atan2(dy, dx);
+      const maxX = Math.max(20, cx - padX);
+      const maxY = Math.max(20, cy - padY);
+      const scale = Math.min(
+        Math.abs(dx) > 1e-3 ? maxX / Math.abs(dx) : Infinity,
+        Math.abs(dy) > 1e-3 ? maxY / Math.abs(dy) : Infinity,
+      );
+      const ex = cx + dx * scale;
+      const ey = cy + dy * scale;
+
+      ctx.save();
+      ctx.translate(ex, ey);
+      ctx.rotate(angle);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(-5, -5);
+      ctx.lineTo(-2.5, 0);
+      ctx.lineTo(-5, 5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+
+      ctx.save();
+      ctx.font = '700 10px "Space Grotesk", sans-serif';
+      ctx.textAlign = ex > cx ? 'right' : 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = color;
+      ctx.shadowColor = '#050a14';
+      ctx.shadowBlur = 4;
+      const lx = ex + (ex > cx ? -13 : 13);
+      ctx.fillText(label, lx, ey);
+      ctx.restore();
+    };
+
+    // 1. Active Warp Gates off-screen
+    for (const g of view.gates) {
+      if (g.status?.state === 'active') {
+        const dist = Math.round(Math.hypot(g.pos.x - s.pos.x, g.pos.y - s.pos.y));
+        drawEdgePointer(g.pos.x, g.pos.y, `${t('chart.offscreen_gate')} · ${dist} km`, '#5ce0a0');
+      }
+    }
+
+    // 2. Nearby hostile threats (< 2200 km) off-screen
+    for (const c of view.contacts) {
+      const dist = Math.hypot(c.pos.x - s.pos.x, c.pos.y - s.pos.y);
+      if (dist < 2200) {
+        drawEdgePointer(c.pos.x, c.pos.y, `${c.name} · ${Math.round(dist)} km`, '#ff7b82');
+      }
+    }
+
+    // 3. Own ship when user panned far away
+    if (s.alive && !followShip) {
+      drawEdgePointer(s.pos.x, s.pos.y, t('chart.offscreen_ship'), s.color);
+    }
+  }
+
+  function paintHoverRing(view: PlayerView, hover: ChartSelection | undefined): void {
+    if (!hover || hover.kind === 'none') return;
+    let hx = 0;
+    let hy = 0;
+    let hr = 18;
+    let found = false;
+    if (hover.kind === 'star') {
+      const st = view.stars.find((item) => item.id === hover.starId);
+      if (st) {
+        hx = sx(st.pos.x);
+        hy = sy(st.pos.y);
+        hr = Math.max(12, st.radius * zoom + 6);
+        found = true;
+      }
+    } else if (hover.kind === 'planet') {
+      const p = view.planets.find((item) => item.id === hover.planetId);
+      if (p) {
+        hx = sx(p.pos.x);
+        hy = sy(p.pos.y);
+        hr = zoom <= PLANET_ICON_ZOOM_THRESHOLD ? 15 : Math.max(11, p.radius * zoom + 5);
+        found = true;
+      }
+    } else if (hover.kind === 'gate') {
+      const g = view.gates.find((item) => item.id === hover.gateId);
+      if (g) {
+        hx = sx(g.pos.x);
+        hy = sy(g.pos.y);
+        hr = Math.max(16, 44 * zoom + 6);
+        found = true;
+      }
+    } else if (hover.kind === 'contact') {
+      const c = view.contacts.find((item) => item.id === hover.shipId);
+      if (c) {
+        hx = sx(c.pos.x);
+        hy = sy(c.pos.y);
+        hr = 21;
+        found = true;
+      }
+    } else if (hover.kind === 'debris') {
+      const d = view.debris.find((item) => item.id === hover.debrisId);
+      if (d) {
+        hx = sx(d.pos.x);
+        hy = sy(d.pos.y);
+        hr = 16;
+        found = true;
+      }
+    }
+    if (!found) return;
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 220, 178, 0.72)';
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.arc(hx, hy, hr, 0, TAU);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.restore();
   }
 
   function paintContact(c: ContactShipView, isTargeted: boolean, isSelected: boolean): void {
@@ -969,7 +1382,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     ctx.restore();
   }
 
-  function draw(view: PlayerView, selection: ChartSelection, showVectors: boolean, dt: number, catalog: StaticCatalog): void {
+  function draw(
+    view: PlayerView,
+    selection: ChartSelection,
+    showVectors: boolean,
+    dt: number,
+    opts: ChartDrawOptions,
+  ): void {
     exhaustTime += dt;
     const ship = view.self_ship;
 
@@ -977,9 +1396,40 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       trailCount = 0;
       trailNext = 0;
       trailAccum = 0;
+      damageFloats.length = 0;
+      hitSparks.length = 0;
+      prevHpByShip.clear();
+      selfHitFlash = 0;
       lastShipId = ship.id;
     }
     lastTick = view.tick;
+
+    // Detect combat damage deltas to spawn crisp floating damage numbers & impact sparks
+    const prevSelfHp = prevHpByShip.get(ship.id);
+    if (prevSelfHp !== undefined && prevSelfHp - ship.hp >= 1.0 && !ship.taking_wall_damage) {
+      spawnImpactFx(ship.pos.x, ship.pos.y, prevSelfHp - ship.hp, true);
+    }
+    prevHpByShip.set(ship.id, ship.hp);
+    for (const c of view.contacts) {
+      const prevC = prevHpByShip.get(c.id);
+      if (prevC !== undefined && prevC - c.hp >= 1.0) {
+        spawnImpactFx(c.pos.x, c.pos.y, prevC - c.hp, false);
+      }
+      prevHpByShip.set(c.id, c.hp);
+    }
+    for (let i = damageFloats.length - 1; i >= 0; i -= 1) {
+      const df = damageFloats[i]!;
+      df.age += dt;
+      if (df.age >= df.ttl) damageFloats.splice(i, 1);
+    }
+    for (let i = hitSparks.length - 1; i >= 0; i -= 1) {
+      const sp = hitSparks[i]!;
+      sp.age += dt;
+      sp.x += sp.vx * dt;
+      sp.y += sp.vy * dt;
+      if (sp.age >= sp.ttl) hitSparks.splice(i, 1);
+    }
+    if (selfHitFlash > 0) selfHitFlash = Math.max(0, selfHitFlash - dt * 2.2);
 
     // Sample ship trail smoothly
     if (ship.alive) {
@@ -1187,7 +1637,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
     // 5. Death walls & Warp Gates (strategic overlay stays readable across all fog zones)
     paintDeathWalls(view);
-    paintWarpGates(view, selection, catalog);
+    paintWarpGates(view, selection, opts.catalog);
 
     // 4. Own ship trail
     if (trailCount >= 2) {
@@ -1208,12 +1658,17 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       ctx.restore();
     }
 
-    // 5. Route & trajectory preview
+    // 5. Route, trajectory preview, harvest/dock tethers, and weapon range rings
     if (ship.alive) {
+      paintWeaponRanges(view, opts.catalog, Boolean(opts.showWeaponRanges));
+      paintActivityTethers(view);
       paintRouteAndPreview(view);
     }
 
-    // 6. Combat objects (debris, mines, tracers)
+    // Hover ring feedback
+    paintHoverRing(view, opts.hover);
+
+    // 6. Combat objects (debris, mines, tracers, damage numbers)
     paintCombatObjects(view, selection);
 
     // 7. Visible enemy contacts
@@ -1262,6 +1717,24 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         paintAccelerationVectors(view);
       }
     }
+
+    // 9. Off-screen directional indicators (open gates, nearby threats, own ship)
+    paintOffscreenIndicators(view);
+
+    // 10. Subtle screen-edge danger pulse when taking wall damage or hostile fire
+    const dangerAlpha = ship.taking_wall_damage
+      ? 0.24 + 0.1 * Math.sin(exhaustTime * 8)
+      : selfHitFlash * 0.22;
+    if (dangerAlpha > 0.01) {
+      ctx.save();
+      const spread = Math.hypot(cx, cy);
+      const redVig = ctx.createRadialGradient(cx, cy, spread * 0.48, cx, cy, spread);
+      redVig.addColorStop(0, 'rgba(239, 68, 88, 0)');
+      redVig.addColorStop(1, `rgba(239, 68, 88, ${dangerAlpha.toFixed(3)})`);
+      ctx.fillStyle = redVig;
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+    }
   }
 
   return {
@@ -1274,6 +1747,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     isNearOwnShip,
     computeThrustFromDrag,
     panBy,
+    focusWorldPoint,
     zoomBy,
     setGalaxyOverview,
     centerOnShip,

@@ -825,13 +825,21 @@ export function renderResourcesPanelHtml(
     <section class="panel-block res-pie-section" data-key="res-breakdown">
       <div class="block-head">
         <h3>${esc(t('res.income_title'))} / ${esc(t('res.expense_title'))}</h3>
-        <span class="mono-val ${netYr > 0.04 ? 'pos' : netYr < -0.04 ? 'neg' : ''}">${esc(t('res.net_balance'))}: ${formatSignedPerYear(breakdown.net, yps)}${esc(perYear)}</span>
+        ${
+          focus === 'all'
+            ? `<div class="res-all-net-strip" title="${esc(t('res.all_flows_hint'))}">
+                <span class="res-net-pill" style="--pill-c:${RESOURCE_COLORS.fuel}">${ti('flame', { size: 11, color: RESOURCE_COLORS.fuel })}${formatSignedPerYear(ship.rates.fuel_net, yps)}</span>
+                <span class="res-net-pill" style="--pill-c:${RESOURCE_COLORS.biomass}">${ti('leaf', { size: 11, color: RESOURCE_COLORS.biomass })}${formatSignedPerYear(ship.rates.biomass_net, yps)}</span>
+                <span class="res-net-pill" style="--pill-c:${RESOURCE_COLORS.mineral}">${ti('diamond', { size: 11, color: RESOURCE_COLORS.mineral })}${formatSignedPerYear(ship.rates.mineral_net, yps)}</span>
+              </div>`
+            : `<span class="mono-val ${netYr > 0.04 ? 'pos' : netYr < -0.04 ? 'neg' : ''}">${esc(t('res.net_balance'))}: ${formatSignedPerYear(breakdown.net, yps)}${esc(perYear)}</span>`
+        }
       </div>
       <div class="pie-split-grid">
         <div class="pie-card" data-key="pie-card-in">
           <div class="pie-card-title">
             <span>${esc(t('res.income_title'))}</span>
-            <span class="rate-num pos">+${incomeTotalYr.toFixed(2)}${esc(perYear)}</span>
+            ${focus === 'all' ? '' : `<span class="rate-num pos">+${incomeTotalYr.toFixed(2)}${esc(perYear)}</span>`}
           </div>
           <div class="pie-body">
             ${renderPieSvg(breakdown.incomeSlices, incomeTotalYr, '+', '#5ce0a0', t('res.income_title'), 'pie-svg-in')}
@@ -841,7 +849,7 @@ export function renderResourcesPanelHtml(
         <div class="pie-card" data-key="pie-card-out">
           <div class="pie-card-title">
             <span>${esc(t('res.expense_title'))}</span>
-            <span class="rate-num neg">-${expenseTotalYr.toFixed(2)}${esc(perYear)}</span>
+            ${focus === 'all' ? '' : `<span class="rate-num neg">-${expenseTotalYr.toFixed(2)}${esc(perYear)}</span>`}
           </div>
           <div class="pie-body">
             ${renderPieSvg(breakdown.expenseSlices, expenseTotalYr, '-', '#ef6c72', t('res.expense_title'), 'pie-svg-out')}

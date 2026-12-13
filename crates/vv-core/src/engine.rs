@@ -898,11 +898,13 @@ impl GameWorld {
                 }
             }
 
-            // Facility fuel upkeep (if fuel hits 0, research & factory stall).
-            let fuel_upkeep_cost = fuel_upkeep * dt;
-            let powered_facilities = econ.resources.fuel >= fuel_upkeep_cost * 0.5;
-            econ.resources
-                .add_clamped(ResourceKind::Fuel, -fuel_upkeep_cost, caps.fuel);
+            // Leave a maneuvering reserve so weak solar flux can restart a stranded ship.
+            let powered_facilities = econ.resources.fuel >= 0.5 + fuel_upkeep * dt;
+            if powered_facilities {
+                econ.resources.add_clamped(ResourceKind::Fuel, -fuel_upkeep * dt, caps.fuel);
+            } else {
+                fuel_upkeep = 0.0;
+            }
             econ.rates.fuel_net -= fuel_upkeep;
             econ.rates.biomass_net = bio_net;
             econ.rates.mineral_net = mineral_gain;
@@ -1864,6 +1866,23 @@ mod tests {
         assert!(w.economies[0].rates.pulsar_bonus > 1.0);
         assert!(w.economies[0].rates.refueling_star.is_none());
         assert!(w.economies[0].resources.fuel <= fuel_before);
+    }
+
+    #[test]
+    fn zero_fuel_standby_allows_solar_trickle_recovery() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        let star = w.galaxy.stars.iter().find(|s| !s.is_pulsar).unwrap().clone();
+        w.apply_command(0, Command::ClearRoute);
+        w.physics[0].pos = star.pos + Vec2::new(550.0, 0.0);
+        w.physics[0].vel = Vec2::new(0.0, (star.mu / 550.0).sqrt());
+        w.economies[0].resources.fuel = 0.0;
+        w.step_ticks(60);
+        let econ = &w.economies[0];
+        assert!(econ.resources.fuel > 0.2);
+        assert_eq!(econ.rates.flows.fuel_out_facilities, 0.0);
+        assert_eq!(econ.rates.research_rate, 0.0);
+        w.step_ticks(180);
+        assert!(w.economies[0].resources.fuel >= 0.5);
     }
 
     #[test]

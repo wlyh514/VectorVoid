@@ -1,3 +1,4 @@
+import { gateActivationPercent } from './gateActivation.ts';
 import {
   DEFAULT_MATCH_CONFIG,
   loadStoredSessionSettings,
@@ -36,7 +37,7 @@ import {
   type WindowId,
 } from './ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from './ui/resourceCharts.ts';
-import { formatSignedPerYear, formatYearClock, ratePerYear } from './ui/timeFormat.ts';
+import { formatDurationYears, formatSignedPerYear, formatYearClock, ratePerYear } from './ui/timeFormat.ts';
 import { createWindowManager, WINDOW_ORDER } from './ui/windowManager.ts';
 
 const SIM_HZ = 60;
@@ -58,7 +59,10 @@ const alertTrayEl = $<HTMLElement>('alert-tray');
 const contextInspector = $<HTMLElement>('context-inspector');
 const vectorLegend = $<HTMLElement>('vector-legend');
 const endOverlay = $<HTMLElement>('end-overlay');
+const guideModal = $<HTMLElement>('guide-modal');
 const sessionModal = $<HTMLElement>('session-modal');
+const speedButton = $<HTMLButtonElement>('speed-btn');
+const objectivePill = $<HTMLButtonElement>('objective-pill');
 
 const cfgMode = $<HTMLSelectElement>('cfg-mode');
 const cfgUrlRow = $<HTMLElement>('cfg-url-row');
@@ -101,10 +105,14 @@ let blueprintFilter: BlueprintFilter = 'all';
 let techSubTab: TechSubTab = 'research';
 let selection: ChartSelection = { kind: 'none' };
 let briefingOpen = true;
+let hoverSelection: ChartSelection = { kind: 'none' };
 let showVectors = false;
 let activePanelPointer = false;
 let refreshOnNextSnapshot = false;
 let lastPanelRenderAt = 0;
+const SIM_SPEEDS = [1, 2, 4] as const;
+let simSpeed: (typeof SIM_SPEEDS)[number] = 1;
+const WALL_GRACE_SEC = 20;
 
 const initialStored = loadStoredSessionSettings();
 let lastConfig: MatchConfig = initialStored.config;
@@ -162,6 +170,9 @@ const panelCallbacks = {
     briefingOpen = false;
     selection = { kind: 'none' };
     contextInspector.hidden = true;
+  },
+  focusWorldPoint(x: number, y: number) {
+    chart.focusWorldPoint(x, y);
   },
   setResourceFocus(focus: ResourceFocus) {
     resourceFocus = focus;
@@ -245,7 +256,24 @@ function applyStaticTranslations(): void {
   winMgr.refreshLabels();
 }
 
+function updateSpeedButton(): void {
+  const isLocal = kernel?.mode === 'wasm';
+  speedButton.hidden = !isLocal;
+  speedButton.textContent = `${simSpeed}×`;
+  speedButton.classList.toggle('is-boosted', simSpeed > 1);
+  speedButton.title = t('status.sim_speed', { speed: simSpeed });
+}
+
+function cycleSimSpeed(step: 1 | -1): void {
+  if (kernel?.mode !== 'wasm') return;
+  const idx = SIM_SPEEDS.indexOf(simSpeed);
+  const next = SIM_SPEEDS[(idx + step + SIM_SPEEDS.length) % SIM_SPEEDS.length] ?? 1;
+  simSpeed = next;
+  updateSpeedButton();
+}
+
 function renderSessionState(): void {
+  updateSpeedButton();
   const retry = sessionState.kind === 'disconnected' || sessionState.kind === 'remote-failed';
   const modeLabel = lastKernelMode === 'wasm' ? t('kernel.local') : t('kernel.remote');
   const kernelLabel = retry ? t('kernel.reconnect') : modeLabel;
@@ -313,11 +341,19 @@ function updateHud(view: PlayerView): void {
     s.pos.y - view.walls.min_y,
     view.walls.max_y - s.pos.y,
   );
-  const wallAlert = s.taking_wall_damage || wallDist < 420;
-  $('wall-readout').textContent = view.walls.active ? `${Math.round(wallDist)} km` : '—';
-  wallPill.title = view.walls.active
-    ? `${t('status.wall_closing')} (${Math.round(wallDist)} km)`
-    : t('status.wall_grace');
+  const wallAlert = s.taking_wall_damage || (view.walls.active && wallDist < 420);
+  if (view.walls.active) {
+    $('wall-readout').textContent = `${Math.max(0, Math.round(wallDist))} km`;
+    wallPill.title = `${t('status.wall_closing')} (${Math.max(0, Math.round(wallDist))} km)`;
+  } else if (view.walls.shrink_speed > 0 && view.time < WALL_GRACE_SEC) {
+    const remSec = Math.max(0, WALL_GRACE_SEC - view.time);
+    const remDur = formatDurationYears(remSec, yps);
+    $('wall-readout').textContent = remDur;
+    wallPill.title = t('status.wall_countdown', { dur: remDur });
+  } else {
+    $('wall-readout').textContent = '—';
+    wallPill.title = t('status.wall_grace');
+  }
   wallPill.classList.toggle('is-alert', wallAlert);
   setIconSlot($('wall-icon'), 'barrier-block', 13, wallAlert ? '#ef6c72' : '#f2b66d');
 
@@ -366,7 +402,11 @@ function updateHud(view: PlayerView): void {
   const activityParts: string[] = [];
   if (s.nav_mode === 'orbiting') activityParts.push(t('nav.mode_orbiting'));
   else if (s.nav_mode === 'following') activityParts.push(t('nav.mode_following'));
-  if (s.rates.refueling_star !== null) activityParts.push(`${t('telemetry.fuel')} +`);
+  if (s.resources.fuel < 0.5 && s.rates.flows.fuel_out_facilities <= 0.001) {
+    activityParts.push(t('status.fuel_standby'));
+  } else if (s.rates.refueling_star !== null) {
+    activityParts.push(s.rates.fuel_net > 0.02 ? `${t('telemetry.fuel')} +` : t('status.solar_trickle'));
+  }
   if (s.rates.pulsar_bonus > 0.05) {
     activityParts.push(t('tech.pulsar_boost', { pct: Math.round(s.rates.pulsar_bonus * 100) }));
   }
@@ -377,6 +417,47 @@ function updateHud(view: PlayerView): void {
   if (s.rates.looting_debris !== null) activityParts.push(t('nav.stop_loot'));
   if (s.rates.docking_gate !== null) activityParts.push(t('mission.docking'));
   $('status-activity').textContent = activityParts.join(' · ');
+
+  // Live Mission Objective tracker pill (eliminates "what is my win condition?" confusion)
+  if (catalog) {
+    const hasTechBit = (id: string) => {
+      const idx = catalog!.techs.findIndex((item) => item.id === id);
+      return idx >= 0 && (s.completed_tech_mask & (1 << idx)) !== 0;
+    };
+    const activeGate = view.gates.find((g) => g.status?.state === 'active');
+    const activatingGate = view.gates.find(
+      (g) => g.status?.state === 'activating' && g.status.by_ship === s.id,
+    );
+    const hasGateTech = hasTechBit('warp_gate_activation');
+
+    if (activeGate) {
+      $('objective-text').textContent = t('objective.extract_gate', { gate: activeGate.name });
+      objectivePill.dataset['state'] = 'active-gate';
+      objectivePill.title = t('objective.active_gate_spotted');
+      setIconSlot($('objective-icon'), 'aperture', 14, '#5ce0a0');
+    } else if (activatingGate && activatingGate.status?.state === 'activating') {
+      const pct = gateActivationPercent(activatingGate.status, catalog);
+      $('objective-text').textContent = t('objective.activating_gate', {
+        gate: activatingGate.name,
+        pct,
+      });
+      objectivePill.dataset['state'] = 'activating';
+      objectivePill.title = t('objective.dock_gate');
+      setIconSlot($('objective-icon'), 'aperture', 14, '#f7be7c');
+    } else if (hasGateTech) {
+      $('objective-text').textContent = t('objective.dock_gate');
+      objectivePill.dataset['state'] = 'ready';
+      objectivePill.title = t('objective.dock_gate');
+      setIconSlot($('objective-icon'), 'aperture', 14, '#4fd1c5');
+    } else {
+      const chain = ['wideband_sensors', 'ion_injectors', 'ancient_cipher', 'warp_gate_activation'];
+      const done = chain.filter(hasTechBit).length;
+      $('objective-text').textContent = t('objective.research_gate', { done });
+      objectivePill.dataset['state'] = 'tech';
+      objectivePill.title = t('objective.research_gate_hint');
+      setIconSlot($('objective-icon'), 'aperture', 14, '#e6b85c');
+    }
+  }
 
   // Coordinates & Speed
   const fx = `${s.pos.x >= 0 ? '+' : '-'}${String(Math.round(Math.abs(s.pos.x))).padStart(4, '0')}`;
@@ -410,9 +491,19 @@ function updateHud(view: PlayerView): void {
   $('bar-min').style.width = `${Math.min(100, (s.resources.mineral / Math.max(1, s.caps.mineral)) * 100)}%`;
   setRate($('rate-min'), s.rates.mineral_net, yps);
 
-  $('tel-pop').textContent = s.rates.active_population.toFixed(0);
-  $('tel-pop-cap').textContent = `/${s.population.toFixed(0)}`;
+  // Show total pop / pop cap to match bar fill & Economy panel, with active crew breakdown in tooltip
+  $('tel-pop').textContent = s.population.toFixed(0);
+  $('tel-pop-cap').textContent = `/${Math.round(s.max_population)}`;
   $('bar-pop').style.width = `${Math.min(100, (s.population / Math.max(1, s.max_population)) * 100)}%`;
+  const popBtn = $('tel-pop').closest('button');
+  if (popBtn) {
+    popBtn.title = t('telemetry.pop_detail', {
+      pop: Math.round(s.population),
+      cap: Math.round(s.max_population),
+      active: Math.round(s.rates.active_population),
+      pct: Math.round(s.active_ratio * 100),
+    });
+  }
 
   $('tel-sci').textContent = `+${ratePerYear(s.rates.research_rate, yps).toFixed(1)}${t('time.per_year')}`;
 
@@ -538,6 +629,8 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
   }
 
   kernel = nextKernel;
+  simSpeed = 1;
+  updateSpeedButton();
   shipId = res.shipId;
   catalog = res.catalog;
   sessionState = { kind: 'idle' };
@@ -610,6 +703,38 @@ onLocaleChange(() => {
 });
 
 pauseButton.addEventListener('click', togglePause);
+speedButton.addEventListener('click', () => cycleSimSpeed(1));
+$('guide-btn').addEventListener('click', () => {
+  guideModal.hidden = !guideModal.hidden;
+});
+$('guide-close-x').addEventListener('click', () => {
+  guideModal.hidden = true;
+});
+$('guide-dismiss-btn').addEventListener('click', () => {
+  guideModal.hidden = true;
+});
+guideModal.addEventListener('click', (e) => {
+  if (e.target === guideModal) guideModal.hidden = true;
+});
+objectivePill.addEventListener('click', () => {
+  if (!latestView || !catalog) return;
+  const state = objectivePill.dataset['state'];
+  if (state === 'active-gate') {
+    const activeGate = latestView.gates.find((g) => g.status?.state === 'active');
+    if (activeGate) {
+      chart.focusWorldPoint(activeGate.pos.x, activeGate.pos.y);
+      selection = { kind: 'gate', gateId: activeGate.id };
+      briefingOpen = false;
+      refreshInspector(latestView);
+    }
+  } else if (state === 'ready' || state === 'activating') {
+    chart.setGalaxyOverview(latestView.map_half_size);
+  } else {
+    techSubTab = 'research';
+    winMgr.open('tech');
+    forceRefreshPanels();
+  }
+});
 $('kernel-btn').addEventListener('click', openSessionModal);
 
 cfgMode.addEventListener('change', () => {
@@ -718,7 +843,15 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 
 canvas.addEventListener('pointermove', (e) => {
-  if (!latestView || dragMode === 'none') return;
+  if (!latestView) return;
+  if (dragMode === 'none') {
+    hoverSelection = chart.hitTest(e.clientX, e.clientY, latestView);
+    canvas.style.cursor =
+      hoverSelection.kind !== 'none' || chart.isNearOwnShip(e.clientX, e.clientY, latestView)
+        ? 'pointer'
+        : 'grab';
+    return;
+  }
   const dx = e.clientX - lastPointerPos.x;
   const dy = e.clientY - lastPointerPos.y;
   lastPointerPos = { x: e.clientX, y: e.clientY };
@@ -735,7 +868,55 @@ canvas.addEventListener('pointermove', (e) => {
   }
 });
 
+canvas.addEventListener('pointerleave', () => {
+  hoverSelection = { kind: 'none' };
+});
+
+// Right-click on star chart: immediate RTS order on object or fly directly to point in space
+canvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (!latestView) return;
+  const hit = chart.hitTest(e.clientX, e.clientY, latestView);
+  briefingOpen = false;
+  selection = hit;
+  refreshInspector(latestView);
+  if (hit.kind === 'star') {
+    const st = latestView.stars.find((item) => item.id === hit.starId);
+    if (st) {
+      sendCommand({
+        type: 'set_route',
+        stops: [{ kind: 'orbit_star', star_id: st.id, radius: Math.round(st.radius + 115), direction: 1 }],
+      });
+    }
+  } else if (hit.kind === 'planet') {
+    const p = latestView.planets.find((item) => item.id === hit.planetId);
+    if (p) {
+      sendCommand({
+        type: 'set_route',
+        stops: [{ kind: 'orbit_planet', planet_id: p.id, radius: Math.round(Math.max(46, p.radius * 2.1 + 26)), direction: 1 }],
+      });
+    }
+  } else if (hit.kind === 'gate') {
+    sendCommand({ type: 'set_route', stops: [{ kind: 'dock_gate', gate_id: hit.gateId }] });
+  } else if (hit.kind === 'contact') {
+    sendCommand({ type: 'set_target_ship', target_id: hit.shipId });
+    sendCommand({
+      type: 'set_route',
+      stops: [{ kind: 'follow_ship', target_id: hit.shipId, stand_off: 360 }],
+    });
+  } else if (hit.kind === 'debris') {
+    sendCommand({ type: 'set_route', stops: [{ kind: 'loot_debris', debris_id: hit.debrisId }] });
+  } else {
+    const worldPt = chart.screenToWorld(e.clientX, e.clientY);
+    sendCommand({
+      type: 'set_route',
+      stops: [{ kind: 'waypoint', x: worldPt.x, y: worldPt.y }],
+    });
+  }
+});
+
 canvas.addEventListener('pointerup', (e) => {
+  if (e.button !== 0) return;
   if (canvas.hasPointerCapture(e.pointerId)) {
     canvas.releasePointerCapture(e.pointerId);
   }
@@ -780,7 +961,9 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
-    if (!sessionModal.hidden) {
+    if (!guideModal.hidden) {
+      guideModal.hidden = true;
+    } else if (!sessionModal.hidden) {
       sessionModal.hidden = true;
     } else if (!winMgr.closeTopmost() && (briefingOpen || selection.kind !== 'none')) {
       panelCallbacks.clearSelection();
@@ -788,6 +971,19 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (!sessionModal.hidden) return;
+  if (e.code === 'KeyH' && !e.repeat && !e.ctrlKey && !e.metaKey) {
+    guideModal.hidden = !guideModal.hidden;
+    return;
+  }
+  if (!guideModal.hidden) return;
+  if (e.key === ']') {
+    cycleSimSpeed(1);
+    return;
+  }
+  if (e.key === '[') {
+    cycleSimSpeed(-1);
+    return;
+  }
   if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key >= '1' && e.key <= '6') {
     const idx = Number(e.key) - 1;
     const winId = WINDOW_ORDER[idx];
@@ -853,8 +1049,8 @@ function frame(now: number): void {
   lastFrameMs = now;
 
   if (kernel && kernel.mode === 'wasm') {
-    simAccum += dt;
-    const ticks = Math.min(5, Math.floor(simAccum / SIM_DT));
+    simAccum += dt * simSpeed;
+    const ticks = Math.min(5 * simSpeed, Math.floor(simAccum / SIM_DT));
     if (ticks > 0) {
       simAccum -= ticks * SIM_DT;
       kernel.step(ticks);
@@ -863,7 +1059,11 @@ function frame(now: number): void {
 
   if (latestView && catalog) {
     const chartView = kernel?.mode === 'remote' ? kernel.sampleChartView(now) ?? latestView : latestView;
-    chart.draw(chartView, selection, showVectors, dt, catalog);
+    chart.draw(chartView, selection, showVectors, dt, {
+      catalog,
+      hover: hoverSelection,
+      showWeaponRanges: winMgr.isOpen('combat'),
+    });
     if (kernel?.mode !== 'remote' || latestView !== lastHudView) updateHud(latestView);
     if (now - lastPanelRenderAt >= PANEL_REFRESH_MS) {
       alertTray.update(latestView, catalog);

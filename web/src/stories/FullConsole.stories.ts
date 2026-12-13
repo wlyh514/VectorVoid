@@ -94,9 +94,9 @@ const meta: Meta<ConsoleStoryArgs> = {
           </button>
           <button class="res-chip res-pop" type="button" data-res-open="population" title="${t('telemetry.pop')}">
             ${ti('user', { size: 14 })}
-            <span class="res-chip-val">46</span>
-            <span class="res-chip-cap">/54</span>
-            <span class="res-chip-bar"><span style="width:47%"></span></span>
+            <span class="res-chip-val">${Math.round(s.population)}</span>
+            <span class="res-chip-cap">/${Math.round(s.max_population)}</span>
+            <span class="res-chip-bar"><span style="width:${Math.round((s.population / Math.max(1, s.max_population)) * 100)}%"></span></span>
           </button>
           <button class="res-chip res-sci" type="button" data-win-open="tech" title="${t('dock.tech')}">
             ${ti('microscope', { size: 14 })}
@@ -114,8 +114,10 @@ const meta: Meta<ConsoleStoryArgs> = {
           <div class="clock-cluster" data-phase="running">
             <span class="status-lamp"></span>
             <span class="clock-text">188.0 yr</span>
+            <button class="clock-speed-btn" type="button" title="${t('status.sim_speed', { speed: 1 })}">1×</button>
             <button class="clock-pause-btn" type="button" title="${t('action.pause')}">${ti('player-pause', { size: 13 })}</button>
           </div>
+          <button class="pill-button icon-pill-btn guide-btn" type="button" title="${t('guide.button')}">${ti('help-circle', { size: 14 })}</button>
           <button class="pill-button icon-pill-btn" type="button">${ti('server', { size: 14 })}<span class="pill-btn-text">${t('kernel.local')}</span></button>
           <button class="pill-button icon-pill-btn" type="button">${ti('message-language', { size: 14 })}<span>EN</span></button>
         </div>
@@ -273,7 +275,7 @@ const meta: Meta<ConsoleStoryArgs> = {
       winMgr.open(args.initialWindow);
     }
     if (args.secondaryWindow !== 'none' && args.secondaryWindow !== args.initialWindow) {
-      winMgr.open(args.secondaryWindow);
+      winMgr.open(args.secondaryWindow, { keepOpen: true });
     }
     refresh();
     renderContextInspector(inspector, selection, view, MOCK_CATALOG);
@@ -305,7 +307,10 @@ const meta: Meta<ConsoleStoryArgs> = {
           cancelAnimationFrame(rafId);
           return;
         }
-        chart.draw(view, selection, showVec, 1 / 60, MOCK_CATALOG);
+        chart.draw(view, selection, showVec, 1 / 60, {
+          catalog: MOCK_CATALOG,
+          showWeaponRanges: winMgr.isOpen('combat'),
+        });
         rafId = requestAnimationFrame(tick);
       };
       tick();

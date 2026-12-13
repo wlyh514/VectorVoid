@@ -73,11 +73,15 @@
         <div class="clock-cluster" id="match-status-pill" data-phase="running" title="Match clock">
           <span class="status-lamp"></span>
           <span class="clock-text" id="match-clock">0.0 yr</span>
+          <button class="clock-speed-btn" id="speed-btn" type="button" title="Game speed (1×) · [ / ]" aria-label="Game speed">1×</button>
           <button class="clock-pause-btn" id="pause-btn" type="button" title="Pause (Space)" aria-label="Pause" disabled>
             <span id="pause-icon-slot" data-ti="player-pause" data-ti-size="13"></span>
           </button>
         </div>
 
+        <button class="pill-button icon-pill-btn guide-btn" id="guide-btn" type="button" data-i18n-title="guide.button" title="Field guide (H)" aria-label="Field guide">
+          <span data-ti="help-circle" data-ti-size="14"></span>
+        </button>
         <button class="pill-button icon-pill-btn" id="kernel-btn" type="button" title="Session setup">
           <span id="kernel-icon-slot" data-ti="server" data-ti-size="14"></span>
           <span class="pill-btn-text" id="kernel-label">Local WASM</span>
@@ -117,6 +121,11 @@
             </div>
           </div>
 
+          <button class="objective-pill" id="objective-pill" type="button" title="Mission objective">
+            <span id="objective-icon" data-ti="aperture" data-ti-size="14"></span>
+            <span class="objective-text" id="objective-text">Unlock Warp Gate tech (0/4)</span>
+          </button>
+
           <div class="chart-tools">
             <button class="icon-button" id="vectors-btn" type="button" aria-pressed="false" data-i18n-title="action.vectors" title="Acceleration vectors (V)" aria-label="Acceleration vectors">
               <span data-ti="direction-arrows" data-ti-size="16"></span>
@@ -148,7 +157,8 @@
         <aside class="context-inspector" id="context-inspector" hidden></aside>
 
         <div class="chart-footer">
-          <span class="chart-hint" data-i18n="chart.hint">Drag ship: thrust · Drag map: pan · Click object: order · Shift+Click: waypoint · Scroll: zoom</span>
+          <span class="chart-hint" data-i18n="chart.hint">Right-click: fly/order · Drag ship: thrust · Drag map: pan · Click: inspect · Shift+Click: queue · Scroll: zoom</span>
+          <span class="chart-hint-mobile" data-i18n="chart.hint_mobile">Tap object: order · Drag ship: thrust · Drag map: pan</span>
           <div class="flight-pill">
             <span data-ti="gauge" data-ti-size="14"></span>
             <span class="flight-speed"><span id="tel-speed">0</span> <span class="flight-unit">km/s</span></span>
@@ -165,6 +175,34 @@
             <h2 id="end-title">Signal lost</h2>
             <p id="end-detail"></p>
             <button class="btn-primary" id="play-again-btn" type="button" data-i18n="end.play_again" disabled>Play again</button>
+          </div>
+        </div>
+
+        <div class="overlay-screen" id="guide-modal" hidden>
+          <div class="modal-card guide-card">
+            <div class="guide-head">
+              <h2 data-i18n="guide.title">Vector Void — Field Guide</h2>
+              <button class="win-ctrl-btn" id="guide-close-x" type="button" data-i18n-title="window.close" title="Close">
+                <span data-ti="circle-x" data-ti-size="16" data-ti-color="#9ab0c9"></span>
+              </button>
+            </div>
+            <div class="guide-sections">
+              <section class="guide-section">
+                <h3 class="row-title-with-icon"><span data-ti="aperture" data-ti-size="14" data-ti-color="#e6b85c"></span><span data-i18n="guide.goal_title">How to Win</span></h3>
+                <p data-i18n="guide.goal_body"></p>
+              </section>
+              <section class="guide-section">
+                <h3 class="row-title-with-icon"><span data-ti="sparkles" data-ti-size="14" data-ti-color="#b38cf7"></span><span data-i18n="guide.resources_title">Resources &amp; Pulsars</span></h3>
+                <p data-i18n="guide.resources_body"></p>
+              </section>
+              <section class="guide-section">
+                <h3 class="row-title-with-icon"><span data-ti="compass" data-ti-size="14" data-ti-color="#4fd1c5"></span><span data-i18n="guide.controls_title">Controls</span></h3>
+                <p data-i18n="guide.controls_body"></p>
+              </section>
+            </div>
+            <div class="modal-actions">
+              <button class="btn-primary" id="guide-dismiss-btn" type="button" data-i18n="guide.dismiss">Start command</button>
+            </div>
           </div>
         </div>
       </section>
