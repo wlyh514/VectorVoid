@@ -277,7 +277,7 @@ export const MOCK_TECHS: readonly TechSpec[] = [
 export const MOCK_CATALOG: StaticCatalog = {
   map_half_size: 5600,
   facility_slots: 16,
-  gate_activate_time: 20,
+  gate_activate_time: 24,
   gate_dock_radius: 135,
   gate_extract_radius: 62,
   blueprints: MOCK_BLUEPRINTS,
@@ -309,6 +309,7 @@ export function createMockPlayerView(overrides?: {
   biomassDepleted?: boolean;
   lowFuel?: boolean;
   criticalHull?: boolean;
+  incomingAttack?: boolean;
   pulsarBoost?: boolean;
   phase?: PlayerView['match_state'];
   navMode?: PlayerView['self_ship']['nav_mode'];
@@ -322,6 +323,7 @@ export function createMockPlayerView(overrides?: {
   const criticalHull = overrides?.criticalHull ?? false;
   const yearsPerSecond = overrides?.yearsPerSecond ?? 1.0;
   const navMode = overrides?.navMode ?? 'autopilot';
+  const incomingAttack = overrides?.incomingAttack ?? false;
 
   return {
     tick: 11280,
@@ -371,7 +373,7 @@ export function createMockPlayerView(overrides?: {
       weapon_cooldowns: [0, 0, 0, 0, 0, 2.3, 0.4, 0, 0, 0, 0, 0, 0, 0, 0, 0],
       inventory: [
         { item_id: 21, blueprint: 'cargo_hold' },
-        { item_id: 22, blueprint: 'defense_drones' },
+        { item_id: 22, blueprint: 'research_lab' },
       ],
       factory_queue: ['deep_vault', 'defense_drones'],
       factory_progress: 19.5,
@@ -482,7 +484,7 @@ export function createMockPlayerView(overrides?: {
     ],
     tracers: [
       { id: 200, kind: 'artillery', attacker: 0, from: { x: 1840, y: -1120 }, to: { x: 1480, y: -920 }, hit: true, ttl: 0.34, max_ttl: 0.45 },
-      { id: 201, kind: 'drone_beam', attacker: 1, from: { x: 1480, y: -920 }, to: { x: 1710, y: -1050 }, hit: false, ttl: 0.18, max_ttl: 0.25 },
+      { id: 201, kind: 'drone_beam', attacker: 1, from: { x: 1480, y: -920 }, to: incomingAttack ? { x: 1840, y: -1120 } : { x: 1710, y: -1050 }, hit: incomingAttack, ttl: 0.18, max_ttl: 0.25 },
     ],
     debris: [
       {
@@ -507,8 +509,10 @@ export function createMockPlayerView(overrides?: {
       { kind: 'tech_completed', time: 54, tech: 'wideband_sensors' },
       { kind: 'module_built', time: 92, blueprint: 'mine_launcher' },
       { kind: 'ship_destroyed', time: 136, ship_name: 'Serein Drift', reason: 'hull_destroyed' },
+      { kind: 'ship_destroyed', time: 140, ship_name: 'Ashen Meridian', reason: 'star_impact' },
       { kind: 'under_attack', time: 172, attacker_name: 'Khorne Vector', weapon: 'artillery' },
       { kind: 'gate_activated', time: 184, gate_name: 'Gate Gamma' },
+      ...(incomingAttack ? [{ kind: 'under_attack', time: 187.8, attacker_name: 'Khorne Vector', weapon: 'drone_beam' } as const] : []),
     ],
     civs: [
       { id: 0, name: 'Vanguard', color: '#74e2f2', alive: true, extracted: false, is_self: true },
@@ -518,5 +522,36 @@ export function createMockPlayerView(overrides?: {
       { id: 4, name: 'Hephaestus Co.', color: '#f4a261', alive: true, extracted: false, is_self: false },
       { id: 5, name: 'Serein Drift', color: '#6ee7a8', alive: false, extracted: false, is_self: false },
     ],
+  };
+}
+
+export function createSupplyRun(): PlayerView {
+  const view = createMockPlayerView();
+  return {
+    ...view,
+    self_ship: {
+      ...view.self_ship,
+      route: [{ kind: 'orbit_planet', planet_id: 0, radius: 55, direction: 1 }],
+      rates: { ...view.self_ship.rates, extracting_planet: null, biomass_net: -1.4 },
+    },
+  };
+}
+
+export function createGateApproach(crewReady: boolean): PlayerView {
+  const view = createMockPlayerView({ biomassDepleted: !crewReady });
+  const gateId = 0;
+  return {
+    ...view,
+    gates: view.gates.map((gate) => gate.id === gateId
+      ? { ...gate, status: crewReady ? { state: 'activating', by_ship: view.self_ship.id, progress: 16 } : { state: 'dormant' } }
+      : gate),
+    self_ship: {
+      ...view.self_ship,
+      pos: { x: 1050, y: -410 },
+      completed_tech_mask: view.self_ship.completed_tech_mask | (1 << 12) | (1 << 13),
+      active_projects: ['deep_scan_array'],
+      route: [{ kind: 'dock_gate', gate_id: gateId }],
+      rates: { ...view.self_ship.rates, docking_gate: gateId },
+    },
   };
 }

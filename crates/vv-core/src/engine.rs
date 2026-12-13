@@ -25,11 +25,14 @@ use crate::world::{
     WALL_DPS,
 };
 
-const BIOMASS_PER_ACTIVE_POP_SEC: f64 = 0.042;
+pub(crate) const BIOMASS_PER_ACTIVE_POP_SEC: f64 = 0.042;
 const PLANET_BIOMASS_EXTRACT_RATE: f64 = 4.6;
 const PLANET_MINERAL_EXTRACT_RATE: f64 = 4.2;
 const PLANET_RINGED_FUEL_RATE: f64 = 1.4;
 const WEAPON_FUEL_RATE_TAU: f64 = 4.0;
+// A lab has finite workstations. More throughput requires more labs or a better lab.
+const LAB_WORKSTATIONS: f64 = 7.0;
+const ATTACK_NOTICE_INTERVAL: f64 = 4.0;
 const AI_THINK_INTERVAL_TICKS: u64 = 30; // 0.5s decision cadence
 const MAX_EVENTS_PER_SHIP: usize = 32;
 
@@ -881,7 +884,7 @@ impl GameWorld {
                     let spec = bp.spec();
                     fuel_upkeep += spec.fuel_upkeep;
                     pop_growth += workers_per_slot * spec.pop_growth_per_worker;
-                    raw_research += workers_per_slot * spec.research_per_worker;
+                    raw_research += workers_per_slot.min(LAB_WORKSTATIONS) * spec.research_per_worker;
                     factory_work += workers_per_slot * spec.factory_work_per_worker;
                     if spec.kind == FacilityKind::Research {
                         research_stations += 1;
@@ -1008,40 +1011,45 @@ impl GameWorld {
         }
 
         let mut activated_names: Vec<String> = Vec::new();
-        let mut extracted_ship: Option<(ShipId, String)> = None;
+        // Resolve all active gates together so only one ship can win a tick.
+        let mut extraction: Option<(ShipId, f64)> = None;
 
         for gate in &mut self.galaxy.gates {
-            // Check if any ship extracts through an already-active gate!
-            if matches!(gate.status, GateStatus::Active) {
-                for i in 0..ship_count {
-                    if !self.physics[i].alive || self.physics[i].extracted {
-                        continue;
-                    }
-                    let d = self.physics[i].pos.dist(gate.pos);
-                    if d <= GATE_DOCK_RADIUS {
-                        self.economies[i].rates.docking_gate = Some(gate.id);
-                    }
-                    if d <= GATE_EXTRACT_RADIUS {
-                        self.physics[i].extracted = true;
-                        extracted_ship = Some((i as ShipId, self.metas[i].name.clone()));
-                        break;
-                    }
-                }
-                continue;
-            }
-
-            // Otherwise check if a ship with WarpGateActivation tech is docked inside GATE_DOCK_RADIUS.
-            let mut activator: Option<ShipId> = None;
+            // Keep the current crew on the channel while eligible. For a new
+            // channel or a simultaneous crossing, prefer proximity, not host slot.
+            let mut activator = None;
+            let mut nearest = f64::INFINITY;
             for i in 0..ship_count {
-                if !self.physics[i].alive || self.physics[i].extracted {
+                let ship = &self.physics[i];
+                if !ship.alive || ship.extracted {
                     continue;
                 }
-                if self.physics[i].pos.dist(gate.pos) <= GATE_DOCK_RADIUS {
-                    self.economies[i].rates.docking_gate = Some(gate.id);
-                    if self.techs[i].has(TechId::WarpGateActivation) {
-                        activator = Some(i as ShipId);
-                        break;
+                let d2 = ship.pos.dist_sq(gate.pos);
+                if d2 > GATE_DOCK_RADIUS * GATE_DOCK_RADIUS {
+                    continue;
+                }
+                self.economies[i].rates.docking_gate = Some(gate.id);
+                let sid = i as ShipId;
+                if matches!(gate.status, GateStatus::Active) {
+                    if d2 <= GATE_EXTRACT_RADIUS * GATE_EXTRACT_RADIUS
+                        && extraction.is_none_or(|(_, best)| d2 < best)
+                    {
+                        extraction = Some((sid, d2));
                     }
+                    continue;
+                }
+                if !self.techs[i].has(TechId::WarpGateActivation)
+                    || self.economies[i].rates.active_population < 1.0
+                {
+                    continue;
+                }
+                let incumbent = matches!(
+                    gate.status,
+                    GateStatus::Activating { by_ship, .. } if by_ship == sid
+                );
+                if incumbent || d2 < nearest {
+                    activator = Some(sid);
+                    nearest = if incumbent { -1.0 } else { d2 };
                 }
             }
 
@@ -1085,11 +1093,12 @@ impl GameWorld {
                 gate_name: gname,
             });
         }
-        if let Some((sid, name)) = extracted_ship {
+        if let Some((sid, _)) = extraction {
+            self.physics[sid as usize].extracted = true;
             self.winner = Some(sid);
             self.broadcast_event(GameEvent::ShipExtracted {
                 time: self.time,
-                ship_name: name,
+                ship_name: self.metas[sid as usize].name.clone(),
             });
         }
     }
@@ -1344,7 +1353,13 @@ impl GameWorld {
                 continue;
             }
             self.hulls[v_idx].hp -= dmg;
-            if self.tick % 120 < 2 || kind == ProjectileKind::MineBlast {
+            // Never miss the first hit because it landed between global clock ticks.
+            let recently_warned = self.events[v_idx].iter().rev().any(|event| {
+                matches!(event, GameEvent::UnderAttack { time, attacker_name, .. }
+                    if self.time - time < ATTACK_NOTICE_INTERVAL
+                        && attacker_name == &self.metas[attacker as usize].name)
+            });
+            if !recently_warned || kind == ProjectileKind::MineBlast {
                 let atk_name = self.metas[attacker as usize].name.clone();
                 self.push_event(
                     victim,
@@ -1852,6 +1867,84 @@ mod tests {
     }
 
     #[test]
+    fn lab_throughput_saturates_even_with_all_other_modules_offline() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        for slot in &mut w.economies[0].slots {
+            if let FacilitySlot::Active { module, enabled } = slot {
+                *enabled = module.blueprint == BlueprintId::ResearchLab;
+            }
+        }
+        w.economies[0].active_ratio = 0.5;
+        w.step_economy_and_research(SIM_DT);
+        let rate = w.economies[0].rates.research_rate;
+        assert!(rate > 0.0);
+        w.economies[0].active_ratio = 1.0;
+        w.step_economy_and_research(SIM_DT);
+        assert_eq!(w.economies[0].rates.research_rate, rate);
+    }
+
+    #[test]
+    fn gate_requires_crew_and_preserves_a_guests_channel_when_host_arrives() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        let pos = w.galaxy.gates[0].pos;
+        for id in 0..2 {
+            w.techs[id].completed_mask |= TechId::WarpGateActivation.bit();
+            w.physics[id].pos = pos + Vec2::new(40.0, 0.0);
+            w.economies[id].rates.active_population = 0.0;
+        }
+        w.step_warp_gates(SIM_DT);
+        assert_eq!(w.galaxy.gates[0].status, GateStatus::Dormant);
+        w.economies[1].rates.active_population = 1.0;
+        w.step_warp_gates(SIM_DT);
+        w.economies[0].rates.active_population = 5.0;
+        w.physics[0].pos = pos;
+        w.step_warp_gates(SIM_DT);
+        assert!(matches!(w.galaxy.gates[0].status,
+            GateStatus::Activating { by_ship: 1, progress } if progress > SIM_DT));
+        assert_eq!(w.economies[1].rates.docking_gate, Some(0));
+        w.galaxy.gates[0].status = GateStatus::Active;
+        w.physics[0].pos = pos + Vec2::new(50.0, 0.0);
+        w.step_warp_gates(SIM_DT);
+        assert_eq!(w.winner, Some(1));
+        assert!(!w.physics[0].extracted);
+    }
+
+    #[test]
+    fn simultaneous_extractions_at_different_gates_produce_one_winner() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        for id in 0..2 {
+            let gate = &mut w.galaxy.gates[id];
+            gate.status = GateStatus::Active;
+            w.physics[id].pos = gate.pos + Vec2::new(10.0 + id as f64, 0.0);
+        }
+        w.step_warp_gates(SIM_DT);
+        assert_eq!(w.winner, Some(0));
+        assert!(w.physics[0].extracted);
+        assert!(!w.physics[1].extracted);
+    }
+
+    #[test]
+    fn first_hit_warns_even_between_clock_boundaries() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.physics[1].pos = w.physics[0].pos + Vec2::new(60.0, 0.0);
+        w.tick = 13;
+        w.time = 13.0 * SIM_DT;
+        w.economies[1].rates.workers_per_slot = 5.0;
+        let initial_hp = w.hulls[0].hp;
+        for _ in 0..105 {
+            w.tick += 1;
+            w.time += SIM_DT;
+            w.step_combat_and_loot(SIM_DT);
+        }
+        assert!(w.hulls[0].hp < initial_hp);
+        let notices = w.events[0]
+            .iter()
+            .filter(|e| matches!(e, GameEvent::UnderAttack { .. }))
+            .count();
+        assert_eq!(notices, 1);
+    }
+
+    #[test]
     fn warp_gate_activation_and_extraction_wins_match() {
         let mut w = GameWorld::new(MatchConfig::default());
         w.techs[0].completed_mask |= TechId::WarpGateActivation.bit();
@@ -2140,7 +2233,12 @@ mod tests {
 
     #[test]
     fn autopilot_follow_ship_transitions_into_locked_following_state() {
-        let mut w = GameWorld::new(MatchConfig::default());
+        let mut w = GameWorld::new(MatchConfig { ai_count: 1, ..MatchConfig::default() });
+        // Test formation holding, not whether a pursuing Warlord survives a duel.
+        w.metas[1].personality = None;
+        for combat in &mut w.combats {
+            combat.auto_engage = false;
+        }
         // Put both ships in open space with ship 1 cruising smoothly, ship 0 approaching.
         w.physics[1].pos = Vec2::new(200.0, 0.0);
         w.physics[1].vel = Vec2::new(30.0, 12.0);

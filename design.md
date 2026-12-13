@@ -26,7 +26,7 @@ Each ship has a fixed slots for facilities (make it 16 for now). Repurposing slo
 A facility module is an 'unquiped' facility, can be placed into a slot to be equipped. Equipping takes a certain time, especially for weaponaries. 
 
 - Residential District: Increase the population on the ship by people working on such facilities * some factor
-- Research Station: Contributes to completing research projects by population in research facilities * research multiplier
+- Research Station: Each lab supports up to seven researchers. Add labs to use a larger crew, or upgrade a lab to increase output per researcher.
 - Weapon: see the combat section
 - Storage: extends resource storage cap
 - Factory: creates facility modules
@@ -51,7 +51,7 @@ Project tree structure is shared by all civs.
 The galaxy would look somewhat like in the gravity prototype. Some additions
 
 - Rare pulse star, staying near it grants bonus research multiplier, ~ 1/r^2 with cap. Does not grant fuel, and exposes all ships, planets within the system. These stars will be more noticible on player maps. 
-- Warp gates: Extraction points left by some unknown elder civilizations. Going through an activated gate wins the game. To activate a gate, a player with gate activation project done need to dock at the gate for a certain amount of time. When a gate is activated it stays that way. All players can see gate locations, but not their status. 
+- Warp gates: The first civilization through an active gate wins. To activate a dormant gate, complete Warp Gate Activation and keep at least one crew member active while docked. The current operator keeps control while eligible. If the channel is abandoned, progress decays; a different operator starts over. Once open, anyone can escape, even without the project. If multiple ships enter on the same tick, the one closest to its gate center wins. Gate locations are public; status requires visibility.
 
 ## Navigating the galaxy
 

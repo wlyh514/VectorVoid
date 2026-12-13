@@ -82,7 +82,7 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
   });
   let currentWindow: WindowId = args.windowId;
   let uiState: PanelUiState = {
-    selectedSlot: 10,
+    selectedSlot: null,
     resourceFocus: args.resourceFocus,
     resourceHorizon: args.resourceHorizon,
     shipSubTab: args.shipSubTab,

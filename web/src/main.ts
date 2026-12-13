@@ -28,6 +28,7 @@ import { hydrateTablerIcons, setIconSlot } from './ui/icons.ts';
 import {
   bindPanelActions,
   renderContextInspector,
+  renderMissionBriefing,
   type BlueprintFilter,
   type PanelUiState,
   type ShipSubTab,
@@ -99,6 +100,7 @@ let shipSubTab: ShipSubTab = 'modules';
 let blueprintFilter: BlueprintFilter = 'all';
 let techSubTab: TechSubTab = 'research';
 let selection: ChartSelection = { kind: 'none' };
+let briefingOpen = true;
 let showVectors = false;
 let activePanelPointer = false;
 let refreshOnNextSnapshot = false;
@@ -157,8 +159,9 @@ const panelCallbacks = {
   },
   getSelectedSlot: () => selectedSlot,
   clearSelection() {
+    briefingOpen = false;
     selection = { kind: 'none' };
-    if (latestView) renderContextInspector(contextInspector, selection, latestView);
+    contextInspector.hidden = true;
   },
   setResourceFocus(focus: ResourceFocus) {
     resourceFocus = focus;
@@ -199,6 +202,17 @@ const alertTray = createAlertTray(alertTrayEl, (action: AlertAction) => {
       chart.centerOnShip();
       winMgr.open('nav');
       break;
+    case 'inspect-gate': {
+      const gate = latestView?.gates.find((item) => item.id === action.gateId);
+      if (!gate || !latestView) break;
+      briefingOpen = false;
+      selection = { kind: 'gate', gateId: action.gateId };
+      const { x, y } = chart.worldToScreen(gate.pos.x, gate.pos.y);
+      if (x < 0 || x > canvas.clientWidth || y < 0 || y > canvas.clientHeight) {
+        chart.setGalaxyOverview(latestView.map_half_size);
+      }
+      break;
+    }
   }
   forceRefreshPanels();
 });
@@ -255,12 +269,18 @@ function renderSessionState(): void {
   }
 }
 
+function refreshInspector(view: PlayerView): void {
+  if (!catalog) return;
+  if (briefingOpen) renderMissionBriefing(contextInspector, view);
+  else renderContextInspector(contextInspector, selection, view, catalog);
+}
+
 function forceRefreshPanels(): void {
   if (!latestView || !catalog) return;
   winMgr.renderOpenWindows(latestView, catalog, getUiState());
   winMgr.syncDockBadges(latestView);
   alertTray.update(latestView, catalog);
-  renderContextInspector(contextInspector, selection, latestView);
+  refreshInspector(latestView);
   updateHud(latestView);
   lastPanelRenderAt = performance.now();
 }
@@ -355,7 +375,7 @@ function updateHud(view: PlayerView): void {
     if (p) activityParts.push(p.name);
   }
   if (s.rates.looting_debris !== null) activityParts.push(t('nav.stop_loot'));
-  if (s.rates.docking_gate !== null) activityParts.push('Warp Gate');
+  if (s.rates.docking_gate !== null) activityParts.push(t('mission.docking'));
   $('status-activity').textContent = activityParts.join(' · ');
 
   // Coordinates & Speed
@@ -474,6 +494,7 @@ function clearSession(): void {
   latestView = null;
   lastHudView = null;
   selection = { kind: 'none' };
+  briefingOpen = true;
   selectedSlot = null;
   alertTray.resetDismissed();
   chart.resetFog();
@@ -537,6 +558,13 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
 
 // Wire context inspector interactions
 bindPanelActions(contextInspector, () => latestView, panelCallbacks);
+contextInspector.addEventListener('click', (event) => {
+  const button = (event.target as Element).closest<HTMLButtonElement>('[data-inspect-planet]');
+  if (!button || !latestView) return;
+  briefingOpen = false;
+  selection = { kind: 'planet', planetId: Number(button.dataset['inspectPlanet']) };
+  refreshInspector(latestView);
+});
 
 const clearPanelPointerDown = () => {
   activePanelPointer = false;
@@ -638,6 +666,7 @@ playAgainButton.addEventListener('click', () => {
   saveStoredSessionSettings({ mode: lastKernelMode, remoteUrl: lastRemoteUrl, config: nextCfg });
   kernel.resetMatch(nextCfg);
   selection = { kind: 'none' };
+  briefingOpen = true;
   chart.resetFog();
   chart.centerOnShip();
   forceRefreshPanels();
@@ -711,8 +740,9 @@ canvas.addEventListener('pointerup', (e) => {
     canvas.releasePointerCapture(e.pointerId);
   }
   if (!pointerMoved && latestView && !e.shiftKey) {
+    briefingOpen = false;
     selection = chart.hitTest(e.clientX, e.clientY, latestView);
-    renderContextInspector(contextInspector, selection, latestView);
+    refreshInspector(latestView);
   }
   dragMode = 'none';
 });
@@ -752,9 +782,8 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (!sessionModal.hidden) {
       sessionModal.hidden = true;
-    } else if (!winMgr.closeTopmost() && selection.kind !== 'none') {
-      selection = { kind: 'none' };
-      if (latestView) renderContextInspector(contextInspector, selection, latestView);
+    } else if (!winMgr.closeTopmost() && (briefingOpen || selection.kind !== 'none')) {
+      panelCallbacks.clearSelection();
     }
     return;
   }
@@ -832,16 +861,16 @@ function frame(now: number): void {
     }
   }
 
-  if (latestView) {
+  if (latestView && catalog) {
     const chartView = kernel?.mode === 'remote' ? kernel.sampleChartView(now) ?? latestView : latestView;
-    chart.draw(chartView, selection, showVectors, dt);
+    chart.draw(chartView, selection, showVectors, dt, catalog);
     if (kernel?.mode !== 'remote' || latestView !== lastHudView) updateHud(latestView);
-    if (catalog && !activePanelPointer && now - lastPanelRenderAt >= PANEL_REFRESH_MS) {
-      winMgr.renderOpenWindows(latestView, catalog, getUiState());
-      winMgr.syncDockBadges(latestView);
+    if (now - lastPanelRenderAt >= PANEL_REFRESH_MS) {
       alertTray.update(latestView, catalog);
-      if (selection.kind !== 'none') {
-        renderContextInspector(contextInspector, selection, latestView);
+      if (!activePanelPointer) {
+        winMgr.renderOpenWindows(latestView, catalog, getUiState());
+        winMgr.syncDockBadges(latestView);
+        if (briefingOpen || selection.kind !== 'none') refreshInspector(latestView);
       }
       lastPanelRenderAt = now;
     }

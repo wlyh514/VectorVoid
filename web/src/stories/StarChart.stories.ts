@@ -12,7 +12,7 @@ interface ChartStoryArgs {
 }
 
 function renderChartStory(args: ChartStoryArgs): HTMLElement {
-  const view = createMockPlayerView();
+  const view = createMockPlayerView({ incomingAttack: args.selectedKind === 'contact' });
   const stage = document.createElement('div');
   stage.className = 'sb-stage';
 
@@ -53,11 +53,11 @@ function renderChartStory(args: ChartStoryArgs): HTMLElement {
       chart.zoomBy(args.zoomScale);
     }
 
-    renderContextInspector(inspector, selection, view);
+    renderContextInspector(inspector, selection, view, MOCK_CATALOG);
 
     canvas.addEventListener('click', (e) => {
       selection = chart.hitTest(e.clientX, e.clientY, view);
-      renderContextInspector(inspector, selection, view);
+      renderContextInspector(inspector, selection, view, MOCK_CATALOG);
     });
     canvas.addEventListener(
       'wheel',
@@ -74,7 +74,7 @@ function renderChartStory(args: ChartStoryArgs): HTMLElement {
         cancelAnimationFrame(rafId);
         return;
       }
-      chart.draw(view, selection, args.showVectors, 1 / 60);
+      chart.draw(view, selection, args.showVectors, 1 / 60, MOCK_CATALOG);
       rafId = requestAnimationFrame(tick);
     };
     tick();

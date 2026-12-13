@@ -1,5 +1,6 @@
+import { GATE_MIN_ACTIVE_CREW, gateActivationPercent } from '../gateActivation.ts';
 import { t, tBlueprint, tTech } from '../i18n/index.ts';
-import type { PlayerView, StaticCatalog, TechId, TechSpec } from '../protocol.ts';
+import type { GameEvent, PlayerView, StaticCatalog, TechId, TechSpec } from '../protocol.ts';
 import { patchHtml } from './domPatch.ts';
 import { ti, type TablerIconName } from './icons.ts';
 import type { ShipSubTab, WindowId } from './panels.ts';
@@ -11,6 +12,7 @@ export type AlertAction =
   | { readonly kind: 'open-window'; readonly windowId: WindowId }
   | { readonly kind: 'open-resources'; readonly focus: ResourceFocus }
   | { readonly kind: 'open-ship'; readonly subTab: ShipSubTab }
+  | { readonly kind: 'inspect-gate'; readonly gateId: number }
   | { readonly kind: 'open-nav-center' };
 
 export interface AlertBubble {
@@ -19,6 +21,7 @@ export interface AlertBubble {
   readonly icon: TablerIconName;
   readonly iconColor: string;
   readonly badge: string | null;
+  readonly caption?: string;
   readonly title: string;
   readonly desc: string;
   readonly action: AlertAction;
@@ -55,21 +58,58 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
 
   const alerts: AlertBubble[] = [];
 
-  // 1. Under active attack (recent event within 10s)
-  const recentAttack = [...view.events]
-    .reverse()
-    .find((ev) => ev.kind === 'under_attack' && view.time - ev.time <= 10);
-  if (recentAttack && recentAttack.kind === 'under_attack') {
+  // Each new hit report can surface again even if its predecessor was dismissed.
+  let recentAttack: Extract<GameEvent, { kind: 'under_attack' }> | undefined;
+  for (let i = view.events.length - 1; i >= 0; i--) {
+    const ev = view.events[i]!;
+    if (view.time - ev.time > 10) break;
+    if (ev.kind === 'under_attack') {
+      recentAttack = ev;
+      break;
+    }
+  }
+  if (recentAttack) {
     alerts.push({
-      id: 'under-attack',
+      id: `under-attack-${recentAttack.time}`,
       tone: 'danger',
       icon: 'bolt',
       iconColor: '#ff7b82',
-      badge: '!',
+      badge: null,
+      caption: t('alert.under_attack_short'),
       title: t('alert.under_attack_title'),
       desc: t('alert.under_attack_desc', { attacker: recentAttack.attacker_name }),
       action: { kind: 'open-window', windowId: 'combat' },
       urgent: true,
+    });
+  }
+
+  // Show the gate we are working on; otherwise track the furthest visible charge.
+  let raceGate: PlayerView['gates'][number] | undefined;
+  let raceStatus: Extract<NonNullable<PlayerView['gates'][number]['status']>, { state: 'activating' }> | undefined;
+  for (const gate of view.gates) {
+    const status = gate.status;
+    if (status?.state !== 'activating') continue;
+    if (!raceStatus || (status.by_ship === s.id && raceStatus.by_ship !== s.id)
+        || ((status.by_ship === s.id) === (raceStatus.by_ship === s.id) && status.progress > raceStatus.progress)) {
+      raceGate = gate;
+      raceStatus = status;
+    }
+  }
+  if (raceGate && raceStatus) {
+    const own = raceStatus.by_ship === s.id;
+    const pct = gateActivationPercent(raceStatus, catalog);
+    const title = t(own ? 'alert.gate_own_title' : 'alert.gate_rival_title');
+    alerts.push({
+      id: `gate-race-${raceGate.id}-${raceStatus.by_ship}`,
+      tone: own ? 'info' : 'warn',
+      icon: 'aperture',
+      iconColor: own ? '#74e2f2' : '#f7be7c',
+      badge: null,
+      caption: t(own ? 'alert.gate_own_short' : 'alert.gate_rival_short', { pct }),
+      title,
+      desc: t('alert.gate_race_desc', { gate: raceGate.name, pct }),
+      action: { kind: 'inspect-gate', gateId: raceGate.id },
+      urgent: false,
     });
   }
 
@@ -228,19 +268,31 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
     });
   }
 
-  // 11. Warp gate ready / active extraction
-  const hasActiveGate = view.gates.some((g) => g.status?.state === 'active');
+  // Prefer the nearest known open gate. Tech alone does not make extraction available.
+  let activeGate: PlayerView['gates'][number] | undefined;
+  let activeGateDistance = Infinity;
+  for (const gate of view.gates) {
+    if (gate.status?.state !== 'active') continue;
+    const distance = (gate.pos.x - s.pos.x) ** 2 + (gate.pos.y - s.pos.y) ** 2;
+    if (distance < activeGateDistance) {
+      activeGate = gate;
+      activeGateDistance = distance;
+    }
+  }
   const hasGateTech = hasTech(s.completed_tech_mask, 'warp_gate_activation', catalog);
-  if (hasActiveGate || hasGateTech) {
+  if (activeGate || (hasGateTech && !raceGate)) {
+    const hasCrew = s.rates.active_population >= GATE_MIN_ACTIVE_CREW;
     alerts.push({
       id: 'gate-ready',
-      tone: 'good',
+      tone: activeGate || hasCrew ? 'good' : 'warn',
       icon: 'aperture',
-      iconColor: '#5ce0a0',
+      iconColor: activeGate || hasCrew ? '#5ce0a0' : '#f7be7c',
       badge: null,
-      title: t('alert.gate_ready_title'),
-      desc: t('alert.gate_ready_desc'),
-      action: { kind: 'open-window', windowId: 'nav' },
+      title: t(activeGate ? 'alert.gate_ready_title' : 'alert.gate_tech_title'),
+      desc: activeGate
+        ? t('alert.gate_ready_desc', { gate: activeGate.name })
+        : t(hasCrew ? 'alert.gate_tech_desc' : 'alert.gate_crew_desc', { crew: GATE_MIN_ACTIVE_CREW }),
+      action: activeGate ? { kind: 'inspect-gate', gateId: activeGate.id } : { kind: 'open-window', windowId: 'nav' },
       urgent: false,
     });
   }
@@ -309,11 +361,12 @@ export function createAlertTray(
         (al) => `<div class="alert-bubble-wrap" data-key="al-${al.id}">
           <button
             type="button"
-            class="alert-bubble tone-${al.tone} ${al.urgent ? 'is-urgent' : ''}"
+            class="alert-bubble tone-${al.tone} ${al.urgent ? 'is-urgent' : ''}${al.caption ? ' has-caption' : ''}"
             data-alert-id="${al.id}"
             aria-label="${esc(al.title)}: ${esc(al.desc)}"
           >
             ${ti(al.icon, { size: 17, color: al.iconColor })}
+            ${al.caption ? `<span class="alert-caption">${esc(al.caption)}</span>` : ''}
             ${al.badge ? `<span class="alert-badge">${esc(al.badge)}</span>` : ''}
           </button>
           <div class="alert-popover" role="tooltip">

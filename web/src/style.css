@@ -945,6 +945,55 @@ select:focus-visible {
   gap: 6px;
 }
 
+.briefing-close {
+  position: absolute;
+  right: 8px;
+  top: 7px;
+}
+
+.briefing-close + .inspect-head {
+  padding-right: 24px;
+}
+
+.supply-target,
+.inspect-actions .btn-sm {
+  min-height: 34px;
+}
+
+.flight-feedback {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 5px;
+  padding-block: 7px;
+  border-top: 1px solid var(--line-strong);
+  color: #5ce0a0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.flight-feedback.is-risk {
+  color: #ff989e;
+}
+
+.gate-progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  accent-color: var(--brass);
+}
+
+@media (pointer: coarse) {
+  .context-inspector :is(.btn-sm, .close-x) {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .briefing-close + .inspect-head {
+    padding-right: 44px;
+    min-height: 38px;
+  }
+}
+
 /* Bottom Chart Footer + Flight Telemetry Pill */
 .chart-footer {
   position: absolute;
@@ -1380,6 +1429,7 @@ select:focus-visible {
   left: calc(var(--dock-w) + 14px);
   z-index: 42;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-start;
   gap: 7px;
@@ -1408,6 +1458,20 @@ select:focus-visible {
 
 .alert-bubble:hover {
   transform: translateY(-2px);
+}
+
+.alert-bubble.has-caption {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: auto;
+  padding-inline: 7px;
+  white-space: nowrap;
+}
+
+.alert-caption {
+  font-size: 11px;
+  font-weight: 700;
 }
 
 .alert-bubble.tone-danger {
@@ -1695,6 +1759,11 @@ select:focus-visible {
 .tech-subtabs,
 .tech-queue-block {
   flex: 0 0 auto;
+}
+
+.tech-queue-block .block-head,
+.tech-rate-group {
+  flex-wrap: wrap;
 }
 
 .tech-rate-group {
@@ -2495,13 +2564,15 @@ select:focus-visible {
     transform: none;
     justify-content: flex-start;
     max-width: calc(100% - 175px);
-    flex-wrap: wrap;
     gap: 5px;
   }
 
   .alert-bubble {
     width: 32px;
     height: 32px;
+  }
+  .alert-bubble.has-caption {
+    min-height: 36px;
   }
 
   .alert-popover {
@@ -2712,5 +2783,9 @@ select:focus-visible {
   *::before,
   *::after {
     transition-duration: 0.01ms !important;
+  }
+
+  .alert-bubble.is-urgent {
+    animation: none;
   }
 }

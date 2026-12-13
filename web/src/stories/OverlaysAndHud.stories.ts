@@ -4,8 +4,8 @@ import { REMOTE_HOST_SHIP_ID } from '../kernel/types.ts';
 import type { ChartSelection } from '../protocol.ts';
 import { createAlertTray } from '../ui/alerts.ts';
 import { ti } from '../ui/icons.ts';
-import { formatSigned, renderContextInspector } from '../ui/panels.ts';
-import { createMockPlayerView, MOCK_CATALOG, MOCK_REMOTE_SESSION } from './fixtures.ts';
+import { formatSigned, renderContextInspector, renderMissionBriefing } from '../ui/panels.ts';
+import { createGateApproach, createMockPlayerView, createSupplyRun, MOCK_CATALOG, MOCK_REMOTE_SESSION } from './fixtures.ts';
 
 const meta: Meta = {
   title: 'UI/HUD & Overlays',
@@ -117,7 +117,7 @@ export const AlertNotificationBubbles: StoryObj = {
     const stage = document.createElement('div');
     stage.className = 'sb-stage';
 
-    const base = createMockPlayerView({ lowFuel: true, criticalHull: true, pulsarBoost: true });
+    const base = createMockPlayerView({ lowFuel: true, criticalHull: true, pulsarBoost: true, incomingAttack: true });
     // Also trigger idle research & idle factory so all Stellaris alert tones appear together!
     const view = {
       ...base,
@@ -150,7 +150,7 @@ export const AlertNotificationBubbles: StoryObj = {
 
 export const ContextInspectors: StoryObj = {
   render: () => {
-    const view = createMockPlayerView();
+    const view = createSupplyRun();
     const stage = document.createElement('div');
     stage.className = 'sb-stage';
 
@@ -158,12 +158,14 @@ export const ContextInspectors: StoryObj = {
     grid.className = 'sb-grid';
 
     const selections: ChartSelection[] = [
+      { kind: 'none' },
       { kind: 'star', starId: 0 },
       { kind: 'star', starId: 1 },
       { kind: 'planet', planetId: 0 },
       { kind: 'gate', gateId: 0 },
       { kind: 'gate', gateId: 1 },
       { kind: 'gate', gateId: 2 },
+      { kind: 'gate', gateId: 3 },
       { kind: 'contact', shipId: 1 },
       { kind: 'debris', debrisId: 300 },
     ];
@@ -173,11 +175,33 @@ export const ContextInspectors: StoryObj = {
       wrap.className = 'sb-inspector-wrap';
       const el = document.createElement('aside');
       el.className = 'context-inspector';
-      renderContextInspector(el, sel, view);
+      if (sel.kind === 'none') renderMissionBriefing(el, view);
+      else renderContextInspector(el, sel, view, MOCK_CATALOG);
       wrap.appendChild(el);
       grid.appendChild(wrap);
     }
 
+    stage.appendChild(grid);
+    return stage;
+  },
+};
+
+export const DockedGateActivation: StoryObj = {
+  render: () => {
+    const stage = document.createElement('div');
+    stage.className = 'sb-stage';
+
+    const grid = document.createElement('div');
+    grid.className = 'sb-grid';
+    for (const crewReady of [true, false]) {
+      const wrap = document.createElement('div');
+      wrap.className = 'sb-inspector-wrap';
+      const inspector = document.createElement('aside');
+      inspector.className = 'context-inspector';
+      renderContextInspector(inspector, { kind: 'gate', gateId: 0 }, createGateApproach(crewReady), MOCK_CATALOG);
+      wrap.appendChild(inspector);
+      grid.appendChild(wrap);
+    }
     stage.appendChild(grid);
     return stage;
   },

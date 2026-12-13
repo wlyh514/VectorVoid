@@ -136,9 +136,17 @@ fn consider_star_avoidance(
     let n = (pos - star_pos) * (1.0 / range.max(1.0));
     let radial = vel.dot(n);
     let tangent = vel.y * n.x - vel.x * n.y;
-    let limit = (star_radius + clearance_margin - range) * 0.42;
+    // Budget radial braking before entering the high-gravity well, where even full
+    // outward thrust may not stop the fall. A settled circular orbit needs no burn.
+    let gap = range - (star_radius + clearance_margin);
     let outward = tangent * tangent / range.max(1.0) - gravity_mag;
-    let burn = RESPONSE * (limit - radial) - 0.42 * radial - outward;
+    let brake = (ENGINE_ACCELERATION * 0.55 + outward).max(8.0);
+    let limit = if gap > 0.0 {
+        -(2.0 * brake * gap).sqrt()
+    } else {
+        -gap * 0.65
+    };
+    let burn = (limit - radial) * 1.45 - outward;
     avoidance.reserve(burn, n);
 }
 
@@ -254,6 +262,61 @@ fn guide_orbit_frame(
     (thrust, captured)
 }
 
+// A radial safety burn alone can pin a point-seeking autopilot against the near
+// side of a star. Change the intended course before reaching the braking zone.
+fn point_course(
+    pos: Vec2,
+    vel: Vec2,
+    target: Vec2,
+    galaxy: &Galaxy,
+    planet_host: Option<u16>,
+) -> (Vec2, bool) {
+    let delta = target - pos;
+    let dist = delta.len();
+    let direct = delta.normalized_or_zero();
+    let mut course = direct;
+    let mut first = dist.min(1050.0);
+    let mut detouring = false;
+    for star in &galaxy.stars {
+        let rel = pos - star.pos;
+        let ahead = -rel.dot(direct);
+        if ahead <= 0.0 || ahead > first {
+            continue;
+        }
+        let margin = if planet_host == Some(star.id) { 96.0 } else { 150.0 };
+        let safe = (star.radius + margin)
+            .min(target.dist(star.pos) - 12.0)
+            .max(star.radius + SHIP_RADIUS + 30.0);
+        let miss = rel.cross(direct);
+        if miss.abs() >= safe {
+            continue;
+        }
+        let range = rel.len().max(1.0);
+        let outward = rel * (1.0 / range);
+        let tangent = Vec2::new(-outward.y, outward.x);
+        // Keep existing angular momentum when either side is similarly short.
+        let side = if miss.abs() > safe * 0.45 {
+            miss.signum()
+        } else if vel.dot(tangent).abs() > 8.0 {
+            vel.dot(tangent).signum()
+        } else if miss < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
+        let side_weight = (safe / range).min(1.0);
+        let radial_weight = if range < safe {
+            (safe - range).min(95.0) / 95.0
+        } else {
+            -(1.0 - side_weight * side_weight).sqrt()
+        };
+        course = outward * radial_weight + tangent * (side_weight * side);
+        first = ahead;
+        detouring = true;
+    }
+    (course, detouring)
+}
+
 fn guide_point_rendezvous(
     pos: Vec2,
     vel: Vec2,
@@ -263,6 +326,7 @@ fn guide_point_rendezvous(
     gravity: Vec2,
     cruise_speed: f64,
     stop_on_arrival: bool,
+    galaxy: &Galaxy,
 ) -> (Vec2, bool) {
     let to_target = target_pos - pos;
     let dist = to_target.len();
@@ -272,7 +336,7 @@ fn guide_point_rendezvous(
     let desired_rel_vel = if effective_dist < 1e-3 {
         Vec2::ZERO
     } else {
-        let dir = to_target * (1.0 / dist);
+        let (dir, _) = point_course(pos, vel, target_pos, galaxy, None);
         let speed = if stop_on_arrival {
             // Smooth braking curve sqrt(2 * a * d) capped by cruise_speed.
             let brake_speed = (2.0 * ENGINE_ACCELERATION * 0.55 * effective_dist).sqrt();
@@ -309,6 +373,7 @@ fn sample_environment(
     galaxy: &Galaxy,
     time: f64,
     solar_refuel_mult: f64,
+    known_planets: Option<&[bool]>,
 ) -> EnvSample {
     let mut gravity = Vec2::ZERO;
     let mut refill_rate = 0.0;
@@ -344,6 +409,9 @@ fn sample_environment(
 
         if d.x.abs() < GRAVITY_RANGE + 1300.0 && d.y.abs() < GRAVITY_RANGE + 1300.0 {
             for planet in galaxy.star_planets(star.id) {
+                if known_planets.is_some_and(|known| !known[planet.id as usize]) {
+                    continue;
+                }
                 let p_pos = planet.position_at(star.pos, time);
                 let pd = p_pos - pos;
                 let pr2 = pd.len_sq();
@@ -445,6 +513,7 @@ fn guide_planet_orbit_insertion(
     direction: i8,
     gravity: Vec2,
     cruise_speed: f64,
+    galaxy: &Galaxy,
 ) -> Vec2 {
     let p_pos = planet.position_at(star.pos, time);
     let p_vel = planet.velocity_at(time);
@@ -453,21 +522,18 @@ fn guide_planet_orbit_insertion(
     let dir_f = if direction < 0 { -1.0 } else { 1.0 };
 
     if dist > target_r + 140.0 {
-        // Phase 1: Lead-intercept moving planet and aim at tangent point on target orbit ring.
+        // Intercept on the outward flank, rather than chasing the planet through its star.
         let max_lead = (1.15 / planet.orbit_rate.abs().max(0.05)).min(6.0);
         let lead_t = ((dist - target_r) / cruise_speed.max(40.0)).clamp(0.0, max_lead) * 0.6;
         let lead_pos = planet.position_at(star.pos, time + lead_t);
         let lead_vel = planet.velocity_at(time + lead_t);
-        let to_lead = lead_pos - pos;
-        let to_lead_dist = to_lead.len().max(1.0);
-        let perp = Vec2::new(-to_lead.y, to_lead.x) * (dir_f / to_lead_dist);
-        let aim_pos = lead_pos - perp * target_r;
-
-        let to_aim = aim_pos - pos;
-        let d_aim = to_aim.len().max(1.0);
+        let aim_pos = lead_pos + (lead_pos - star.pos).normalized_or_zero() * target_r;
+        let d_aim = aim_pos.dist(pos);
+        let (course, detouring) = point_course(pos, vel, aim_pos, galaxy, Some(star.id));
         let brake_speed = (2.0 * ENGINE_ACCELERATION * 0.50 * d_aim).sqrt();
         let speed = brake_speed.min(cruise_speed);
-        let desired_vel = lead_vel + to_aim * (speed / d_aim);
+        let velocity_match = if detouring { 0.0 } else { (1.0 - d_aim / 850.0).clamp(0.0, 1.0) };
+        let desired_vel = lead_vel * velocity_match + course * speed;
         let accel_cmd = (desired_vel - vel) * 1.45 - gravity;
         let mag = accel_cmd.len();
         if mag > 1e-6 {
@@ -556,6 +622,7 @@ fn step_locked_state(
     time: f64,
     dt: f64,
     targets: Option<&DynamicTargets<'_>>,
+    known_planets: Option<&[bool]>,
 ) -> Option<StepOutcome> {
     if !matches!(nav.mode, NavMode::Orbiting | NavMode::Following) {
         return None;
@@ -596,7 +663,7 @@ fn step_locked_state(
             ship.vel = Vec2::new(-u.y, u.x) * (dir_f * orbital_speed);
             ship.heading = ship.vel.angle();
 
-            let env = sample_environment(ship.pos, galaxy, time, solar_refuel_mult);
+            let env = sample_environment(ship.pos, galaxy, time, solar_refuel_mult, known_planets);
             ship.gravity = env.gravity;
             ship.thrust = Vec2::ZERO;
             ship.drive_penalty = Vec2::ZERO;
@@ -652,7 +719,7 @@ fn step_locked_state(
             ship.vel = p_vel + Vec2::new(-u.y, u.x) * (dir_f * rel_speed);
             ship.heading = ship.vel.angle();
 
-            let env = sample_environment(ship.pos, galaxy, time, solar_refuel_mult);
+            let env = sample_environment(ship.pos, galaxy, time, solar_refuel_mult, known_planets);
             let p_accel = (star.pos - p_pos) * (planet.orbit_rate * planet.orbit_rate);
             let rel_centripetal = u * (-rel_speed * rel_speed / radius);
             let net_accel = p_accel + rel_centripetal;
@@ -727,7 +794,7 @@ fn step_locked_state(
                 return None;
             }
 
-            let env = sample_environment(next_pos, galaxy, time, solar_refuel_mult);
+            let env = sample_environment(next_pos, galaxy, time, solar_refuel_mult, known_planets);
             let req_accel = target_ship.net_accel - env.gravity;
             let req_mag = req_accel.len();
             if req_mag > ENGINE_ACCELERATION * 1.15 {
@@ -790,6 +857,21 @@ pub fn step_ship_physics(
     dt: f64,
     targets: Option<&DynamicTargets<'_>>,
 ) -> StepOutcome {
+    step_ship_physics_known(ship, nav, fuel, fuel_eff_mult, solar_refuel_mult, galaxy, time, dt, targets, None)
+}
+
+fn step_ship_physics_known(
+    ship: &mut ShipPhysics,
+    nav: &mut ShipNav,
+    fuel: f64,
+    fuel_eff_mult: f64,
+    solar_refuel_mult: f64,
+    galaxy: &Galaxy,
+    time: f64,
+    dt: f64,
+    targets: Option<&DynamicTargets<'_>>,
+    known_planets: Option<&[bool]>,
+) -> StepOutcome {
     // Fast path: ship is in a pre-computed locked Orbiting or Following state.
     if let Some(outcome) = step_locked_state(
         ship,
@@ -801,6 +883,7 @@ pub fn step_ship_physics(
         time,
         dt,
         targets,
+        known_planets,
     ) {
         return outcome;
     }
@@ -818,8 +901,8 @@ pub fn step_ship_physics(
         None
     };
 
-    let ignore_star_id = match active_stop {
-        Some(RouteStop::OrbitStar { star_id, .. }) => Some(star_id),
+    let orbit_star_id = match active_stop {
+        Some(RouteStop::OrbitStar { star_id, radius, .. }) => Some((star_id, radius)),
         _ => None,
     };
     let ignore_planet_id = match active_stop {
@@ -851,6 +934,7 @@ pub fn step_ship_physics(
                             time,
                             dt,
                             targets,
+                            known_planets,
                         ) {
                             return outcome;
                         }
@@ -881,6 +965,7 @@ pub fn step_ship_physics(
                                 time,
                                 dt,
                                 targets,
+                                known_planets,
                             ) {
                                 return outcome;
                             }
@@ -919,13 +1004,15 @@ pub fn step_ship_physics(
                 }
             }
 
-            if active_stop.is_some() && r2 < 1100.0 * 1100.0 && ignore_star_id != Some(star.id) {
-                // Use a tighter safety clearance around the host star of a target planet so
-                // inner-planet orbits (orbit_range ~ 215 km) aren't pushed away by star avoidance.
-                let clearance_margin = if planet_host_star_id == Some(star.id) {
-                    42.0
+            if active_stop.is_some() && r2 < 1100.0 * 1100.0 {
+                // Give intended inner orbits room to capture without exempting their
+                // host stars from collision avoidance during the transfer.
+                let clearance_margin = if let Some((_, radius)) = orbit_star_id.filter(|(id, _)| *id == star.id) {
+                    (radius - star.radius - 22.0).clamp(28.0, 90.0)
+                } else if planet_host_star_id == Some(star.id) {
+                    55.0
                 } else {
-                    185.0
+                    105.0
                 };
                 consider_star_avoidance(
                     ship.pos,
@@ -943,6 +1030,9 @@ pub fn step_ship_physics(
         // Planets of nearby stars.
         if d.x.abs() < GRAVITY_RANGE + 1300.0 && d.y.abs() < GRAVITY_RANGE + 1300.0 {
             for planet in galaxy.star_planets(star.id) {
+                if known_planets.is_some_and(|known| !known[planet.id as usize]) {
+                    continue;
+                }
                 let p_pos = planet.position_at(star.pos, time);
                 let pd = p_pos - ship.pos;
                 let pr2 = pd.len_sq();
@@ -991,6 +1081,7 @@ pub fn step_ship_physics(
                     gravity,
                     nav.cruise_speed,
                     is_last_stop,
+                    galaxy,
                 );
                 if arrived && !is_last_stop {
                     advance_stop = true;
@@ -1042,6 +1133,7 @@ pub fn step_ship_physics(
                         direction,
                         gravity,
                         nav.cruise_speed,
+                        galaxy,
                     )
                 } else {
                     advance_stop = true;
@@ -1059,6 +1151,7 @@ pub fn step_ship_physics(
                         gravity,
                         nav.cruise_speed,
                         true,
+                        galaxy,
                     );
                     nav.orbit_captured = arrived && ship.vel.len() < 12.0;
                     t
@@ -1091,6 +1184,7 @@ pub fn step_ship_physics(
                                 gravity,
                                 nav.cruise_speed,
                                 true,
+                                galaxy,
                             );
                             nav.orbit_captured = arrived;
                             t
@@ -1122,6 +1216,7 @@ pub fn step_ship_physics(
                             gravity,
                             nav.cruise_speed,
                             true,
+                            galaxy,
                         );
                         nav.orbit_captured = arrived;
                         t
@@ -1187,6 +1282,9 @@ pub fn step_ship_physics(
             && (star.pos.y - ship.pos.y).abs() < 1300.0 + disp_len
         {
             for planet in galaxy.star_planets(star.id) {
+                if known_planets.is_some_and(|known| !known[planet.id as usize]) {
+                    continue;
+                }
                 let p_hit_r = planet.radius + SHIP_RADIUS;
                 let start_p = planet.position_at(star.pos, time);
                 let reach_p = p_hit_r + disp_len + planet.orbit_speed.abs() * dt;
@@ -1327,6 +1425,69 @@ pub fn step_ship_physics(
     }
 }
 
+/// Short, allocation-free rollout for a pilot's safety check. Unlike the live
+/// integrator this cannot react to planets that the pilot has not discovered.
+pub(crate) struct SafetyForecast<'a> {
+    pub galaxy: &'a Galaxy,
+    pub known_planets: &'a [bool],
+    pub time: f64,
+    pub fuel: f64,
+    pub fuel_cap: f64,
+    pub fuel_eff_mult: f64,
+    pub solar_refuel_mult: f64,
+    pub facility_upkeep: f64,
+}
+
+impl SafetyForecast<'_> {
+    pub const HORIZON: f64 = 6.0;
+
+    /// Returns the star and time of first impact, if one is forecast.
+    pub fn star_impact(
+        &self,
+        mut ship: ShipPhysics,
+        nav: &mut ShipNav,
+        targets: Option<&DynamicTargets<'_>>,
+    ) -> Option<(u16, f64)> {
+        const DT: f64 = 0.2;
+        let mut fuel = self.fuel;
+        for step in 0..(Self::HORIZON / DT) as usize {
+            if nav.mode == NavMode::Orbiting && nav.lock_matches_route() && fuel > 3.0 {
+                return None;
+            }
+            let out = step_ship_physics_known(
+                &mut ship,
+                nav,
+                fuel,
+                self.fuel_eff_mult,
+                self.solar_refuel_mult,
+                self.galaxy,
+                self.time + step as f64 * DT,
+                DT,
+                targets,
+                Some(self.known_planets),
+            );
+            if out.star_impact {
+                return self.galaxy.stars.iter().min_by(|a, b| {
+                    let gap = |star: &Star| (ship.pos.dist(star.pos) - star.radius - SHIP_RADIUS).abs();
+                    gap(a).total_cmp(&gap(b))
+                }).map(|star| (star.id, (step + 1) as f64 * DT));
+            }
+            if out.advance_stop && !nav.route.is_empty() {
+                nav.route.remove(0);
+                if nav.route.is_empty() {
+                    nav.enter_manual();
+                    ship.thrust = Vec2::ZERO;
+                } else {
+                    nav.enter_autopilot();
+                }
+            }
+            fuel = (fuel + out.fuel_refilled - out.fuel_spent - self.facility_upkeep * DT)
+                .clamp(0.0, self.fuel_cap);
+        }
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoutePreview {
     /// Flattened [x0, y0, x1, y1, ...] world positions.
@@ -1455,3 +1616,114 @@ pub fn default_planet_orbit(ship_pos: Vec2, ship_vel: Vec2, p_pos: Vec2, p_vel: 
 
 #[allow(dead_code)]
 pub fn _check_ship_id(_id: ShipId) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::{DeathWalls, GateStatus, PlanetKind, StarStyle, WarpGate};
+
+    fn system() -> Galaxy {
+        Galaxy {
+            seed: 0,
+            map_half_size: 5600.0,
+            wall_min_half: 780.0,
+            stars: vec![Star {
+                id: 0,
+                name: String::new(),
+                pos: Vec2::ZERO,
+                radius: 90.0,
+                mu: 1_200_000.0,
+                style: StarStyle::Gold,
+                is_pulsar: false,
+                exposure_radius: 0.0,
+                seed: 0,
+                planet_start: 0,
+                planet_count: 0,
+            }],
+            planets: Vec::new(),
+            gates: Vec::new(),
+            walls: DeathWalls::default(),
+            spawn_star_ids: Vec::new(),
+        }
+    }
+
+    fn ship(pos: Vec2, vel: Vec2) -> ShipPhysics {
+        ShipPhysics {
+            pos,
+            vel,
+            thrust: Vec2::ZERO,
+            heading: 0.0,
+            engine_power: 0.0,
+            gravity: Vec2::ZERO,
+            drive_penalty: Vec2::ZERO,
+            net_accel: Vec2::ZERO,
+            alive: true,
+            extracted: false,
+            death_reason: None,
+        }
+    }
+
+    #[test]
+    fn autopilot_reaches_gate_behind_star() {
+        let mut galaxy = system();
+        let gate_pos = Vec2::new(-700.0, 0.0);
+        galaxy.gates.push(WarpGate {
+            id: 0,
+            name: String::new(),
+            pos: gate_pos,
+            status: GateStatus::Active,
+        });
+        let mut ship = ship(Vec2::new(650.0, 0.0), Vec2::new(-95.0, 0.0));
+        let mut nav = ShipNav {
+            cruise_speed: 88.0,
+            route: vec![RouteStop::DockGate { gate_id: 0 }],
+            ..ShipNav::default()
+        };
+        nav.enter_autopilot();
+        let mut fuel = 120.0;
+        for step in 0..2700 {
+            let out = step_ship_physics(
+                &mut ship, &mut nav, fuel, 1.0, 1.0, &galaxy, step as f64 * SIM_DT, SIM_DT, None,
+            );
+            assert!(!out.star_impact);
+            fuel = (fuel - out.fuel_spent + out.fuel_refilled).min(120.0);
+            if ship.pos.dist(gate_pos) < crate::world::GATE_EXTRACT_RADIUS {
+                return;
+            }
+        }
+        panic!("Autopilot did not reach the gate; stopped at {:?}", ship.pos);
+    }
+
+    #[test]
+    fn pilot_rollout_does_not_use_unsurveyed_planet_gravity_or_collision() {
+        let mut galaxy = system();
+        galaxy.stars[0].planet_count = 1;
+        galaxy.planets.push(Planet {
+            id: 0,
+            star_id: 0,
+            name: String::new(),
+            kind: PlanetKind::Rocky,
+            radius: 20.0,
+            mu: 20_000.0,
+            orbit_range: 350.0,
+            orbit_phase: 0.0,
+            orbit_speed: 0.0,
+            orbit_rate: 0.0,
+            seed: 0,
+        });
+        let initial = ship(Vec2::new(380.0, 0.0), Vec2::new(-120.0, 0.0));
+        let mut surveyed = initial;
+        let mut unsurveyed = initial;
+        let mut nav = ShipNav::default();
+        let known = step_ship_physics_known(
+            &mut surveyed, &mut nav, 0.0, 1.0, 1.0, &galaxy, 0.0, 0.2, None, Some(&[true]),
+        );
+        let hidden = step_ship_physics_known(
+            &mut unsurveyed, &mut nav, 0.0, 1.0, 1.0, &galaxy, 0.0, 0.2, None, Some(&[false]),
+        );
+        assert!(known.planet_impact_damage > 0.0);
+        assert_eq!(hidden.planet_impact_damage, 0.0);
+        let star_gravity = -galaxy.stars[0].mu / initial.pos.len_sq();
+        assert!((unsurveyed.vel.x - (initial.vel.x + 0.2 * star_gravity)).abs() < 1e-10);
+    }
+}

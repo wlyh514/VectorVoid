@@ -49,7 +49,7 @@ const meta: Meta<ConsoleStoryArgs> = {
     lowFuel: false,
   },
   render: (args) => {
-    const view = createMockPlayerView({ lowFuel: args.lowFuel });
+    const view = createMockPlayerView({ lowFuel: args.lowFuel, incomingAttack: true });
     const s = view.self_ship;
     let uiState: PanelUiState = {
       selectedSlot: null,
@@ -197,6 +197,9 @@ const meta: Meta<ConsoleStoryArgs> = {
       } else if (action.kind === 'open-ship') {
         uiState = { ...uiState, shipSubTab: action.subTab };
         winMgr.open('ship');
+      } else if (action.kind === 'inspect-gate') {
+        selection = { kind: 'gate', gateId: action.gateId };
+        renderContextInspector(inspector, selection, view, MOCK_CATALOG);
       } else {
         winMgr.open('nav');
       }
@@ -262,7 +265,7 @@ const meta: Meta<ConsoleStoryArgs> = {
       getSelectedSlot: () => uiState.selectedSlot,
       clearSelection() {
         selection = { kind: 'none' };
-        renderContextInspector(inspector, selection, view);
+        renderContextInspector(inspector, selection, view, MOCK_CATALOG);
       },
     });
 
@@ -273,7 +276,7 @@ const meta: Meta<ConsoleStoryArgs> = {
       winMgr.open(args.secondaryWindow);
     }
     refresh();
-    renderContextInspector(inspector, selection, view);
+    renderContextInspector(inspector, selection, view, MOCK_CATALOG);
 
     requestAnimationFrame(() => {
       const chart = createStarChart(canvas);
@@ -302,7 +305,7 @@ const meta: Meta<ConsoleStoryArgs> = {
           cancelAnimationFrame(rafId);
           return;
         }
-        chart.draw(view, selection, showVec, 1 / 60);
+        chart.draw(view, selection, showVec, 1 / 60, MOCK_CATALOG);
         rafId = requestAnimationFrame(tick);
       };
       tick();

@@ -1,3 +1,4 @@
+import { gateActivationPercent } from '../gateActivation.ts';
 import {
   BODY_LOOKS,
   makeGlow,
@@ -17,6 +18,7 @@ import type {
   PlanetKind,
   PlayerView,
   StarStyle,
+  StaticCatalog,
   Vec2,
 } from '../protocol.ts';
 import {
@@ -55,7 +57,7 @@ const wrap = (n: number, len: number) => ((n % len) + len) % len;
 export interface ChartController {
   resize(): void;
   resetFog(): void;
-  draw(view: PlayerView, selection: ChartSelection, showVectors: boolean, dt: number): void;
+  draw(view: PlayerView, selection: ChartSelection, showVectors: boolean, dt: number, catalog: StaticCatalog): void;
   hitTest(clientX: number, clientY: number, view: PlayerView): ChartSelection;
   screenToWorld(clientX: number, clientY: number): Vec2;
   worldToScreen(wx: number, wy: number): Vec2;
@@ -558,7 +560,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     ctx.restore();
   }
 
-  function paintWarpGates(view: PlayerView, selection: ChartSelection): void {
+  function paintWarpGates(view: PlayerView, selection: ChartSelection, catalog: StaticCatalog): void {
     for (const g of view.gates) {
       const x = sx(g.pos.x);
       const y = sy(g.pos.y);
@@ -569,7 +571,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       const status = g.status;
       let ink = '#94a8c4'; // Unknown (hidden behind fog of war)
       if (status?.state === 'dormant') ink = '#cbd5e1';
-      else if (status?.state === 'activating') ink = '#f7be7c';
+      else if (status?.state === 'activating') ink = status.by_ship === view.self_ship.id ? '#74e2f2' : '#f7be7c';
       else if (status?.state === 'active') ink = '#74e2f2';
 
       ctx.save();
@@ -594,7 +596,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 5]);
         ctx.beginPath();
-        ctx.arc(0, 0, 135 * zoom, 0, TAU);
+        ctx.arc(0, 0, (status?.state === 'active' ? catalog.gate_extract_radius : catalog.gate_dock_radius) * zoom, 0, TAU);
         ctx.stroke();
         ctx.setLineDash([]);
       }
@@ -619,9 +621,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       // Activation progress arc
       if (status?.state === 'activating') {
         ctx.rotate(-Math.PI / 8);
-        const frac = Math.min(1, status.progress / 20);
-        ctx.strokeStyle = '#f7be7c';
+        const frac = Math.min(1, status.progress / catalog.gate_activate_time);
+        ctx.strokeStyle = `${ink}55`;
         ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 6, 0, TAU);
+        ctx.stroke();
+        ctx.strokeStyle = ink;
         ctx.beginPath();
         ctx.arc(0, 0, r + 6, -Math.PI / 2, -Math.PI / 2 + frac * TAU);
         ctx.stroke();
@@ -642,7 +648,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
           : status.state === 'active'
             ? `${g.name} ★`
             : status.state === 'activating'
-              ? `${g.name} ${Math.round((status.progress / 20) * 100)}%`
+              ? `${g.name} ${gateActivationPercent(status, catalog)}%`
               : g.name;
       ctx.fillText(badge, x, y - r - 8);
       ctx.restore();
@@ -916,6 +922,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.moveTo(sx(tr.from.x), sy(tr.from.y));
         ctx.lineTo(sx(tr.to.x), sy(tr.to.y));
         ctx.stroke();
+        if (tr.hit) {
+          ctx.strokeStyle = `rgba(255, 208, 171, ${frac})`;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(sx(tr.to.x), sy(tr.to.y), 16, 0, TAU);
+          ctx.stroke();
+        }
       }
       ctx.restore();
     }
@@ -956,7 +969,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     ctx.restore();
   }
 
-  function draw(view: PlayerView, selection: ChartSelection, showVectors: boolean, dt: number): void {
+  function draw(view: PlayerView, selection: ChartSelection, showVectors: boolean, dt: number, catalog: StaticCatalog): void {
     exhaustTime += dt;
     const ship = view.self_ship;
 
@@ -1174,7 +1187,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
     // 5. Death walls & Warp Gates (strategic overlay stays readable across all fog zones)
     paintDeathWalls(view);
-    paintWarpGates(view, selection);
+    paintWarpGates(view, selection, catalog);
 
     // 4. Own ship trail
     if (trailCount >= 2) {
