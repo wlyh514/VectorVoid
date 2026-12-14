@@ -74,6 +74,7 @@ message Command {
   message SetAutoEngage { bool enabled = 1; }
   message DeployMine { double dir_x = 1; double dir_y = 2; }
   message SetPaused { bool paused = 1; }
+  message SetGameSpeed { double speed = 1; }
 
   oneof action {
     Vec2 set_manual_thrust = 1;
@@ -93,6 +94,7 @@ message Command {
     SetAutoEngage set_auto_engage = 15;
     DeployMine deploy_mine = 16;
     SetPaused set_paused = 17;
+    SetGameSpeed set_game_speed = 18;
   }
 }
 
@@ -449,10 +451,10 @@ message GateStatus {
 }
 
 message ContactShipView {
+  reserved 4;
   uint32 id = 1;
   string name = 2;
   string color = 3;
-  optional AiPersonality personality = 4;
   Vec2 pos = 5;
   Vec2 vel = 6;
   double heading = 7;
@@ -464,12 +466,10 @@ message ContactShipView {
 }
 
 message ContactUpdate {
-  message PersonalityValue { optional AiPersonality value = 1; }
-
+  reserved 4;
   uint32 id = 1;
   optional string name = 2;
   optional string color = 3;
-  PersonalityValue personality = 4;
   Vec2 pos = 5;
   Vec2 vel = 6;
   optional double heading = 7;
@@ -665,14 +665,6 @@ enum PlanetKind {
   PLANET_KIND_HABITABLE = 0;
   PLANET_KIND_ROCKY = 1;
   PLANET_KIND_RINGED = 2;
-}
-
-enum AiPersonality {
-  AI_PERSONALITY_WARLORD = 0;
-  AI_PERSONALITY_ARCHIVIST = 1;
-  AI_PERSONALITY_NOMAD = 2;
-  AI_PERSONALITY_SENTINEL = 3;
-  AI_PERSONALITY_FABRICATOR = 4;
 }
 
 enum DeathReason {

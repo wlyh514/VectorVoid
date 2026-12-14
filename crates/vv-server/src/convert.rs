@@ -4,8 +4,8 @@ use vv_core::{
     combat::{CombatTracer, ProjectileKind},
     protocol::{CivSummary, ContactShipView, DebrisView, MineView, OwnShipView, PlanetView, StarView, WarpGateView},
     ship::{EconomyRates, ResourceFlows},
-    AiPersonality, BlueprintId, Command, DeathReason, DeathWalls, FacilityKind, FacilitySlot,
-    GameEvent, GateStatus, MatchConfig, MatchState, ModuleItem, NavMode, PlanetKind, PlayerView,
+    BlueprintId, Command, DeathReason, DeathWalls, FacilityKind, FacilitySlot, GameEvent,
+    GateStatus, MatchConfig, MatchState, ModuleItem, NavMode, PlanetKind, PlayerView,
     ResourcePool, RoutePreview, RouteStop, StarStyle, StaticCatalog, TechId, Vec2,
 };
 
@@ -52,7 +52,6 @@ wire_enum!(FacilityKind { Residential, Research, Artillery, Drones, MineLauncher
 wire_enum!(TechCategory { Surveillance, Efficiency, Blueprints, Extraction });
 wire_enum!(StarStyle { Ember, Gold, Blue, Pulsar });
 wire_enum!(PlanetKind { Habitable, Rocky, Ringed });
-wire_enum!(AiPersonality { Warlord, Archivist, Nomad, Sentinel, Fabricator });
 wire_enum!(DeathReason { HullDestroyed, StarImpact, DeathWall });
 wire_enum!(ProjectileKind { Artillery, DroneBeam, MineBlast });
 wire_enum!(NavMode { Manual, Autopilot, Orbiting, Following });
@@ -332,7 +331,6 @@ impl From<ContactShipView> for wire::ContactShipView {
             id: v.id.into(),
             name: v.name,
             color: v.color,
-            personality: v.personality.map(|personality| wire::AiPersonality::from(personality) as i32),
             pos: Some(v.pos.into()),
             vel: Some(v.vel.into()),
             heading: v.heading,
@@ -609,6 +607,7 @@ impl TryFrom<wire::Command> for Command {
             Action::SetAutoEngage(v) => Self::SetAutoEngage { enabled: v.enabled },
             Action::DeployMine(v) => Self::DeployMine { dir_x: finite(v.dir_x, "dir_x")?, dir_y: finite(v.dir_y, "dir_y")? },
             Action::SetPaused(v) => Self::SetPaused { paused: v.paused },
+            Action::SetGameSpeed(v) => Self::SetGameSpeed { speed: finite(v.speed, "speed")? },
         })
     }
 }
@@ -666,5 +665,20 @@ mod tests {
             })),
         })
         .is_err());
+        assert!(Command::try_from(wire::Command {
+            action: Some(wire::command::Action::SetGameSpeed(
+                wire::command::SetGameSpeed { speed: f64::NAN },
+            )),
+        })
+        .is_err());
+        assert!(matches!(
+            Command::try_from(wire::Command {
+                action: Some(wire::command::Action::SetGameSpeed(
+                    wire::command::SetGameSpeed { speed: 0.5 },
+                )),
+            })
+            .unwrap(),
+            Command::SetGameSpeed { speed } if (speed - 0.5).abs() < 1e-12
+        ));
     }
 }

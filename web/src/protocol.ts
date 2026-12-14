@@ -109,7 +109,6 @@ export interface StaticCatalog {
 
 export type StarStyle = 'ember' | 'gold' | 'blue' | 'pulsar';
 export type PlanetKind = 'habitable' | 'rocky' | 'ringed';
-export type AiPersonality = 'warlord' | 'archivist' | 'nomad' | 'sentinel' | 'fabricator';
 export type DeathReason = 'hull_destroyed' | 'star_impact' | 'death_wall';
 export type ProjectileKind = 'artillery' | 'drone_beam' | 'mine_blast';
 export type NavMode = 'manual' | 'autopilot' | 'orbiting' | 'following';
@@ -286,7 +285,6 @@ export interface ContactShipView {
   readonly id: number;
   readonly name: string;
   readonly color: string;
-  readonly personality: AiPersonality | null;
   readonly pos: Vec2;
   readonly vel: Vec2;
   readonly heading: number;
@@ -396,7 +394,8 @@ export type Command =
   | { readonly type: 'set_target_ship'; readonly target_id: number | null }
   | { readonly type: 'set_auto_engage'; readonly enabled: boolean }
   | { readonly type: 'deploy_mine'; readonly dir_x: number; readonly dir_y: number }
-  | { readonly type: 'set_paused'; readonly paused: boolean };
+  | { readonly type: 'set_paused'; readonly paused: boolean }
+  | { readonly type: 'set_game_speed'; readonly speed: number };
 
 /** Selected target on the star chart for contextual inspection & route actions. */
 export type ChartSelection =

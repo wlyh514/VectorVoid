@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::Mutex,
+    sync::{Mutex, Notify},
     time::{interval, timeout, MissedTickBehavior},
 };
 use vv_core::{Command, GameWorld, MatchConfig, ShipId};
@@ -40,6 +40,7 @@ struct Session {
 
 struct Server {
     session: Mutex<Session>,
+    speed_notify: Notify,
     started: Instant,
     frames: AtomicU64,
     bytes: AtomicU64,
@@ -108,6 +109,7 @@ impl Session {
 async fn main() {
     let world = GameWorld::new(MatchConfig::default());
     let state = Arc::new(Server {
+        speed_notify: Notify::new(),
         started: Instant::now(),
         frames: AtomicU64::new(0),
         bytes: AtomicU64::new(0),
@@ -125,17 +127,60 @@ async fn main() {
     });
     let sim_state = Arc::clone(&state);
     tokio::spawn(async move {
-        let budget = Duration::from_micros(16_667);
-        let mut ticker = interval(budget);
+        let mut accum = 0.0_f64;
+        let mut last = Instant::now();
+        let mut next_deadline = last;
         loop {
-            ticker.tick().await;
+            let (yps, paused) = {
+                let session = sim_state.session.lock().await;
+                (session.world.years_per_second, session.world.paused)
+            };
+            if paused {
+                sim_state.speed_notify.notified().await;
+                last = Instant::now();
+                next_deadline = last;
+                accum = 0.0;
+                continue;
+            }
+            // Game speed directly paces the tick clock: slower speeds stretch the
+            // wakeup interval (SIM_DT / yps) to reduce CPU load, while speeds > 1x
+            // wake at 60Hz and step the accumulated ticks per budget.
+            let wake_period = Duration::from_secs_f64(vv_core::SIM_DT / yps.clamp(0.1, 1.0));
+            let now_before = Instant::now();
+            next_deadline += wake_period;
+            if next_deadline + Duration::from_millis(250) < now_before {
+                next_deadline = now_before;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(next_deadline)) => {}
+                _ = sim_state.speed_notify.notified() => {
+                    last = Instant::now();
+                    next_deadline = last;
+                    accum = 0.0;
+                    continue;
+                }
+            }
+            let now = Instant::now();
+            let elapsed_wall = (now - last).as_secs_f64().min(0.25);
+            last = now;
             let start = Instant::now();
             let mut session = sim_state.session.lock().await;
-            session.world.step_ticks(1);
-            let elapsed = start.elapsed();
-            session.ticks += 1;
-            session.tick_ns += elapsed.as_nanos() as u64;
-            session.tick_overruns += u64::from(elapsed > budget);
+            if session.world.paused {
+                accum = 0.0;
+                continue;
+            }
+            let speed = session.world.years_per_second;
+            accum += elapsed_wall * speed;
+            let max_steps = (5.0 * speed).ceil().max(1.0) as u32;
+            let steps = (((accum + 1e-5) / vv_core::SIM_DT).floor().max(0.0) as u32).min(max_steps);
+            if steps > 0 {
+                accum -= f64::from(steps) * vv_core::SIM_DT;
+                session.world.step_ticks(steps);
+                let elapsed = start.elapsed();
+                session.ticks += u64::from(steps);
+                session.tick_ns += elapsed.as_nanos() as u64;
+                session.tick_overruns += u64::from(elapsed > wake_period);
+            }
         }
     });
     let app = Router::new()
@@ -239,15 +284,23 @@ async fn serve_player(socket: WebSocket, state: &Shared, id: ShipId) {
                     }
                     let Ok(config) = config.try_into() else { break };
                     state.session.lock().await.reset(config);
+                    state.speed_notify.notify_one();
                 }
                 Body::Command(command) => {
                     let Ok(command) = command.try_into() else {
                         break;
                     };
-                    if id != 0 && matches!(command, Command::SetPaused { .. }) {
+                    let paces_clock = matches!(
+                        command,
+                        Command::SetPaused { .. } | Command::SetGameSpeed { .. }
+                    );
+                    if id != 0 && paces_clock {
                         continue;
                     }
                     state.session.lock().await.world.apply_command(id, command);
+                    if paces_clock {
+                        state.speed_notify.notify_one();
+                    }
                 }
                 Body::Resync(_) => {
                     state.resyncs.fetch_add(1, Ordering::Relaxed);

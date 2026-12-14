@@ -444,6 +444,11 @@ select:focus-visible {
   color: var(--cyan);
 }
 
+.icon-button:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
 /* =========================================================
    Fullscreen Star Chart Stage + Dock + Floating Windows
    ========================================================= */
@@ -2873,15 +2878,26 @@ select:focus-visible {
   transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
 }
 
-.clock-speed-btn:hover {
+.clock-speed-btn:hover:not(:disabled) {
   border-color: var(--cyan);
   color: #eaf7ff;
+}
+
+.clock-speed-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .clock-speed-btn.is-boosted {
   border-color: rgba(79, 209, 197, 0.65);
   background: rgba(79, 209, 197, 0.16);
   color: var(--cyan);
+}
+
+.clock-speed-btn.is-slow {
+  border-color: rgba(242, 182, 109, 0.65);
+  background: rgba(242, 182, 109, 0.14);
+  color: var(--amber);
 }
 
 .win-pin-btn.is-pinned {

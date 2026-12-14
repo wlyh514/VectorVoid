@@ -38,7 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "target_ship auto_engage drone_jamming",
         )),
         ("PlanetUpdate", "star_id name kind pos radius orbit_range seed currently_visible"),
-        ("ContactUpdate", "name color personality pos vel heading engine_power hp max_hp drone_jamming exposed_by_pulsar"),
+        ("ContactUpdate", "name color pos vel heading engine_power hp max_hp drone_jamming exposed_by_pulsar"),
     ] {
         for field in fields.split_ascii_whitespace() {
             config.field_attribute(format!(".vv.{message}.{field}"), skip_none);

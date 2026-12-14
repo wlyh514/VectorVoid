@@ -1,4 +1,4 @@
-import type { AiPersonality, BlueprintId, DeathReason, FacilityKind, PlanetKind, TechCategory, TechId } from '../protocol.ts';
+import type { BlueprintId, DeathReason, FacilityKind, PlanetKind, TechCategory, TechId } from '../protocol.ts';
 
 export type Locale = 'en' | 'zh-CN';
 
@@ -22,17 +22,17 @@ const en = {
   'objective.research_gate_hint': 'Research Wideband Sensors → Elder Cipher + Ion Injectors → Warp Gate Activation',
   'objective.dock_gate': 'Dock at any Warp Gate to activate',
   'objective.activating_gate': 'Activating {gate} ({pct}%)',
-  'objective.extract_gate': '{gate} OPEN — fly through to win!',
+  'objective.extract_gate': '{gate} OPEN — fly through to extract!',
   'objective.active_gate_spotted': 'Active gate detected — fly through to extract!',
 
   'guide.button': 'Field guide (H)',
   'guide.title': 'Vector Void — Field Guide',
-  'guide.goal_title': 'How to Win',
-  'guide.goal_body': 'Escape through an activated Warp Gate before rival civilizations extract or the closing Void Walls crush the galaxy. Research Warp Gate Activation (Wideband Sensors → Elder Cipher + Ion Injectors → Warp Gate Activation) and dock with at least one active crew member, or seize one already activated by a rival.',
+  'guide.goal_title': 'How to Extract',
+  'guide.goal_body': 'Escape through an activated Warp Gate before the closing Void Walls crush the galaxy or rival civilizations destroy you. Research Warp Gate Activation (Wideband Sensors → Elder Cipher + Ion Injectors → Warp Gate Activation) and dock with at least one active crew member, or use an open gate — another civilization extracting does not end the match.',
   'guide.resources_title': 'Resources & Pulsars',
   'guide.resources_body': 'Normal stars refill Fuel. Habitable (green) planets supply Biomass for active crew. Rocky (amber) planets supply Minerals for fabricating modules. Rare Pulsars grant up to +300% Research speed with zero fuel and broadcast every ship in the system.',
   'guide.controls_title': 'Controls',
-  'guide.controls_body': 'Left-click any object to inspect/order · Right-click object or empty space to fly immediately · Drag ship (or WASD) for manual thrust · Shift+Click to append waypoints · Space to pause · [ / ] for 1×/2×/4× speed · X to cut thrust.',
+  'guide.controls_body': 'Left-click any object to inspect/order · Right-click object or empty space to fly immediately · Drag ship (or WASD) for manual thrust · Pinch or scroll to zoom · Shift+Click to append waypoints · Space to pause · [ / ] for 0.25×–4× speed · T for movement traces · X to cut thrust.',
   'guide.dismiss': 'Start command',
 
   'kernel.local': 'Local WASM',
@@ -55,7 +55,7 @@ const en = {
   'kernel.pulsar_count': 'Rare pulsars',
   'kernel.gate_count': 'Warp gates',
   'kernel.wall_speed': 'Wall speed (km/s)',
-  'kernel.years_per_sec': 'Time scale (yr/s)',
+  'kernel.years_per_sec': 'Game speed (yr/s)',
   'kernel.reset_defaults': 'Defaults',
   'kernel.launch': 'Launch match',
   'kernel.join': 'Join match',
@@ -64,7 +64,7 @@ const en = {
   'kernel.disconnected': 'Disconnected from the multiplayer server.',
   'kernel.remote_error': 'Could not join the multiplayer match. Check the server address and availability.',
   'kernel.rejoin_note': 'Retrying joins as a new connection; your previous ship slot is not guaranteed.',
-  'kernel.host_only': 'Only the host can pause or restart the match.',
+  'kernel.host_only': 'Only the host can pause, change speed, or restart the match.',
   'kernel.cancel': 'Close',
   'kernel.connecting': 'Connecting...',
   'kernel.error': 'Connection failed: {msg}',
@@ -79,6 +79,7 @@ const en = {
   'action.cut_thrust': 'Cut thrust',
   'action.snap_ship': 'Center on ship',
   'action.vectors': 'Acceleration vectors',
+  'action.traces': 'Movement traces (T)',
   'action.zoom_in': 'Zoom in',
   'action.zoom_out': 'Zoom out',
   'action.galaxy_view': 'Full galaxy view',
@@ -311,7 +312,7 @@ const en = {
   'inspect.orbit_star': 'Orbit star',
   'inspect.orbit_planet': 'Orbit & harvest',
   'mission.title': 'Escape through a warp gate',
-  'mission.goal': 'Reach an open gate before rivals or the walls. To open one, research Warp Gate Activation and dock with at least {crew} active crew.',
+  'mission.goal': 'Reach an open gate before the walls close or rivals destroy you. To open one, research Warp Gate Activation and dock with at least {crew} active crew.',
   'mission.supply': 'Orbit a leaf-marked planet for biomass. Equip your spare lab in Ship & Facilities to speed up research.',
   'mission.inspect': 'Inspect {name}',
   'mission.net': 'Current biomass balance: {rate}',
@@ -336,10 +337,11 @@ const en = {
   'inspect.gate_approach': 'Stay docked with an active crew for {duration} to open this gate.',
   'inspect.gate_extract': 'Fly through gate',
   'inspect.gate_active': 'ACTIVE — fly through to extract!',
+  'inspect.contact_vessel': 'Civilization vessel',
   'inspect.debris_info': 'Fuel {f} / Bio {b} / Min {m} / Modules {mod}',
 
   'chart.hint': 'Right-click: fly/order · Drag ship: thrust · Drag map: pan · Click: inspect · Shift+Click: queue · Scroll: zoom',
-  'chart.hint_mobile': 'Tap object: order · Drag ship: thrust · Drag map: pan',
+  'chart.hint_mobile': 'Tap: order · Drag: thrust/pan · Pinch: zoom',
   'chart.route_hazard': 'Impact hazard',
   'chart.route_low_fuel': 'Out of fuel',
   'chart.offscreen_gate': 'OPEN GATE',
@@ -381,12 +383,6 @@ const en = {
   'planet.habitable': 'Habitable (Biomass)',
   'planet.rocky': 'Rocky (Minerals)',
   'planet.ringed': 'Ringed (Slingshot)',
-
-  'personality.warlord': 'Warlord',
-  'personality.archivist': 'Archivist',
-  'personality.nomad': 'Nomad',
-  'personality.sentinel': 'Gate Sentinel',
-  'personality.fabricator': 'Fabricator',
 
   'cat.surveillance': 'Surveillance',
   'cat.efficiency': 'Systems',
@@ -462,17 +458,17 @@ const zhCN: Record<MessageKey, string> = {
   'objective.research_gate_hint': '研发路径：宽频传感器 → 远古密文 + 离子喷注器 → 跃迁门激活协议',
   'objective.dock_gate': '停靠任意跃迁门进行激活',
   'objective.activating_gate': '正在激活 {gate} ({pct}%)',
-  'objective.extract_gate': '{gate} 已开启 — 穿过即可撤离获胜！',
+  'objective.extract_gate': '{gate} 已开启 — 穿过即可撤离！',
   'objective.active_gate_spotted': '侦测到已开启跃迁门 — 立即前往撤离！',
 
   'guide.button': '作战指南 (H)',
   'guide.title': '矢量虚空 — 作战指南',
-  'guide.goal_title': '胜利条件',
-  'guide.goal_body': '在敌对文明抢先撤离或虚空死墙吞噬星系前，穿过已激活的跃迁门即可获胜。研发「跃迁门激活协议」（宽频传感器 → 远古密文 + 离子喷注器 → 跃迁门激活协议）后保持至少一名船员在岗并停靠跃迁门激活，或抢占其他文明已激活的跃迁门。',
+  'guide.goal_title': '撤离目标',
+  'guide.goal_body': '在虚空死墙吞噬星系或被敌对文明摧毁前，穿过已激活的跃迁门撤离。研发「跃迁门激活协议」（宽频传感器 → 远古密文 + 离子喷注器 → 跃迁门激活协议）后保持至少一名船员在岗并停靠跃迁门激活，或穿过已开启的跃迁门——其他文明撤离不会结束对局。',
   'guide.resources_title': '资源与脉冲星',
   'guide.resources_body': '普通恒星补充燃料；宜居行星（绿）提供船员所需的生物质；岩石行星（橙）产出制造模块所需的矿物。稀有脉冲星最高提供 +300% 科研加速，但无燃料且会向全星系暴露星系内所有飞船。',
   'guide.controls_title': '操作说明',
-  'guide.controls_body': '左键点击天体查看/下令 · 右键点击天体或空域立即飞行 · 拖拽飞船（或 WASD）手动推进 · Shift+点击追加航点 · 空格暂停 · [ / ] 切换 1×/2×/4× 倍速 · X 关闭推进。',
+  'guide.controls_body': '左键点击天体查看/下令 · 右键点击天体或空域立即飞行 · 拖拽飞船（或 WASD）手动推进 · 双指捏合或滚轮缩放 · Shift+点击追加航点 · 空格暂停 · [ / ] 切换 0.25×–4× 倍速 · T 显示历史航迹 · X 关闭推进。',
   'guide.dismiss': '开始指挥',
 
   'kernel.local': '本地 WASM',
@@ -495,7 +491,7 @@ const zhCN: Record<MessageKey, string> = {
   'kernel.pulsar_count': '脉冲星数量',
   'kernel.gate_count': '跃迁门数量',
   'kernel.wall_speed': '死墙收缩速度 (km/s)',
-  'kernel.years_per_sec': '时间流速 (年/秒)',
+  'kernel.years_per_sec': '游戏速度 (年/秒)',
   'kernel.reset_defaults': '恢复默认',
   'kernel.launch': '启动对局',
   'kernel.join': '加入对局',
@@ -504,7 +500,7 @@ const zhCN: Record<MessageKey, string> = {
   'kernel.disconnected': '已与多人联机服务器断开连接。',
   'kernel.remote_error': '无法加入多人对局。请检查服务器地址及其运行状态。',
   'kernel.rejoin_note': '重试将以新连接加入，不保证回到原来的飞船席位。',
-  'kernel.host_only': '只有房主可以暂停或重新开始对局。',
+  'kernel.host_only': '只有房主可以暂停、调速或重新开始对局。',
   'kernel.cancel': '关闭',
   'kernel.connecting': '连接中...',
   'kernel.error': '连接失败: {msg}',
@@ -519,6 +515,7 @@ const zhCN: Record<MessageKey, string> = {
   'action.cut_thrust': '关闭推进',
   'action.snap_ship': '居中飞船',
   'action.vectors': '加速度矢量',
+  'action.traces': '历史航迹 (T)',
   'action.zoom_in': '放大',
   'action.zoom_out': '缩小',
   'action.galaxy_view': '星系全景',
@@ -751,7 +748,7 @@ const zhCN: Record<MessageKey, string> = {
   'inspect.orbit_star': '环绕恒星',
   'inspect.orbit_planet': '环绕采集',
   'mission.title': '穿过跃迁门撤离',
-  'mission.goal': '在对手抵达或死墙合拢前穿过已开启的跃迁门。若要自行开启，先研究跃迁门激活协议，再携至少 {crew} 名在岗船员停靠。',
+  'mission.goal': '在死墙合拢或被对手摧毁前穿过已开启的跃迁门。若要自行开启，先研究跃迁门激活协议，再携至少 {crew} 名在岗船员停靠。',
   'mission.supply': '环绕带叶片标记的行星补给生物质。在飞船设施中装上备用实验室，加快研究。',
   'mission.inspect': '查看 {name}',
   'mission.net': '当前生物质净收支：{rate}',
@@ -775,11 +772,12 @@ const zhCN: Record<MessageKey, string> = {
   'inspect.gate_hold': '保持停靠和船员在岗，直到跃迁门开启。',
   'inspect.gate_approach': '保持停靠和船员在岗 {duration}，即可开启跃迁门。',
   'inspect.gate_extract': '穿过跃迁门',
-  'inspect.gate_active': '已激活 — 穿过即可撤离获胜！',
+  'inspect.gate_active': '已激活 — 穿过即可撤离！',
+  'inspect.contact_vessel': '文明舰船',
   'inspect.debris_info': '燃料 {f} / 生物质 {b} / 矿物 {m} / 模块 {mod}',
 
   'chart.hint': '右键: 飞行/下令 · 拖拽飞船: 推力 · 拖拽空白: 平移 · 左键: 查看 · Shift+点击: 追加航点 · 滚轮: 缩放',
-  'chart.hint_mobile': '点击天体: 下令 · 拖拽飞船: 推力 · 拖拽空白: 平移',
+  'chart.hint_mobile': '点选: 下令 · 拖拽: 推力/平移 · 双指: 缩放',
   'chart.route_hazard': '撞击风险',
   'chart.route_low_fuel': '燃料耗尽',
   'chart.offscreen_gate': '跃迁门已开',
@@ -821,12 +819,6 @@ const zhCN: Record<MessageKey, string> = {
   'planet.habitable': '宜居行星 (生物质)',
   'planet.rocky': '岩石行星 (矿物)',
   'planet.ringed': '光环巨行星 (引力弹弓)',
-
-  'personality.warlord': '好战者',
-  'personality.archivist': '科研狂',
-  'personality.nomad': '和平游牧',
-  'personality.sentinel': '跃迁门守卫',
-  'personality.fabricator': '工业巨擘',
 
   'cat.surveillance': '侦测',
   'cat.efficiency': '系统增益',
@@ -933,10 +925,6 @@ export function tFacilityKind(kind: FacilityKind): string {
 
 export function tPlanetKind(kind: PlanetKind): string {
   return t(`planet.${kind}` as MessageKey);
-}
-
-export function tPersonality(p: AiPersonality): string {
-  return t(`personality.${p}` as MessageKey);
 }
 
 export function tTechCategory(c: TechCategory): string {

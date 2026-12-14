@@ -74,7 +74,6 @@ pub struct GameWorld {
     pub time: f64,
     pub years_per_second: f64,
     pub paused: bool,
-    pub winner: Option<ShipId>,
     pub galaxy: Galaxy,
     pub rng: Rng,
     pub next_item_id: u32,
@@ -128,7 +127,6 @@ impl GameWorld {
             time: 0.0,
             years_per_second,
             paused: false,
-            winner: None,
             galaxy,
             rng: Rng::new(config.seed ^ 0xa076_1d64_78bd_642f),
             next_item_id: 1,
@@ -325,12 +323,18 @@ impl GameWorld {
             self.paused = paused;
             return;
         }
+        if let Command::SetGameSpeed { speed } = cmd {
+            if speed.is_finite() {
+                self.years_per_second = speed.clamp(MIN_YEARS_PER_SECOND, MAX_YEARS_PER_SECOND);
+            }
+            return;
+        }
         if !self.physics[idx].alive || self.physics[idx].extracted {
             return;
         }
 
         match cmd {
-            Command::SetPaused { .. } => {}
+            Command::SetPaused { .. } | Command::SetGameSpeed { .. } => {}
             Command::SetManualThrust { x, y } => {
                 if !x.is_finite() || !y.is_finite() {
                     return;
@@ -559,13 +563,10 @@ impl GameWorld {
 
     /// Advance the entire simulation by `steps` fixed ticks (each `SIM_DT = 1/60s`).
     pub fn step_ticks(&mut self, steps: u32) {
-        if self.paused || self.winner.is_some() {
+        if self.paused {
             return;
         }
         for _ in 0..steps {
-            if self.winner.is_some() {
-                break;
-            }
             self.step_one_tick();
         }
     }
@@ -1013,12 +1014,11 @@ impl GameWorld {
         }
 
         let mut activated_names: Vec<String> = Vec::new();
-        // Resolve all active gates together so only one ship can win a tick.
-        let mut extraction: Option<(ShipId, f64)> = None;
+        let mut extracted_ships: Vec<ShipId> = Vec::new();
 
         for gate in &mut self.galaxy.gates {
             // Keep the current crew on the channel while eligible. For a new
-            // channel or a simultaneous crossing, prefer proximity, not host slot.
+            // channel, prefer proximity, not host slot.
             let mut activator = None;
             let mut nearest = f64::INFINITY;
             for i in 0..ship_count {
@@ -1033,10 +1033,8 @@ impl GameWorld {
                 self.economies[i].rates.docking_gate = Some(gate.id);
                 let sid = i as ShipId;
                 if matches!(gate.status, GateStatus::Active) {
-                    if d2 <= GATE_EXTRACT_RADIUS * GATE_EXTRACT_RADIUS
-                        && extraction.is_none_or(|(_, best)| d2 < best)
-                    {
-                        extraction = Some((sid, d2));
+                    if d2 <= GATE_EXTRACT_RADIUS * GATE_EXTRACT_RADIUS {
+                        extracted_ships.push(sid);
                     }
                     continue;
                 }
@@ -1095,12 +1093,20 @@ impl GameWorld {
                 gate_name: gname,
             });
         }
-        if let Some((sid, _)) = extraction {
-            self.physics[sid as usize].extracted = true;
-            self.winner = Some(sid);
+        for sid in extracted_ships {
+            let idx = sid as usize;
+            if self.physics[idx].extracted {
+                continue;
+            }
+            self.physics[idx].extracted = true;
+            self.physics[idx].thrust = Vec2::ZERO;
+            self.physics[idx].engine_power = 0.0;
+            self.navs[idx].route.clear();
+            self.navs[idx].enter_manual();
+            self.combats[idx].target_ship = None;
             self.broadcast_event(GameEvent::ShipExtracted {
                 time: self.time,
-                ship_name: self.metas[sid as usize].name.clone(),
+                ship_name: self.metas[idx].name.clone(),
             });
         }
     }
@@ -1110,7 +1116,7 @@ impl GameWorld {
         for i in 0..ship_count {
             let sensor = BASE_SENSOR_RANGE + self.techs[i].sensor_bonus();
             self.intels[i].sensor_range = sensor;
-            if !self.physics[i].alive {
+            if !self.physics[i].alive || self.physics[i].extracted {
                 continue;
             }
             let pos = self.physics[i].pos;
@@ -1538,8 +1544,8 @@ impl GameWorld {
             phys.pos.dist_sq(p) <= sensor_sq || self.galaxy.is_pulsar_exposed(p)
         };
 
-        let match_state = if let Some(winner_id) = self.winner {
-            MatchState::Extracted { winner_id }
+        let match_state = if phys.extracted {
+            MatchState::Extracted { winner_id: meta.id }
         } else if !phys.alive {
             MatchState::Defeated {
                 reason: phys.death_reason.unwrap_or(DeathReason::HullDestroyed),
@@ -1628,7 +1634,6 @@ impl GameWorld {
                     id: self.metas[j].id,
                     name: self.metas[j].name.clone(),
                     color: self.metas[j].color.clone(),
-                    personality: self.metas[j].personality,
                     pos: op.pos,
                     vel: op.vel,
                     heading: op.heading,
@@ -1724,7 +1729,7 @@ impl GameWorld {
         PlayerView {
             tick: self.tick,
             time: self.time,
-            time_years: self.time * self.years_per_second,
+            time_years: self.time,
             years_per_second: self.years_per_second,
             map_half_size: self.galaxy.map_half_size,
             match_state,
@@ -1922,14 +1927,16 @@ mod tests {
             GateStatus::Activating { by_ship: 1, progress } if progress > SIM_DT));
         assert_eq!(w.economies[1].rates.docking_gate, Some(0));
         w.galaxy.gates[0].status = GateStatus::Active;
-        w.physics[0].pos = pos + Vec2::new(50.0, 0.0);
+        w.physics[0].pos = pos + Vec2::new(80.0, 0.0);
         w.step_warp_gates(SIM_DT);
-        assert_eq!(w.winner, Some(1));
+        assert!(w.physics[1].extracted);
         assert!(!w.physics[0].extracted);
+        assert_eq!(w.build_player_view(1).match_state, MatchState::Extracted { winner_id: 1 });
+        assert_eq!(w.build_player_view(0).match_state, MatchState::Running);
     }
 
     #[test]
-    fn simultaneous_extractions_at_different_gates_produce_one_winner() {
+    fn extractions_do_not_end_the_match_for_remaining_civs() {
         let mut w = GameWorld::new(MatchConfig::default());
         for id in 0..2 {
             let gate = &mut w.galaxy.gates[id];
@@ -1937,9 +1944,19 @@ mod tests {
             w.physics[id].pos = gate.pos + Vec2::new(10.0 + id as f64, 0.0);
         }
         w.step_warp_gates(SIM_DT);
-        assert_eq!(w.winner, Some(0));
         assert!(w.physics[0].extracted);
-        assert!(!w.physics[1].extracted);
+        assert!(w.physics[1].extracted);
+        assert!(!w.physics[2].extracted);
+        assert_eq!(w.build_player_view(0).match_state, MatchState::Extracted { winner_id: 0 });
+        assert_eq!(w.build_player_view(1).match_state, MatchState::Extracted { winner_id: 1 });
+        assert_eq!(w.build_player_view(2).match_state, MatchState::Running);
+
+        // Simulation continues advancing for non-extracted civilizations.
+        let tick_before = w.tick;
+        let pos_before = w.physics[2].pos;
+        w.step_ticks(30);
+        assert_eq!(w.tick, tick_before + 30);
+        assert_ne!(w.physics[2].pos, pos_before);
     }
 
     #[test]
@@ -1978,11 +1995,43 @@ mod tests {
         w.step_ticks((GATE_ACTIVATE_TIME as u32 + 2) * 60);
         assert!(matches!(w.galaxy.gates[0].status, GateStatus::Active));
 
-        // Enter gate core -> wins!
+        // Enter gate core -> extracts self without stopping match for others!
         w.physics[0].pos = gate_pos;
         w.step_ticks(5);
-        assert_eq!(w.winner, Some(0));
         assert!(w.physics[0].extracted);
+        assert_eq!(w.build_player_view(0).match_state, MatchState::Extracted { winner_id: 0 });
+        assert_eq!(w.build_player_view(1).match_state, MatchState::Running);
+
+        // Gate remains active so another civilization can extract afterward.
+        let tick_after_first = w.tick;
+        w.physics[1].pos = gate_pos;
+        w.step_ticks(5);
+        assert_eq!(w.tick, tick_after_first + 5);
+        assert!(w.physics[1].extracted);
+    }
+
+    #[test]
+    fn contact_views_do_not_expose_internal_ai_strategies() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        assert!(w.metas[1].personality.is_some());
+        w.physics[1].pos = w.physics[0].pos + Vec2::new(120.0, 0.0);
+        let view = w.build_player_view(0);
+        let contact = view.contacts.iter().find(|c| c.id == 1).expect("contact 1 visible");
+        // Exhaustive destructure guarantees ContactShipView cannot carry AI strategy/personality.
+        let ContactShipView {
+            id,
+            name: _,
+            color: _,
+            pos: _,
+            vel: _,
+            heading: _,
+            engine_power: _,
+            hp: _,
+            max_hp: _,
+            drone_jamming: _,
+            exposed_by_pulsar: _,
+        } = contact;
+        assert_eq!(*id, 1);
     }
 
     #[test]
@@ -2148,14 +2197,22 @@ mod tests {
             scarce.galaxy.planets.len() as f64 / scarce.galaxy.stars.len() as f64;
         assert!(avg_planets_abundant > avg_planets_scarce + 0.8);
 
-        // Verify wall_close_speed = 0 keeps walls open and time_years scales by years_per_second.
+        // Verify wall_close_speed = 0 keeps walls open and game speed governs tick clock rate,
+        // NOT a cosmetic multiplier on time_years or resource deltas.
         let mut w = abundant;
         w.step_ticks(30 * 60);
         let view = w.build_player_view(0);
         assert!(!view.walls.active);
         assert_eq!(view.years_per_second, 2.5);
-        assert!((view.time_years - view.time * 2.5).abs() < 1e-6);
+        assert!((view.time_years - view.time).abs() < 1e-6);
         assert_eq!(view.map_half_size, 8400.0);
+
+        // Changing game speed live via Command::SetGameSpeed clamps cleanly and does not jump time.
+        let time_before = view.time_years;
+        w.apply_command(0, Command::SetGameSpeed { speed: 0.5 });
+        let view_slow = w.build_player_view(0);
+        assert_eq!(view_slow.years_per_second, 0.5);
+        assert!((view_slow.time_years - time_before).abs() < 1e-6);
     }
 
     #[test]

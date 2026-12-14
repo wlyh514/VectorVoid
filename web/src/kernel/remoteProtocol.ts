@@ -75,13 +75,6 @@ const planetKind = enumCodec<Domain.PlanetKind, Wire.PlanetKind>({
   rocky: Wire.PlanetKind.ROCKY,
   ringed: Wire.PlanetKind.RINGED,
 });
-const personality = enumCodec<Domain.AiPersonality, Wire.AiPersonality>({
-  warlord: Wire.AiPersonality.WARLORD,
-  archivist: Wire.AiPersonality.ARCHIVIST,
-  nomad: Wire.AiPersonality.NOMAD,
-  sentinel: Wire.AiPersonality.SENTINEL,
-  fabricator: Wire.AiPersonality.FABRICATOR,
-});
 const deathReason = enumCodec<Domain.DeathReason, Wire.DeathReason>({
   hull_destroyed: Wire.DeathReason.HULL_DESTROYED,
   star_impact: Wire.DeathReason.STAR_IMPACT,
@@ -326,7 +319,7 @@ function fromGate(g: Wire.WarpGateView): Domain.WarpGateView {
 
 function fromContact(c: Wire.ContactShipView): Domain.ContactShipView {
   return {
-    id: c.id, name: c.name, color: c.color, personality: personality.optional(c.personality),
+    id: c.id, name: c.name, color: c.color,
     pos: fromVec(required(c.pos, 'contact position')), vel: fromVec(required(c.vel, 'contact velocity')),
     heading: c.heading, engine_power: c.enginePower, hp: c.hp, max_hp: c.maxHp,
     drone_jamming: c.droneJamming, exposed_by_pulsar: c.exposedByPulsar,
@@ -336,7 +329,6 @@ function fromContact(c: Wire.ContactShipView): Domain.ContactShipView {
 function applyContact(c: Domain.ContactShipView, u: Wire.ContactUpdate): Domain.ContactShipView {
   return {
     id: c.id, name: u.name ?? c.name, color: u.color ?? c.color,
-    personality: u.personality ? personality.optional(u.personality.value) : c.personality,
     pos: u.pos ? fromVec(u.pos) : c.pos, vel: u.vel ? fromVec(u.vel) : c.vel,
     heading: u.heading ?? c.heading, engine_power: u.enginePower ?? c.engine_power,
     hp: u.hp ?? c.hp, max_hp: u.maxHp ?? c.max_hp,
@@ -461,6 +453,7 @@ export function toCommand(c: Domain.Command): MessageInitShape<typeof Wire.Comma
     case 'set_auto_engage': return { action: { case: 'setAutoEngage', value: { enabled: c.enabled } } };
     case 'deploy_mine': return { action: { case: 'deployMine', value: { dirX: c.dir_x, dirY: c.dir_y } } };
     case 'set_paused': return { action: { case: 'setPaused', value: { paused: c.paused } } };
+    case 'set_game_speed': return { action: { case: 'setGameSpeed', value: { speed: c.speed } } };
   }
 }
 

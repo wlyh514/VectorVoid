@@ -1,6 +1,7 @@
 import { gateActivationPercent } from './gateActivation.ts';
 import {
   DEFAULT_MATCH_CONFIG,
+  generateRandomSeed,
   loadStoredSessionSettings,
   sanitizeMatchConfig,
   saveStoredSessionSettings,
@@ -24,6 +25,7 @@ import type {
   StaticCatalog,
 } from './protocol.ts';
 import { createStarChart } from './render/chart.ts';
+import { bindChartPointerGestures } from './render/chartGestures.ts';
 import { createAlertTray, type AlertAction } from './ui/alerts.ts';
 import { hydrateTablerIcons, setIconSlot } from './ui/icons.ts';
 import {
@@ -37,7 +39,13 @@ import {
   type WindowId,
 } from './ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from './ui/resourceCharts.ts';
-import { formatDurationYears, formatSignedPerYear, formatYearClock, ratePerYear } from './ui/timeFormat.ts';
+import {
+  formatDurationYears,
+  formatSignedPerYear,
+  formatSpeedMultiplier,
+  formatYearClock,
+  ratePerYear,
+} from './ui/timeFormat.ts';
 import { createWindowManager, WINDOW_ORDER } from './ui/windowManager.ts';
 
 const SIM_HZ = 60;
@@ -86,6 +94,9 @@ const cfgError = $<HTMLElement>('cfg-error');
 const cfgLaunch = $<HTMLButtonElement>('cfg-launch');
 const pauseButton = $<HTMLButtonElement>('pause-btn');
 const playAgainButton = $<HTMLButtonElement>('play-again-btn');
+const zoomInButton = $<HTMLButtonElement>('zoom-in-btn');
+const zoomOutButton = $<HTMLButtonElement>('zoom-out-btn');
+const tracesButton = $<HTMLButtonElement>('traces-btn');
 
 let kernel: WasmKernel | RemoteWsKernel | null = null;
 let shipId: number | null = null;
@@ -107,11 +118,11 @@ let selection: ChartSelection = { kind: 'none' };
 let briefingOpen = true;
 let hoverSelection: ChartSelection = { kind: 'none' };
 let showVectors = false;
+let showTraces = false;
 let activePanelPointer = false;
 let refreshOnNextSnapshot = false;
 let lastPanelRenderAt = 0;
-const SIM_SPEEDS = [1, 2, 4] as const;
-let simSpeed: (typeof SIM_SPEEDS)[number] = 1;
+const SIM_SPEEDS = [0.25, 0.5, 1, 2, 4] as const;
 const WALL_GRACE_SEC = 20;
 
 const initialStored = loadStoredSessionSettings();
@@ -173,6 +184,7 @@ const panelCallbacks = {
   },
   focusWorldPoint(x: number, y: number) {
     chart.focusWorldPoint(x, y);
+    updateZoomButtons();
   },
   setResourceFocus(focus: ResourceFocus) {
     resourceFocus = focus;
@@ -211,6 +223,7 @@ const alertTray = createAlertTray(alertTrayEl, (action: AlertAction) => {
       break;
     case 'open-nav-center':
       chart.centerOnShip();
+      updateZoomButtons();
       winMgr.open('nav');
       break;
     case 'inspect-gate': {
@@ -221,6 +234,7 @@ const alertTray = createAlertTray(alertTrayEl, (action: AlertAction) => {
       const { x, y } = chart.worldToScreen(gate.pos.x, gate.pos.y);
       if (x < 0 || x > canvas.clientWidth || y < 0 || y > canvas.clientHeight) {
         chart.setGalaxyOverview(latestView.map_half_size);
+        updateZoomButtons();
       }
       break;
     }
@@ -256,20 +270,41 @@ function applyStaticTranslations(): void {
   winMgr.refreshLabels();
 }
 
+function currentGameSpeed(): number {
+  const raw = latestView?.years_per_second ?? lastConfig.years_per_second;
+  return Number.isFinite(raw) && raw > 0 ? raw : 1;
+}
+
 function updateSpeedButton(): void {
-  const isLocal = kernel?.mode === 'wasm';
-  speedButton.hidden = !isLocal;
-  speedButton.textContent = `${simSpeed}×`;
-  speedButton.classList.toggle('is-boosted', simSpeed > 1);
-  speedButton.title = t('status.sim_speed', { speed: simSpeed });
+  const speed = currentGameSpeed();
+  const canControl = Boolean(latestView && canControlMatch());
+  const label = formatSpeedMultiplier(speed);
+  speedButton.hidden = false;
+  speedButton.disabled = !canControl;
+  speedButton.textContent = `${label}×`;
+  speedButton.classList.toggle('is-boosted', speed > 1.001);
+  speedButton.classList.toggle('is-slow', speed < 0.999);
+  speedButton.title = canControl ? t('status.sim_speed', { speed: label }) : t('kernel.host_only');
 }
 
 function cycleSimSpeed(step: 1 | -1): void {
-  if (kernel?.mode !== 'wasm') return;
-  const idx = SIM_SPEEDS.indexOf(simSpeed);
-  const next = SIM_SPEEDS[(idx + step + SIM_SPEEDS.length) % SIM_SPEEDS.length] ?? 1;
-  simSpeed = next;
+  if (!latestView || !canControlMatch()) return;
+  const cur = currentGameSpeed();
+  let next: number;
+  if (step === 1) {
+    next = SIM_SPEEDS.find((s) => s > cur + 1e-4) ?? SIM_SPEEDS[0];
+  } else {
+    const lower = [...SIM_SPEEDS].reverse().find((s) => s < cur - 1e-4);
+    next = lower ?? SIM_SPEEDS[SIM_SPEEDS.length - 1]!;
+  }
+  sendCommand({ type: 'set_game_speed', speed: next });
   updateSpeedButton();
+}
+
+function updateZoomButtons(): void {
+  const mapHalf = latestView?.map_half_size ?? catalog?.map_half_size ?? lastConfig.map_half_size;
+  zoomInButton.disabled = !chart.canStepZoom(1, mapHalf);
+  zoomOutButton.disabled = !chart.canStepZoom(-1, mapHalf);
 }
 
 function renderSessionState(): void {
@@ -318,7 +353,8 @@ function updateHud(view: PlayerView): void {
   const s = view.self_ship;
 
   const yps = view.years_per_second;
-  const clockLabel = formatYearClock(view.time, yps);
+  const clockLabel = formatYearClock(view.time);
+  updateSpeedButton();
 
   // Match status & clock cluster
   const statusPill = $('match-status-pill');
@@ -331,7 +367,7 @@ function updateHud(view: PlayerView): void {
         : view.match_state.phase === 'extracted'
           ? t('status.extracted')
           : t('status.defeated');
-  statusPill.title = `${statusText} · ${clockLabel} (${t('time.scale_badge', { rate: yps.toFixed(1) })})`;
+  statusPill.title = `${statusText} · ${clockLabel} (${t('time.scale_badge', { rate: formatSpeedMultiplier(yps) })})`;
   $('match-clock').textContent = clockLabel;
 
   const wallPill = $('wall-pill');
@@ -347,7 +383,7 @@ function updateHud(view: PlayerView): void {
     wallPill.title = `${t('status.wall_closing')} (${Math.max(0, Math.round(wallDist))} km)`;
   } else if (view.walls.shrink_speed > 0 && view.time < WALL_GRACE_SEC) {
     const remSec = Math.max(0, WALL_GRACE_SEC - view.time);
-    const remDur = formatDurationYears(remSec, yps);
+    const remDur = formatDurationYears(remSec);
     $('wall-readout').textContent = remDur;
     wallPill.title = t('status.wall_countdown', { dur: remDur });
   } else {
@@ -479,17 +515,17 @@ function updateHud(view: PlayerView): void {
   $('tel-fuel').textContent = s.resources.fuel.toFixed(0);
   $('tel-fuel-cap').textContent = `/${Math.round(s.caps.fuel)}`;
   $('bar-fuel').style.width = `${Math.min(100, (s.resources.fuel / Math.max(1, s.caps.fuel)) * 100)}%`;
-  setRate($('rate-fuel'), s.rates.fuel_net, yps);
+  setRate($('rate-fuel'), s.rates.fuel_net);
 
   $('tel-bio').textContent = s.resources.biomass.toFixed(0);
   $('tel-bio-cap').textContent = `/${Math.round(s.caps.biomass)}`;
   $('bar-bio').style.width = `${Math.min(100, (s.resources.biomass / Math.max(1, s.caps.biomass)) * 100)}%`;
-  setRate($('rate-bio'), s.rates.biomass_net, yps);
+  setRate($('rate-bio'), s.rates.biomass_net);
 
   $('tel-min').textContent = s.resources.mineral.toFixed(0);
   $('tel-min-cap').textContent = `/${Math.round(s.caps.mineral)}`;
   $('bar-min').style.width = `${Math.min(100, (s.resources.mineral / Math.max(1, s.caps.mineral)) * 100)}%`;
-  setRate($('rate-min'), s.rates.mineral_net, yps);
+  setRate($('rate-min'), s.rates.mineral_net);
 
   // Show total pop / pop cap to match bar fill & Economy panel, with active crew breakdown in tooltip
   $('tel-pop').textContent = s.population.toFixed(0);
@@ -505,7 +541,7 @@ function updateHud(view: PlayerView): void {
     });
   }
 
-  $('tel-sci').textContent = `+${ratePerYear(s.rates.research_rate, yps).toFixed(1)}${t('time.per_year')}`;
+  $('tel-sci').textContent = `+${ratePerYear(s.rates.research_rate).toFixed(1)}${t('time.per_year')}`;
 
   // End-of-match overlay
   const ms = view.match_state;
@@ -533,9 +569,9 @@ function updateHud(view: PlayerView): void {
   }
 }
 
-function setRate(el: HTMLElement, valuePerSec: number, yearsPerSecond: number): void {
-  const perYear = ratePerYear(valuePerSec, yearsPerSecond);
-  el.textContent = `${formatSignedPerYear(valuePerSec, yearsPerSecond)}`;
+function setRate(el: HTMLElement, valuePerSec: number): void {
+  const perYear = ratePerYear(valuePerSec);
+  el.textContent = `${formatSignedPerYear(valuePerSec)}`;
   el.classList.toggle('pos', perYear > 0.05);
   el.classList.toggle('neg', perYear < -0.05);
 }
@@ -593,12 +629,16 @@ function clearSession(): void {
   refreshOnNextSnapshot = false;
   simAccum = 0;
   heldKeys.clear();
-  dragMode = 'none';
+  chartGestures.reset();
   endOverlay.hidden = true;
 }
 
 function openSessionModal(): void {
-  populateConfigForm(lastKernelMode, lastRemoteUrl, lastConfig);
+  // Always propose a fresh random seed instead of remembering previous seeds.
+  populateConfigForm(lastKernelMode, lastRemoteUrl, {
+    ...lastConfig,
+    seed: generateRandomSeed(),
+  });
   sessionModal.hidden = false;
 }
 
@@ -629,8 +669,6 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
   }
 
   kernel = nextKernel;
-  simSpeed = 1;
-  updateSpeedButton();
   shipId = res.shipId;
   catalog = res.catalog;
   sessionState = { kind: 'idle' };
@@ -638,13 +676,16 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
   saveStoredSessionSettings({ mode, remoteUrl, config });
   unsubSnapshot = kernel.onSnapshot((view) => {
     latestView = view;
+    chart.syncTrace(view);
     if (refreshOnNextSnapshot && !activePanelPointer) {
       refreshOnNextSnapshot = false;
       forceRefreshPanels();
     }
   });
   latestView = kernel.getLatestView();
+  if (latestView) chart.syncTrace(latestView);
   chart.centerOnShip();
+  updateZoomButtons();
   renderSessionState();
   forceRefreshPanels();
 }
@@ -670,6 +711,7 @@ window.addEventListener('pointercancel', clearPanelPointerDown);
 window.addEventListener('blur', () => {
   activePanelPointer = false;
   heldKeys.clear();
+  chartGestures.reset();
 });
 
 // Top ribbon clickable resource chips -> open Resources window focused on that resource
@@ -723,12 +765,14 @@ objectivePill.addEventListener('click', () => {
     const activeGate = latestView.gates.find((g) => g.status?.state === 'active');
     if (activeGate) {
       chart.focusWorldPoint(activeGate.pos.x, activeGate.pos.y);
+      updateZoomButtons();
       selection = { kind: 'gate', gateId: activeGate.id };
       briefingOpen = false;
       refreshInspector(latestView);
     }
   } else if (state === 'ready' || state === 'activating') {
     chart.setGalaxyOverview(latestView.map_half_size);
+    updateZoomButtons();
   } else {
     techSubTab = 'research';
     winMgr.open('tech');
@@ -752,6 +796,7 @@ $('cfg-reset').addEventListener('click', () => {
     cfgUrl.value.trim() || 'ws://localhost:8787/ws',
     {
       ...DEFAULT_MATCH_CONFIG,
+      seed: generateRandomSeed(),
       player_name: cfgName.value.trim() || DEFAULT_MATCH_CONFIG.player_name,
       player_color: cfgColor.value || DEFAULT_MATCH_CONFIG.player_color,
     },
@@ -785,7 +830,7 @@ playAgainButton.addEventListener('click', () => {
   if (!kernel || !latestView || !canControlMatch()) return;
   const nextCfg: MatchConfig = {
     ...lastConfig,
-    seed: Math.floor(Math.random() * 900000) + 10000,
+    seed: generateRandomSeed(),
   };
   lastConfig = nextCfg;
   saveStoredSessionSettings({ mode: lastKernelMode, remoteUrl: lastRemoteUrl, config: nextCfg });
@@ -794,6 +839,7 @@ playAgainButton.addEventListener('click', () => {
   briefingOpen = true;
   chart.resetFog();
   chart.centerOnShip();
+  updateZoomButtons();
   forceRefreshPanels();
 });
 
@@ -803,73 +849,69 @@ $('vectors-btn').addEventListener('click', () => {
   $('vectors-btn').setAttribute('aria-pressed', String(showVectors));
   vectorLegend.hidden = !showVectors;
 });
-$('snap-btn').addEventListener('click', () => chart.centerOnShip());
+tracesButton.addEventListener('click', () => {
+  showTraces = !showTraces;
+  tracesButton.setAttribute('aria-pressed', String(showTraces));
+});
+$('snap-btn').addEventListener('click', () => {
+  chart.centerOnShip();
+  updateZoomButtons();
+});
 $('galaxy-btn').addEventListener('click', () => {
   chart.setGalaxyOverview(latestView?.map_half_size ?? catalog?.map_half_size ?? 5600);
+  updateZoomButtons();
 });
-$('zoom-in-btn').addEventListener('click', () => chart.zoomBy(1.38));
-$('zoom-out-btn').addEventListener('click', () => chart.zoomBy(1 / 1.38));
+zoomInButton.addEventListener('click', () => {
+  chart.stepZoom(1, latestView?.map_half_size ?? catalog?.map_half_size ?? 5600);
+  updateZoomButtons();
+});
+zoomOutButton.addEventListener('click', () => {
+  chart.stepZoom(-1, latestView?.map_half_size ?? catalog?.map_half_size ?? 5600);
+  updateZoomButtons();
+});
 $('cut-btn').addEventListener('click', () => sendCommand({ type: 'cut_thrust' }));
 
-// Canvas pointer interaction: drag ship -> manual thrust, drag map -> pan, click -> select, Shift+Click -> waypoint
-type DragMode = 'none' | 'thrust' | 'pan';
-let dragMode: DragMode = 'none';
-let pointerDownPos = { x: 0, y: 0 };
-let lastPointerPos = { x: 0, y: 0 };
-let pointerMoved = false;
-
-canvas.addEventListener('pointerdown', (e) => {
-  if (!latestView || e.button !== 0) return;
-  canvas.setPointerCapture(e.pointerId);
-  pointerDownPos = { x: e.clientX, y: e.clientY };
-  lastPointerPos = { x: e.clientX, y: e.clientY };
-  pointerMoved = false;
-
-  if (e.shiftKey) {
-    const worldPt = chart.screenToWorld(e.clientX, e.clientY);
+// Canvas pointer interaction: pinch -> smooth zoom, drag ship -> manual thrust, drag map -> pan, tap -> select, Shift+Click -> waypoint
+const chartGestures = bindChartPointerGestures(canvas, {
+  hasView: () => latestView !== null,
+  isNearOwnShip: (x, y) => (latestView ? chart.isNearOwnShip(x, y, latestView) : false),
+  isFollowingShip: () => chart.isFollowingShip(),
+  onHover: (x, y) => {
+    if (!latestView) return;
+    hoverSelection = chart.hitTest(x, y, latestView);
+    canvas.style.cursor =
+      hoverSelection.kind !== 'none' || chart.isNearOwnShip(x, y, latestView)
+        ? 'pointer'
+        : 'grab';
+  },
+  onHoverLeave: () => {
+    hoverSelection = { kind: 'none' };
+  },
+  onWaypointClick: (x, y) => {
+    const worldPt = chart.screenToWorld(x, y);
     sendCommand({
       type: 'push_route_stop',
       stop: { kind: 'waypoint', x: worldPt.x, y: worldPt.y },
     });
-    dragMode = 'none';
-    return;
-  }
-
-  if (chart.isNearOwnShip(e.clientX, e.clientY, latestView)) {
-    dragMode = 'thrust';
-  } else {
-    dragMode = 'pan';
-  }
-});
-
-canvas.addEventListener('pointermove', (e) => {
-  if (!latestView) return;
-  if (dragMode === 'none') {
-    hoverSelection = chart.hitTest(e.clientX, e.clientY, latestView);
-    canvas.style.cursor =
-      hoverSelection.kind !== 'none' || chart.isNearOwnShip(e.clientX, e.clientY, latestView)
-        ? 'pointer'
-        : 'grab';
-    return;
-  }
-  const dx = e.clientX - lastPointerPos.x;
-  const dy = e.clientY - lastPointerPos.y;
-  lastPointerPos = { x: e.clientX, y: e.clientY };
-
-  if (Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) > 5) {
-    pointerMoved = true;
-  }
-
-  if (dragMode === 'thrust') {
-    const thr = chart.computeThrustFromDrag(e.clientX, e.clientY, latestView);
+  },
+  onSelectTap: (x, y) => {
+    if (!latestView) return;
+    briefingOpen = false;
+    selection = chart.hitTest(x, y, latestView);
+    refreshInspector(latestView);
+  },
+  onThrustDrag: (x, y) => {
+    if (!latestView) return;
+    const thr = chart.computeThrustFromDrag(x, y, latestView);
     sendCommand({ type: 'set_manual_thrust', x: thr.x, y: thr.y });
-  } else if (dragMode === 'pan' && pointerMoved) {
+  },
+  onPanBy: (dx, dy) => {
     chart.panBy(dx, dy);
-  }
-});
-
-canvas.addEventListener('pointerleave', () => {
-  hoverSelection = { kind: 'none' };
+  },
+  onPinchZoom: (factor, anchorX, anchorY) => {
+    chart.zoomBy(factor, anchorX, anchorY);
+    updateZoomButtons();
+  },
 });
 
 // Right-click on star chart: immediate RTS order on object or fly directly to point in space
@@ -915,25 +957,14 @@ canvas.addEventListener('contextmenu', (e) => {
   }
 });
 
-canvas.addEventListener('pointerup', (e) => {
-  if (e.button !== 0) return;
-  if (canvas.hasPointerCapture(e.pointerId)) {
-    canvas.releasePointerCapture(e.pointerId);
-  }
-  if (!pointerMoved && latestView && !e.shiftKey) {
-    briefingOpen = false;
-    selection = chart.hitTest(e.clientX, e.clientY, latestView);
-    refreshInspector(latestView);
-  }
-  dragMode = 'none';
-});
-
 canvas.addEventListener(
   'wheel',
   (e) => {
     e.preventDefault();
-    const factor = Math.exp(-e.deltaY * 0.0014);
+    const sensitivity = e.ctrlKey ? 0.008 : 0.0014;
+    const factor = Math.exp(-e.deltaY * sensitivity);
     chart.zoomBy(factor, e.clientX, e.clientY);
+    updateZoomButtons();
   },
   { passive: false },
 );
@@ -1002,22 +1033,30 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyC') {
     chart.centerOnShip();
+    updateZoomButtons();
     return;
   }
   if (e.code === 'KeyG') {
     chart.setGalaxyOverview(latestView?.map_half_size ?? catalog?.map_half_size ?? 5600);
+    updateZoomButtons();
     return;
   }
   if (e.code === 'KeyV') {
     $('vectors-btn').click();
     return;
   }
+  if (e.code === 'KeyT') {
+    tracesButton.click();
+    return;
+  }
   if (e.key === '+' || e.key === '=') {
-    chart.zoomBy(1.3);
+    chart.stepZoom(1, latestView?.map_half_size ?? catalog?.map_half_size ?? 5600);
+    updateZoomButtons();
     return;
   }
   if (e.key === '-') {
-    chart.zoomBy(1 / 1.3);
+    chart.stepZoom(-1, latestView?.map_half_size ?? catalog?.map_half_size ?? 5600);
+    updateZoomButtons();
     return;
   }
   if (
@@ -1037,32 +1076,46 @@ window.addEventListener('keyup', (e) => {
   heldKeys.delete(e.code);
 });
 
-const resizeObserver = new ResizeObserver(() => chart.resize());
+const resizeObserver = new ResizeObserver(() => {
+  chart.resize();
+  updateZoomButtons();
+});
 resizeObserver.observe(canvas);
 
-// Main animation loop (60Hz fixed-step local WASM + smooth 60fps Canvas rendering)
+// Main animation loop (tick clock paced directly by game speed + smooth 60fps Canvas rendering)
 let lastFrameMs = performance.now();
 let simAccum = 0;
 
 function frame(now: number): void {
   const dt = Math.min(0.08, Math.max(0.001, (now - lastFrameMs) / 1000));
   lastFrameMs = now;
+  const activeSpeed = currentGameSpeed();
+  const isPaused = latestView?.match_state.phase === 'paused';
 
   if (kernel && kernel.mode === 'wasm') {
-    simAccum += dt * simSpeed;
-    const ticks = Math.min(5 * simSpeed, Math.floor(simAccum / SIM_DT));
-    if (ticks > 0) {
-      simAccum -= ticks * SIM_DT;
-      kernel.step(ticks);
+    if (isPaused) {
+      simAccum = 0;
+    } else {
+      // Game speed directly sets the simulation tick rate (60Hz * speed);
+      // slower speeds execute fewer ticks/sec and reduce computational load.
+      simAccum += dt * activeSpeed;
+      const maxTicks = Math.max(1, Math.ceil(5 * activeSpeed));
+      const ticks = Math.min(maxTicks, Math.floor(simAccum / SIM_DT));
+      if (ticks > 0) {
+        simAccum -= ticks * SIM_DT;
+        kernel.step(ticks);
+      }
     }
   }
 
   if (latestView && catalog) {
     const chartView = kernel?.mode === 'remote' ? kernel.sampleChartView(now) ?? latestView : latestView;
-    chart.draw(chartView, selection, showVectors, dt, {
+    const visualDt = isPaused ? 0 : dt * activeSpeed;
+    chart.draw(chartView, selection, showVectors, visualDt, {
       catalog,
       hover: hoverSelection,
       showWeaponRanges: winMgr.isOpen('combat'),
+      showTraces,
     });
     if (kernel?.mode !== 'remote' || latestView !== lastHudView) updateHud(latestView);
     if (now - lastPanelRenderAt >= PANEL_REFRESH_MS) {

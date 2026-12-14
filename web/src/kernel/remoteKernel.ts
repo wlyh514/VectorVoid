@@ -199,8 +199,8 @@ export class RemoteWsKernel implements GameKernel {
 
   sendCommand(cmd: Command): void {
     const connection = this.connection;
-    if (connection && connection.shipId !== null &&
-        (cmd.type !== 'set_paused' || connection.shipId === REMOTE_HOST_SHIP_ID)) {
+    const hostOnly = cmd.type === 'set_paused' || cmd.type === 'set_game_speed';
+    if (connection && connection.shipId !== null && (!hostOnly || connection.shipId === REMOTE_HOST_SHIP_ID)) {
       send(connection.socket, { body: { case: 'command', value: toCommand(cmd) } });
     }
   }

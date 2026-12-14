@@ -3,8 +3,7 @@ use crate::combat::{CombatTracer, ProjectileKind};
 use crate::math::Vec2;
 use crate::physics::RoutePreview;
 use crate::ship::{
-    AiPersonality, DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode, RouteStop, ShipId,
-    FACILITY_SLOTS,
+    DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode, RouteStop, ShipId, FACILITY_SLOTS,
 };
 use crate::world::{
     DeathWalls, GalaxyConfig, GateStatus, PlanetKind, StarStyle, DEFAULT_YEARS_PER_SECOND,
@@ -137,6 +136,9 @@ pub enum Command {
     },
     SetPaused {
         paused: bool,
+    },
+    SetGameSpeed {
+        speed: f64,
     },
 }
 
@@ -277,7 +279,6 @@ pub struct ContactShipView {
     pub id: ShipId,
     pub name: String,
     pub color: String,
-    pub personality: Option<AiPersonality>,
     pub pos: Vec2,
     pub vel: Vec2,
     pub heading: f64,

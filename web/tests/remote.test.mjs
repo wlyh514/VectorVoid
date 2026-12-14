@@ -213,15 +213,19 @@ test('remote sends typed commands and reset config without losing zero-valued pr
   assert.equal(socket.sent[4].value.pulsarCount, 0);
 });
 
-test('only ship zero can pause and reset, including after rejoining in a different slot', async (t) => {
+test('only ship zero can pause, set game speed, and reset, including after rejoining in a different slot', async (t) => {
   const kernel = new RemoteWsKernel('ws://localhost/ws');
   t.after(() => kernel.disconnect());
   const host = await connect(kernel, 0);
   kernel.sendCommand({ type: 'set_paused', paused: true });
+  kernel.sendCommand({ type: 'set_game_speed', speed: 0.5 });
   assert.equal(host.sent[1].value.action.case, 'setPaused');
+  assert.equal(host.sent[2].value.action.case, 'setGameSpeed');
+  assert.equal(host.sent[2].value.action.value.speed, 0.5);
 
   const guest = await connect(kernel, 1);
   kernel.sendCommand({ type: 'set_paused', paused: false });
+  kernel.sendCommand({ type: 'set_game_speed', speed: 2 });
   kernel.resetMatch(config);
   kernel.sendCommand({ type: 'cut_thrust' });
   assert.deepEqual(guest.sent.map(({ case: kind }) => kind), ['join', 'command']);

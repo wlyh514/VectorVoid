@@ -150,8 +150,6 @@ fn contact_update(old: &wire::ContactShipView, new: &wire::ContactShipView) -> w
         id: new.id,
         name: replacement(&old.name, &new.name),
         color: replacement(&old.color, &new.color),
-        personality: replacement(&old.personality, &new.personality)
-            .map(|value| wire::contact_update::PersonalityValue { value }),
         pos: replacement(&old.pos, &new.pos).flatten(),
         vel: replacement(&old.vel, &new.vel).flatten(),
         heading: replacement(&old.heading, &new.heading),

@@ -16,7 +16,7 @@ pub const MAX_GATE_COUNT: usize = 8;
 pub const MAX_WALL_CLOSE_SPEED: f64 = 30.0;
 pub const DEFAULT_YEARS_PER_SECOND: f64 = 1.0;
 pub const MIN_YEARS_PER_SECOND: f64 = 0.1;
-pub const MAX_YEARS_PER_SECOND: f64 = 50.0;
+pub const MAX_YEARS_PER_SECOND: f64 = 8.0;
 
 pub const WALL_MIN_HALF: f64 = 780.0;
 pub const WALL_GRACE_TIME: f64 = 20.0;

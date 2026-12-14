@@ -62,9 +62,9 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
   ex.vv_step(10);
   const vOrbit = readOut(ex.vv_get_view(0));
   assert.equal(vOrbit.self_ship.nav_mode, 'orbiting');
-  assert.ok(Math.abs(vOrbit.time_years - vOrbit.time * 2.0) < 1e-6);
+  assert.ok(Math.abs(vOrbit.time_years - vOrbit.time) < 1e-6);
 
-  // Issue waypoint route command and step 120 ticks (2 seconds = 4 years)
+  // Issue waypoint route command and step 120 ticks (2 simulation seconds = 2 in-game years)
   const cmdOk = withIn(
     { type: 'set_route', stops: [{ kind: 'waypoint', x: 1000, y: -500 }] },
     (p, l) => ex.vv_apply_command(0, p, l),
@@ -75,11 +75,27 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
   const v1 = readOut(ex.vv_get_view(0));
   assert.equal(v1.tick, 130);
   assert.ok(v1.time > 2.1);
-  assert.ok(v1.time_years > 4.2);
+  assert.ok(Math.abs(v1.time_years - v1.time) < 1e-6);
   assert.ok(v1.route_preview.points.length >= 4);
   assert.equal(typeof v1.self_ship.rates.flows.fuel_out_facilities, 'number');
   assert.ok(v1.self_ship.rates.flows.fuel_out_facilities > 0);
   assert.ok(v1.self_ship.rates.flows.biomass_out_crew > 0);
+
+  // Changing game speed updates tick clock speed metadata without altering time_years or resource rates
+  const speedOk = withIn(
+    { type: 'set_game_speed', speed: 0.5 },
+    (p, l) => ex.vv_apply_command(0, p, l),
+  );
+  assert.equal(speedOk, 1);
+  const vSlow = readOut(ex.vv_get_view(0));
+  assert.equal(vSlow.years_per_second, 0.5);
+  assert.equal(vSlow.time_years, v1.time_years);
+  assert.equal(vSlow.self_ship.rates.flows.biomass_out_crew, v1.self_ship.rates.flows.biomass_out_crew);
+
+  // Visible contacts never expose internal AI strategies
+  for (const c of vSlow.contacts) {
+    assert.equal('personality' in c, false);
+  }
 
   // Verify max AI civilizations (30 AI + 1 human = 31 civs)
   const ok30 = withIn(

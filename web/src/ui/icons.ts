@@ -1,5 +1,6 @@
 import alertTriangleSvg from '@tabler/icons/filled/alert-triangle.svg?raw';
 import apertureSvg from '@tabler/icons/filled/aperture.svg?raw';
+import arrowGuideSvg from '@tabler/icons/filled/arrow-guide.svg?raw';
 import atom2Svg from '@tabler/icons/filled/atom-2.svg?raw';
 import barrierBlockSvg from '@tabler/icons/filled/barrier-block.svg?raw';
 import boltSvg from '@tabler/icons/filled/bolt.svg?raw';
@@ -55,6 +56,7 @@ import type { FacilityKind, GameEvent, RouteStop, TechCategory } from '../protoc
 const RAW_ICONS = {
   'alert-triangle': alertTriangleSvg,
   aperture: apertureSvg,
+  'arrow-guide': arrowGuideSvg,
   'atom-2': atom2Svg,
   'barrier-block': barrierBlockSvg,
   bolt: boltSvg,
@@ -111,6 +113,7 @@ export type TablerIconName = keyof typeof RAW_ICONS;
 export const ICON_COLORS: Record<TablerIconName, string> = {
   'alert-triangle': '#ef6c72',
   aperture: '#c8a25a',
+  'arrow-guide': '#4fd1c5',
   'atom-2': '#b38cf7',
   'barrier-block': '#f2b66d',
   bolt: '#ef6c72',

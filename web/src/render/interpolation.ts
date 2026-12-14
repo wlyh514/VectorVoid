@@ -61,8 +61,11 @@ export class RenderInterpolator {
 
   push(view: PlayerView, receivedAt: number): void {
     const previous = this.latest;
+    const speedScale = Math.max(1, Number.isFinite(view.years_per_second) ? view.years_per_second : 1);
+    const maxTickGap = Math.max(MAX_TICK_GAP, Math.ceil(MAX_TICK_GAP * speedScale));
+    const snapDistance = SNAP_DISTANCE * speedScale;
     const ticks = previous ? view.tick - previous.tick : 0;
-    const consecutive = previous && ticks > 0 && ticks <= MAX_TICK_GAP &&
+    const consecutive = previous && ticks > 0 && ticks <= maxTickGap &&
       receivedAt - this.receivedAt <= MAX_RECEIVE_GAP_MS &&
       previous.match_state.phase === 'running' && view.match_state.phase === 'running' &&
       previous.self_ship.id === view.self_ship.id;
@@ -73,12 +76,12 @@ export class RenderInterpolator {
     this.clearFrame();
     if (!previous || !from) return;
 
-    const self_ship = this.blendEntity(previous.self_ship, from.self_ship, view.self_ship);
-    const planets = this.blendEntities(previous.planets, from.planets, view.planets);
-    const contacts = this.blendEntities(previous.contacts, from.contacts, view.contacts);
-    const mines = this.blendEntities(previous.mines, from.mines, view.mines);
-    const debris = this.blendEntities(previous.debris, from.debris, view.debris);
-    const walls = this.blendWalls(previous.walls, from.walls, view.walls);
+    const self_ship = this.blendEntity(previous.self_ship, from.self_ship, view.self_ship, snapDistance);
+    const planets = this.blendEntities(previous.planets, from.planets, view.planets, snapDistance);
+    const contacts = this.blendEntities(previous.contacts, from.contacts, view.contacts, snapDistance);
+    const mines = this.blendEntities(previous.mines, from.mines, view.mines, snapDistance);
+    const debris = this.blendEntities(previous.debris, from.debris, view.debris, snapDistance);
+    const walls = this.blendWalls(previous.walls, from.walls, view.walls, snapDistance);
     if (this.translations.length || this.rotations.length || this.wallMotion) {
       this.frame = { ...view, self_ship, planets, contacts, mines, debris, walls };
     }
@@ -113,11 +116,11 @@ export class RenderInterpolator {
     this.wallMotion = null;
   }
 
-  private blendEntity<T extends MovingEntity>(previous: T, from: T, to: T): T {
+  private blendEntity<T extends MovingEntity>(previous: T, from: T, to: T, snapDistance: number): T {
     if (from === to || previous.currently_visible !== to.currently_visible) return to;
     const stepX = to.pos.x - previous.pos.x;
     const stepY = to.pos.y - previous.pos.y;
-    if (stepX * stepX + stepY * stepY > SNAP_DISTANCE * SNAP_DISTANCE) return to;
+    if (stepX * stepX + stepY * stepY > snapDistance * snapDistance) return to;
 
     const dx = to.pos.x - from.pos.x;
     const dy = to.pos.y - from.pos.y;
@@ -138,7 +141,12 @@ export class RenderInterpolator {
     return pos === to.pos ? to : { ...to, pos };
   }
 
-  private blendEntities<T extends MovingEntity>(previous: readonly T[], from: readonly T[], to: readonly T[]): readonly T[] {
+  private blendEntities<T extends MovingEntity>(
+    previous: readonly T[],
+    from: readonly T[],
+    to: readonly T[],
+    snapDistance: number,
+  ): readonly T[] {
     if (!previous.length || (previous === to && from === to)) return to;
     let frame: T[] | undefined;
     let previousIndices: Map<number, number> | undefined;
@@ -156,17 +164,17 @@ export class RenderInterpolator {
         index = match;
       }
       // A sampled frame always uses the preceding publication's order.
-      const blended = this.blendEntity(previous[index]!, from[index]!, entity);
+      const blended = this.blendEntity(previous[index]!, from[index]!, entity, snapDistance);
       if (blended !== entity) (frame ??= to.slice())[i] = blended;
     }
     return frame ?? to;
   }
 
-  private blendWalls(previous: DeathWalls, from: DeathWalls, to: DeathWalls): DeathWalls {
+  private blendWalls(previous: DeathWalls, from: DeathWalls, to: DeathWalls, snapDistance: number): DeathWalls {
     if (previous.active !== to.active || from === to) return to;
     let moved = false;
     for (const edge of WALL_EDGES) {
-      if (Math.abs(to[edge] - previous[edge]) > SNAP_DISTANCE) return to;
+      if (Math.abs(to[edge] - previous[edge]) > snapDistance) return to;
       moved ||= from[edge] !== to[edge];
     }
     if (!moved) return to;

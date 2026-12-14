@@ -508,13 +508,12 @@ function renderProjectionSvg(
     .join('');
 
   // X time axis labels (in game years)
-  const yps = view.years_per_second;
   const xTicks = [0, 0.25, 0.5, 0.75, 1];
   const xAxisHtml = xTicks
     .map((frac) => {
       const sec = frac * model.horizonSec;
       const x = padL + frac * plotW;
-      const label = frac === 0 ? '0' : `+${formatDurationYears(sec, yps)}`;
+      const label = frac === 0 ? '0' : `+${formatDurationYears(sec)}`;
       return `<text x="${x.toFixed(1)}" y="${H - 7}" text-anchor="${frac === 0 ? 'start' : frac === 1 ? 'end' : 'middle'}" fill="#7c93ae" font-size="9.5" font-family="var(--mono)">${esc(label)}</text>`;
     })
     .join('');
@@ -663,7 +662,7 @@ function renderPieSvg(
   </svg>`;
 }
 
-function formatRunwayBadge(runway: SeriesRunway, yearsPerSecond: number): { text: string; tone: string } {
+function formatRunwayBadge(runway: SeriesRunway): { text: string; tone: string } {
   switch (runway.status) {
     case 'empty':
       return { text: t('res.depleted'), tone: 'danger' };
@@ -671,12 +670,12 @@ function formatRunwayBadge(runway: SeriesRunway, yearsPerSecond: number): { text
       return { text: t('res.at_cap'), tone: 'ok' };
     case 'draining':
       return {
-        text: t('res.depletes_in', { dur: formatDurationYears(runway.etaSec ?? 0, yearsPerSecond) }),
+        text: t('res.depletes_in', { dur: formatDurationYears(runway.etaSec ?? 0) }),
         tone: (runway.etaSec ?? 999) < 45 ? 'danger' : 'warn',
       };
     case 'growing':
       return {
-        text: t('res.full_in', { dur: formatDurationYears(runway.etaSec ?? 0, yearsPerSecond) }),
+        text: t('res.full_in', { dur: formatDurationYears(runway.etaSec ?? 0) }),
         tone: 'ok',
       };
     case 'stable':
@@ -691,7 +690,6 @@ export function renderResourcesPanelHtml(
   horizon: ProjectionHorizon,
 ): string {
   const ship = view.self_ship;
-  const yps = view.years_per_second;
   const perYear = t('time.per_year');
   const model = computeResourceProjection(view, horizon);
   const breakdown = computeFlowBreakdown(view, catalog, focus);
@@ -716,7 +714,7 @@ export function renderResourcesPanelHtml(
   const horizons: ProjectionHorizon[] = [60, 120, 300];
   const horizonBtnsHtml = horizons
     .map(
-      (h) => `<button type="button" class="horizon-btn ${horizon === h ? 'is-active' : ''}" data-key="res-h-${h}" data-action="set-res-horizon" data-horizon="${h}">${esc(formatDurationYears(h, yps))}</button>`,
+      (h) => `<button type="button" class="horizon-btn ${horizon === h ? 'is-active' : ''}" data-key="res-h-${h}" data-action="set-res-horizon" data-horizon="${h}">${esc(formatDurationYears(h))}</button>`,
     )
     .join('');
 
@@ -737,14 +735,14 @@ export function renderResourcesPanelHtml(
   const summaryCardsHtml = cardsData
     .map((c) => {
       const runway = model.runways[c.id];
-      const badge = formatRunwayBadge(runway, yps);
+      const badge = formatRunwayBadge(runway);
       const pct = Math.min(100, Math.round((c.cur / Math.max(1, c.cap)) * 100));
       const isSel = focus === c.id;
-      const rateYr = ratePerYear(c.rate, yps);
+      const rateYr = ratePerYear(c.rate);
       return `<button type="button" class="res-kpi ${isSel ? 'is-focused' : ''}" data-key="kpi-${c.id}" data-action="set-res-focus" data-focus="${c.id}" title="${esc(c.label)}">
         <div class="res-kpi-top">
           <span class="res-kpi-label">${ti(RESOURCE_ICONS[c.id], { size: 13, color: c.color })}</span>
-          <span class="rate-num ${rateYr > 0.04 ? 'pos' : rateYr < -0.04 ? 'neg' : ''}">${formatSignedPerYear(c.rate, yps)}${esc(perYear)}</span>
+          <span class="rate-num ${rateYr > 0.04 ? 'pos' : rateYr < -0.04 ? 'neg' : ''}">${formatSignedPerYear(c.rate)}${esc(perYear)}</span>
         </div>
         <div class="res-kpi-val">
           <strong>${c.cur.toFixed(0)}</strong><span class="tel-sub">/${Math.round(c.cap)}</span>
@@ -775,15 +773,15 @@ export function renderResourcesPanelHtml(
           ? Math.round(ship.caps.mineral)
           : Math.round(ship.max_population);
 
-  const horizonLabel = formatDurationYears(horizon, yps);
+  const horizonLabel = formatDurationYears(horizon);
   const projSub =
     focus === 'all'
       ? t('res.projection_sub_all', { dur: horizonLabel })
       : t('res.projection_sub_single', { name: focusName, dur: horizonLabel, cap: focusCap });
 
-  const incomeTotalYr = ratePerYear(breakdown.incomeTotal, yps);
-  const expenseTotalYr = ratePerYear(breakdown.expenseTotal, yps);
-  const netYr = ratePerYear(breakdown.net, yps);
+  const incomeTotalYr = ratePerYear(breakdown.incomeTotal);
+  const expenseTotalYr = ratePerYear(breakdown.expenseTotal);
+  const netYr = ratePerYear(breakdown.net);
 
   const renderLegend = (slices: readonly PieSlice[], sign: '+' | '-', emptyTitle: string, emptyHint: string) => {
     if (slices.length === 0) {
@@ -797,7 +795,7 @@ export function renderResourcesPanelHtml(
         (sl) => `<div class="pie-legend-row" data-key="leg-${sign}-${sl.id}">
           ${ti(sl.icon, { size: 12, color: sl.color })}
           <span class="pie-leg-name">${esc(sl.label)}</span>
-          <span class="mono-val">${sign}${ratePerYear(sl.value, yps).toFixed(2)}${esc(perYear)}</span>
+          <span class="mono-val">${sign}${ratePerYear(sl.value).toFixed(2)}${esc(perYear)}</span>
           <span class="pie-leg-pct">${Math.round(sl.share * 100)}%</span>
         </div>`,
       )
@@ -828,11 +826,11 @@ export function renderResourcesPanelHtml(
         ${
           focus === 'all'
             ? `<div class="res-all-net-strip" title="${esc(t('res.all_flows_hint'))}">
-                <span class="res-net-pill" style="--pill-c:${RESOURCE_COLORS.fuel}">${ti('flame', { size: 11, color: RESOURCE_COLORS.fuel })}${formatSignedPerYear(ship.rates.fuel_net, yps)}</span>
-                <span class="res-net-pill" style="--pill-c:${RESOURCE_COLORS.biomass}">${ti('leaf', { size: 11, color: RESOURCE_COLORS.biomass })}${formatSignedPerYear(ship.rates.biomass_net, yps)}</span>
-                <span class="res-net-pill" style="--pill-c:${RESOURCE_COLORS.mineral}">${ti('diamond', { size: 11, color: RESOURCE_COLORS.mineral })}${formatSignedPerYear(ship.rates.mineral_net, yps)}</span>
+                <span class="res-net-pill" style="--pill-c:${RESOURCE_COLORS.fuel}">${ti('flame', { size: 11, color: RESOURCE_COLORS.fuel })}${formatSignedPerYear(ship.rates.fuel_net)}</span>
+                <span class="res-net-pill" style="--pill-c:${RESOURCE_COLORS.biomass}">${ti('leaf', { size: 11, color: RESOURCE_COLORS.biomass })}${formatSignedPerYear(ship.rates.biomass_net)}</span>
+                <span class="res-net-pill" style="--pill-c:${RESOURCE_COLORS.mineral}">${ti('diamond', { size: 11, color: RESOURCE_COLORS.mineral })}${formatSignedPerYear(ship.rates.mineral_net)}</span>
               </div>`
-            : `<span class="mono-val ${netYr > 0.04 ? 'pos' : netYr < -0.04 ? 'neg' : ''}">${esc(t('res.net_balance'))}: ${formatSignedPerYear(breakdown.net, yps)}${esc(perYear)}</span>`
+            : `<span class="mono-val ${netYr > 0.04 ? 'pos' : netYr < -0.04 ? 'neg' : ''}">${esc(t('res.net_balance'))}: ${formatSignedPerYear(breakdown.net)}${esc(perYear)}</span>`
         }
       </div>
       <div class="pie-split-grid">

@@ -96,7 +96,7 @@ export const TopRibbonStates: StoryObj = {
             <div class="clock-cluster" data-phase="${v.phase}">
               <span class="status-lamp"></span>
               <span class="clock-text">${v.clock}</span>
-              ${guest ? '' : `<button class="clock-speed-btn" type="button">1×</button>`}
+              <button class="clock-speed-btn ${v.critical ? 'is-slow' : ''}" type="button" ${guest ? `disabled title="${t('kernel.host_only')}"` : ''}>${v.critical ? '0.5×' : '1×'}</button>
               <button class="clock-pause-btn" type="button" ${guest ? `disabled title="${t('kernel.host_only')}"` : ''}>
                 ${ti(v.phase === 'paused' ? 'player-play' : 'player-pause', { size: 13 })}
               </button>
@@ -263,7 +263,7 @@ export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'r
                 <span>${t('kernel.years_per_sec')}</span>
                 <strong class="mono-val">1.0 yr/s</strong>
               </span>
-              <input type="number" min="0.1" max="50" step="0.1" value="1.0" />
+              <input type="number" min="0.1" max="8" step="0.1" value="1.0" />
             </label>
           </div>
           <div class="field-row-2">

@@ -11,7 +11,17 @@ import {
   TAU,
   type SkyStar,
 } from './art.ts';
+import {
+  canStepZoomLevel,
+  computeGalaxyOverviewZoom,
+  computeZoomSteps,
+  DEFAULT_SYSTEM_ZOOM,
+  MAX_ZOOM,
+  MIN_ZOOM,
+  stepZoomLevel,
+} from './chartGestures.ts';
 import { createFogOfWarRenderer, type FogState } from './fogOfWar.ts';
+import { MovementTraceMemory, paintMovementTraces } from './movementTrace.ts';
 import { t } from '../i18n/index.ts';
 import type {
   ChartSelection,
@@ -29,8 +39,6 @@ import {
 } from '../ui/icons.ts';
 
 const THRUST_DRAG_RANGE = 110;
-const MIN_ZOOM = 0.015;
-const MAX_ZOOM = 2.1;
 const PLANET_ICON_ZOOM_THRESHOLD = 0.22;
 
 interface MapResourceIcon {
@@ -59,11 +67,14 @@ export interface ChartDrawOptions {
   readonly catalog: StaticCatalog;
   readonly hover?: ChartSelection;
   readonly showWeaponRanges?: boolean;
+  readonly showTraces?: boolean;
 }
 
 export interface ChartController {
   resize(): void;
   resetFog(): void;
+  syncTrace(view: PlayerView): void;
+  getTraceMemory(): MovementTraceMemory;
   draw(
     view: PlayerView,
     selection: ChartSelection,
@@ -79,6 +90,8 @@ export interface ChartController {
   panBy(dxScreen: number, dyScreen: number): void;
   focusWorldPoint(wx: number, wy: number): void;
   zoomBy(factor: number, anchorClientX?: number, anchorClientY?: number): void;
+  stepZoom(direction: 1 | -1, mapHalf?: number): number;
+  canStepZoom(direction: 1 | -1, mapHalf?: number): boolean;
   setGalaxyOverview(mapHalf: number): void;
   centerOnShip(): void;
   isFollowingShip(): boolean;
@@ -103,6 +116,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   const iconPaths = new Map<TablerIconName, readonly Path2D[]>();
   const skyStars: SkyStar[] = makeSkyStars(90210);
   const fog = createFogOfWarRenderer();
+  const traceMemory = new MovementTraceMemory();
 
   function getCanvasIconPaths(name: TablerIconName): readonly Path2D[] {
     let cached = iconPaths.get(name);
@@ -187,19 +201,14 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   let height = 600;
   let cx = 400;
   let cy = 300;
-  let zoom = 0.48;
+  let zoom = DEFAULT_SYSTEM_ZOOM;
+  let lastMapHalf = 5600;
   let cameraX = 0;
   let cameraY = 0;
   let followShip = true;
   let exhaustTime = 0;
   let vignette: CanvasGradient;
 
-  // Ship trail circular buffer
-  const TRAIL_CAP = 120;
-  const trail = new Float64Array(TRAIL_CAP * 2);
-  let trailCount = 0;
-  let trailNext = 0;
-  let trailAccum = 0;
   let lastShipId = -1;
   let lastTick = -1;
 
@@ -336,17 +345,29 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     }
   }
 
+  function stepZoom(direction: 1 | -1, mapHalf?: number): number {
+    if (mapHalf !== undefined) lastMapHalf = mapHalf;
+    const steps = computeZoomSteps(width, height, lastMapHalf);
+    zoom = stepZoomLevel(zoom, direction, steps);
+    return zoom;
+  }
+
+  function canStepZoom(direction: 1 | -1, mapHalf?: number): boolean {
+    const steps = computeZoomSteps(width, height, mapHalf ?? lastMapHalf);
+    return canStepZoomLevel(zoom, direction, steps);
+  }
+
   function setGalaxyOverview(mapHalf: number): void {
+    lastMapHalf = mapHalf;
     followShip = false;
     cameraX = 0;
     cameraY = 0;
-    const fit = Math.min(width, height) / (mapHalf * 2.18);
-    zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, fit));
+    zoom = computeGalaxyOverviewZoom(width, height, mapHalf);
   }
 
   function centerOnShip(): void {
     followShip = true;
-    if (zoom < 0.25) zoom = 0.45;
+    if (zoom < 0.25) zoom = DEFAULT_SYSTEM_ZOOM;
   }
 
   function hitTest(clientX: number, clientY: number, view: PlayerView): ChartSelection {
@@ -507,6 +528,12 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
   function resetFog(): void {
     fog.reset();
+    traceMemory.reset();
+  }
+
+  function syncTrace(view: PlayerView): void {
+    lastMapHalf = view.map_half_size;
+    traceMemory.sync(view);
   }
 
   function paintStarBeaconsAboveFog(
@@ -1118,7 +1145,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
   function paintActivityTethers(view: PlayerView): void {
     const s = view.self_ship;
-    if (!s.alive) return;
+    if (!s.alive || s.extracted) return;
     const shipX = sx(s.pos.x);
     const shipY = sy(s.pos.y);
 
@@ -1180,7 +1207,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
   function paintWeaponRanges(view: PlayerView, catalog: StaticCatalog | null | undefined, forceShow: boolean): void {
     const s = view.self_ship;
-    if (!s.alive) return;
+    if (!s.alive || s.extracted) return;
     const hasNearbyThreat =
       s.target_ship !== null ||
       view.contacts.some((c) => Math.hypot(c.pos.x - s.pos.x, c.pos.y - s.pos.y) < 1650);
@@ -1283,7 +1310,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     }
 
     // 3. Own ship when user panned far away
-    if (s.alive && !followShip) {
+    if (s.alive && !s.extracted && !followShip) {
       drawEdgePointer(s.pos.x, s.pos.y, t('chart.offscreen_ship'), s.color);
     }
   }
@@ -1391,11 +1418,9 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   ): void {
     exhaustTime += dt;
     const ship = view.self_ship;
+    lastMapHalf = view.map_half_size;
 
     if (ship.id !== lastShipId || view.tick < lastTick) {
-      trailCount = 0;
-      trailNext = 0;
-      trailAccum = 0;
       damageFloats.length = 0;
       hitSparks.length = 0;
       prevHpByShip.clear();
@@ -1431,17 +1456,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     }
     if (selfHitFlash > 0) selfHitFlash = Math.max(0, selfHitFlash - dt * 2.2);
 
-    // Sample ship trail smoothly
-    if (ship.alive) {
-      trailAccum += dt;
-      if (trailAccum >= 0.08) {
-        trailAccum = 0;
-        trail[trailNext * 2] = ship.pos.x;
-        trail[trailNext * 2 + 1] = ship.pos.y;
-        trailNext = (trailNext + 1) % TRAIL_CAP;
-        if (trailCount < TRAIL_CAP) trailCount++;
-      }
-    }
+    // Always record historical traces (even when overlay toggle is off) so enabling it reveals full history.
+    traceMemory.sync(view);
 
     if (followShip) {
       cameraX = ship.pos.x;
@@ -1639,27 +1655,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     paintDeathWalls(view);
     paintWarpGates(view, selection, opts.catalog);
 
-    // 4. Own ship trail
-    if (trailCount >= 2) {
-      const startIdx = (trailNext - trailCount + TRAIL_CAP) % TRAIL_CAP;
-      ctx.save();
-      ctx.strokeStyle = `${ship.color}55`;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      for (let i = 0; i < trailCount; i++) {
-        const k = ((startIdx + i) % TRAIL_CAP) * 2;
-        const px = sx(trail[k]!);
-        const py = sy(trail[k + 1]!);
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.lineTo(sx(ship.pos.x), sy(ship.pos.y));
-      ctx.stroke();
-      ctx.restore();
+    // 5b. Historical movement traces (self + observed rival civs) when toggled on
+    if (opts.showTraces) {
+      paintMovementTraces(ctx, traceMemory, view, sx, sy, zoom, width, height);
     }
 
-    // 5. Route, trajectory preview, harvest/dock tethers, and weapon range rings
-    if (ship.alive) {
+    // 6. Route, trajectory preview, harvest/dock tethers, and weapon range rings
+    if (ship.alive && !ship.extracted) {
       paintWeaponRanges(view, opts.catalog, Boolean(opts.showWeaponRanges));
       paintActivityTethers(view);
       paintRouteAndPreview(view);
@@ -1668,10 +1670,10 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     // Hover ring feedback
     paintHoverRing(view, opts.hover);
 
-    // 6. Combat objects (debris, mines, tracers, damage numbers)
+    // 7. Combat objects (debris, mines, tracers, damage numbers)
     paintCombatObjects(view, selection);
 
-    // 7. Visible enemy contacts
+    // 8. Visible enemy contacts
     for (const c of view.contacts) {
       paintContact(
         c,
@@ -1680,8 +1682,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       );
     }
 
-    // 8. Own ship + thrust command arrow / acceleration breakdown
-    if (ship.alive) {
+    // 9. Own ship + thrust command arrow / acceleration breakdown
+    if (ship.alive && !ship.extracted) {
       const shipX = sx(ship.pos.x);
       const shipY = sy(ship.pos.y);
       const thrustMag = Math.hypot(ship.thrust.x, ship.thrust.y);
@@ -1740,6 +1742,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   return {
     resize,
     resetFog,
+    syncTrace,
+    getTraceMemory: () => traceMemory,
     draw,
     hitTest,
     screenToWorld,
@@ -1749,6 +1753,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     panBy,
     focusWorldPoint,
     zoomBy,
+    stepZoom,
+    canStepZoom,
     setGalaxyOverview,
     centerOnShip,
     isFollowingShip: () => followShip,

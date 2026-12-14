@@ -37,15 +37,15 @@ test('ship deltas preserve omitted fields and apply zero, false, null, and empty
 
 test('planet and contact deltas preserve static data across movement and visibility changes', () => {
   const planet = { id: 5, starId: 6, name: 'Ringed world', kind: 2, pos: { x: 40 }, radius: 3, orbitRange: 40, seed: 90, currentlyVisible: true };
-  const scout = { id: 0, name: 'Scout', color: '#fff', pos: { x: 1 }, vel: { y: 1 }, personality: 1, exposedByPulsar: true };
+  const scout = { id: 0, name: 'Scout', color: '#fff', pos: { x: 1 }, vel: { y: 1 }, exposedByPulsar: true };
   const lost = { id: 2, name: 'Lost', pos: {}, vel: {} };
   const escort = { id: 9, name: 'Escort', pos: {}, vel: {} };
   const before = view({ planets: [planet], contacts: [scout, lost, escort] });
   const moving = patch(before, {
     planets: { updates: [{ id: 5, pos: {}, currentlyVisible: false }] },
-    contacts: { updates: [{ id: 0, pos: {}, personality: {}, exposedByPulsar: false }] },
+    contacts: { updates: [{ id: 0, pos: {}, exposedByPulsar: false }] },
   });
-  const movedScout = { ...scout, pos: {}, personality: undefined, exposedByPulsar: false };
+  const movedScout = { ...scout, pos: {}, exposedByPulsar: false };
   const movedPlanet = { ...planet, pos: {}, currentlyVisible: false };
   assert.deepEqual(moving, view({ planets: [movedPlanet], contacts: [movedScout, lost, escort] }));
 

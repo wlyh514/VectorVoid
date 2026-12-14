@@ -23,6 +23,7 @@ interface ConsoleStoryArgs {
   secondaryWindow: WindowId | 'none';
   galaxyOverview: boolean;
   showVectors: boolean;
+  showTraces: boolean;
   lowFuel: boolean;
 }
 
@@ -39,6 +40,7 @@ const meta: Meta<ConsoleStoryArgs> = {
     },
     galaxyOverview: { control: 'boolean' },
     showVectors: { control: 'boolean' },
+    showTraces: { control: 'boolean' },
     lowFuel: { control: 'boolean' },
   },
   args: {
@@ -46,6 +48,7 @@ const meta: Meta<ConsoleStoryArgs> = {
     secondaryWindow: 'none',
     galaxyOverview: false,
     showVectors: false,
+    showTraces: false,
     lowFuel: false,
   },
   render: (args) => {
@@ -152,6 +155,7 @@ const meta: Meta<ConsoleStoryArgs> = {
             </div>
             <div class="chart-tools">
               <button class="icon-button" type="button" aria-pressed="${args.showVectors}" data-role="vectors">${ti('direction-arrows', { size: 16 })}</button>
+              <button class="icon-button" type="button" aria-pressed="${args.showTraces}" data-role="traces">${ti('arrow-guide', { size: 16 })}</button>
               <button class="icon-button" type="button" data-role="snap">${ti('navigation', { size: 16 })}</button>
               <button class="icon-button" type="button" data-role="galaxy">${ti('map', { size: 16 })}</button>
               <div class="zoom-group">
@@ -289,16 +293,38 @@ const meta: Meta<ConsoleStoryArgs> = {
       else chart.centerOnShip();
 
       let showVec = args.showVectors;
+      let showTr = args.showTraces;
+      const zinBtn = root.querySelector<HTMLButtonElement>('[data-role="zin"]');
+      const zoutBtn = root.querySelector<HTMLButtonElement>('[data-role="zout"]');
+      const syncZoomBtns = () => {
+        if (zinBtn) zinBtn.disabled = !chart.canStepZoom(1, MOCK_CATALOG.map_half_size);
+        if (zoutBtn) zoutBtn.disabled = !chart.canStepZoom(-1, MOCK_CATALOG.map_half_size);
+      };
+      syncZoomBtns();
       root.querySelector('[data-role="vectors"]')?.addEventListener('click', (e) => {
         showVec = !showVec;
         (e.currentTarget as HTMLElement).setAttribute('aria-pressed', String(showVec));
       });
-      root.querySelector('[data-role="snap"]')?.addEventListener('click', () => chart.centerOnShip());
-      root.querySelector('[data-role="galaxy"]')?.addEventListener('click', () =>
-        chart.setGalaxyOverview(MOCK_CATALOG.map_half_size),
-      );
-      root.querySelector('[data-role="zin"]')?.addEventListener('click', () => chart.zoomBy(1.35));
-      root.querySelector('[data-role="zout"]')?.addEventListener('click', () => chart.zoomBy(1 / 1.35));
+      root.querySelector('[data-role="traces"]')?.addEventListener('click', (e) => {
+        showTr = !showTr;
+        (e.currentTarget as HTMLElement).setAttribute('aria-pressed', String(showTr));
+      });
+      root.querySelector('[data-role="snap"]')?.addEventListener('click', () => {
+        chart.centerOnShip();
+        syncZoomBtns();
+      });
+      root.querySelector('[data-role="galaxy"]')?.addEventListener('click', () => {
+        chart.setGalaxyOverview(MOCK_CATALOG.map_half_size);
+        syncZoomBtns();
+      });
+      zinBtn?.addEventListener('click', () => {
+        chart.stepZoom(1, MOCK_CATALOG.map_half_size);
+        syncZoomBtns();
+      });
+      zoutBtn?.addEventListener('click', () => {
+        chart.stepZoom(-1, MOCK_CATALOG.map_half_size);
+        syncZoomBtns();
+      });
 
       let rafId = 0;
       const tick = () => {
@@ -310,6 +336,7 @@ const meta: Meta<ConsoleStoryArgs> = {
         chart.draw(view, selection, showVec, 1 / 60, {
           catalog: MOCK_CATALOG,
           showWeaponRanges: winMgr.isOpen('combat'),
+          showTraces: showTr,
         });
         rafId = requestAnimationFrame(tick);
       };

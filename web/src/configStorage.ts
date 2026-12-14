@@ -9,6 +9,10 @@ export interface StoredSessionSettings {
   readonly config: MatchConfig;
 }
 
+export function generateRandomSeed(): number {
+  return Math.floor(Math.random() * 900000) + 10000;
+}
+
 export const DEFAULT_MATCH_CONFIG: MatchConfig = {
   seed: 42071,
   player_name: 'Vanguard',
@@ -46,7 +50,7 @@ export function sanitizeMatchConfig(raw: Partial<Record<keyof MatchConfig, unkno
       : DEFAULT_MATCH_CONFIG.player_color;
 
   return {
-    seed: clampInt(raw.seed, DEFAULT_MATCH_CONFIG.seed, 1, 9999999),
+    seed: clampInt(raw.seed, generateRandomSeed(), 1, 9999999),
     player_name: nameRaw.slice(0, 24) || DEFAULT_MATCH_CONFIG.player_name,
     player_color: colorRaw,
     ai_count: clampInt(raw.ai_count, DEFAULT_MATCH_CONFIG.ai_count, 1, 30),
@@ -56,17 +60,21 @@ export function sanitizeMatchConfig(raw: Partial<Record<keyof MatchConfig, unkno
     pulsar_count: clampInt(raw.pulsar_count, DEFAULT_MATCH_CONFIG.pulsar_count, 0, 8),
     gate_count: clampInt(raw.gate_count, DEFAULT_MATCH_CONFIG.gate_count, 1, 8),
     wall_close_speed: Math.round(clampNum(raw.wall_close_speed, DEFAULT_MATCH_CONFIG.wall_close_speed, 0, 30) * 10) / 10,
-    years_per_second: Math.round(clampNum(raw.years_per_second, DEFAULT_MATCH_CONFIG.years_per_second, 0.1, 50) * 10) / 10,
+    years_per_second: Math.round(clampNum(raw.years_per_second, DEFAULT_MATCH_CONFIG.years_per_second, 0.1, 8.0) * 100) / 100,
   };
 }
 
 export function loadStoredSessionSettings(): StoredSessionSettings {
+  const freshDefault = (): StoredSessionSettings => ({
+    ...DEFAULT_SESSION_SETTINGS,
+    config: { ...DEFAULT_MATCH_CONFIG, seed: generateRandomSeed() },
+  });
   try {
     if (typeof window === 'undefined' || !window.localStorage) {
-      return DEFAULT_SESSION_SETTINGS;
+      return freshDefault();
     }
     const rawText = window.localStorage.getItem(STORAGE_KEY);
-    if (!rawText) return DEFAULT_SESSION_SETTINGS;
+    if (!rawText) return freshDefault();
     const parsed = JSON.parse(rawText) as Record<string, unknown>;
     const mode: KernelMode = parsed['mode'] === 'remote' ? 'remote' : 'wasm';
     const remoteUrl =
@@ -75,22 +83,33 @@ export function loadStoredSessionSettings(): StoredSessionSettings {
         : DEFAULT_SESSION_SETTINGS.remoteUrl;
     const rawCfg =
       parsed['config'] && typeof parsed['config'] === 'object'
-        ? (parsed['config'] as Partial<Record<keyof MatchConfig, unknown>>)
+        ? ({ ...(parsed['config'] as Partial<Record<keyof MatchConfig, unknown>>) })
         : {};
+    // Never restore a saved galaxy seed from client storage.
+    delete rawCfg.seed;
     return {
       mode,
       remoteUrl,
       config: sanitizeMatchConfig(rawCfg),
     };
   } catch {
-    return DEFAULT_SESSION_SETTINGS;
+    return freshDefault();
   }
 }
 
 export function saveStoredSessionSettings(settings: StoredSessionSettings): void {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    // Persist all user preferences except the galaxy seed.
+    const { seed: _omittedSeed, ...persistedConfig } = settings.config;
+    window.localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        mode: settings.mode,
+        remoteUrl: settings.remoteUrl,
+        config: persistedConfig,
+      }),
+    );
   } catch {
     // Ignore storage quota or private browsing errors.
   }

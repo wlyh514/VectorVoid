@@ -8,6 +8,7 @@ interface ChartStoryArgs {
   overview: boolean;
   zoomScale: number;
   showVectors: boolean;
+  showTraces: boolean;
   selectedKind: ChartSelection['kind'];
 }
 
@@ -46,6 +47,64 @@ function renderChartStory(args: ChartStoryArgs): HTMLElement {
   requestAnimationFrame(() => {
     const chart = createStarChart(canvas);
     chart.resize();
+    // Seed realistic historical traces (own flight path, visible rivals, and a previously observed rival now in fog).
+    const traces = chart.getTraceMemory();
+    traces.sync(view);
+    traces.seedTrace(
+      0,
+      view.self_ship.name,
+      view.self_ship.color,
+      true,
+      [[
+        { x: 2420, y: -1460, time: 140 },
+        { x: 2320, y: -1380, time: 150 },
+        { x: 2190, y: -1310, time: 160 },
+        { x: 2040, y: -1240, time: 170 },
+        { x: 1930, y: -1175, time: 180 },
+        { x: 1840, y: -1120, time: 188 },
+      ]],
+      view.tick,
+    );
+    traces.seedTrace(
+      1,
+      'Khorne Vector',
+      '#f47272',
+      false,
+      [[
+        { x: 1120, y: -1240, time: 156 },
+        { x: 1240, y: -1120, time: 166 },
+        { x: 1360, y: -1010, time: 178 },
+        { x: 1480, y: -920, time: 188 },
+      ]],
+      view.tick,
+    );
+    traces.seedTrace(
+      2,
+      'Lyra Archive',
+      '#b794ff',
+      false,
+      [[
+        { x: 1420, y: -220, time: 158 },
+        { x: 1340, y: -310, time: 168 },
+        { x: 1260, y: -390, time: 178 },
+        { x: 1190, y: -460, time: 188 },
+      ]],
+      view.tick,
+    );
+    traces.seedTrace(
+      3,
+      'Bastion Prime',
+      '#f7be7c',
+      false,
+      [[
+        { x: 1480, y: -560, time: 120 },
+        { x: 1320, y: -510, time: 132 },
+        { x: 1140, y: -460, time: 144 },
+        { x: 990, y: -425, time: 156 },
+      ]],
+      view.tick - 1800,
+    );
+
     if (args.overview) {
       chart.setGalaxyOverview(MOCK_CATALOG.map_half_size);
     } else {
@@ -74,7 +133,10 @@ function renderChartStory(args: ChartStoryArgs): HTMLElement {
         cancelAnimationFrame(rafId);
         return;
       }
-      chart.draw(view, selection, args.showVectors, 1 / 60, { catalog: MOCK_CATALOG });
+      chart.draw(view, selection, args.showVectors, 1 / 60, {
+        catalog: MOCK_CATALOG,
+        showTraces: args.showTraces,
+      });
       rafId = requestAnimationFrame(tick);
     };
     tick();
@@ -89,6 +151,7 @@ const meta: Meta<ChartStoryArgs> = {
     overview: { control: 'boolean' },
     zoomScale: { control: { type: 'range', min: 0.15, max: 2.0, step: 0.05 } },
     showVectors: { control: 'boolean' },
+    showTraces: { control: 'boolean' },
     selectedKind: {
       control: 'select',
       options: ['none', 'star', 'planet', 'gate', 'contact', 'debris'],
@@ -98,6 +161,7 @@ const meta: Meta<ChartStoryArgs> = {
     overview: false,
     zoomScale: 0.95,
     showVectors: false,
+    showTraces: false,
     selectedKind: 'contact',
   },
   render: (args) => renderChartStory(args),
@@ -123,5 +187,9 @@ export const FullGalaxyOverview: Story = {
 };
 
 export const FogOfWarZones: Story = {
-  args: { overview: false, zoomScale: 0.28, showVectors: false, selectedKind: 'none' },
+  args: { overview: false, zoomScale: 0.28, showVectors: false, showTraces: false, selectedKind: 'none' },
+};
+
+export const MovementTracesOverlay: Story = {
+  args: { overview: false, zoomScale: 0.85, showVectors: false, showTraces: true, selectedKind: 'none' },
 };
