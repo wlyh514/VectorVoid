@@ -31,10 +31,10 @@ import { hydrateTablerIcons, setIconSlot } from './ui/icons.ts';
 import {
   bindPanelActions,
   renderContextInspector,
+  renderGuideResourcesHtml,
   renderMissionBriefing,
   type BlueprintFilter,
   type PanelUiState,
-  type ShipSubTab,
   type TechSubTab,
   type WindowId,
 } from './ui/panels.ts';
@@ -46,7 +46,7 @@ import {
   formatYearClock,
   ratePerYear,
 } from './ui/timeFormat.ts';
-import { createWindowManager, WINDOW_ORDER } from './ui/windowManager.ts';
+import { createWindowManager, DESKTOP_HOTKEY_ORDER } from './ui/windowManager.ts';
 
 const SIM_HZ = 60;
 const SIM_DT = 1 / SIM_HZ;
@@ -91,7 +91,9 @@ const cfgWallSpeed = $<HTMLInputElement>('cfg-wall-speed');
 const cfgYps = $<HTMLInputElement>('cfg-yps');
 const cfgYpsVal = $<HTMLElement>('cfg-yps-val');
 const cfgError = $<HTMLElement>('cfg-error');
+const cfgCancel = $<HTMLButtonElement>('cfg-cancel');
 const cfgLaunch = $<HTMLButtonElement>('cfg-launch');
+const guideResourcesBody = $<HTMLElement>('guide-resources-body');
 const pauseButton = $<HTMLButtonElement>('pause-btn');
 const playAgainButton = $<HTMLButtonElement>('play-again-btn');
 const zoomInButton = $<HTMLButtonElement>('zoom-in-btn');
@@ -108,12 +110,17 @@ let sessionState:
   | { kind: 'idle' | 'connecting' | 'disconnected' | 'remote-failed' }
   | { kind: 'local-failed'; message: string } = { kind: 'idle' };
 
-let selectedSlot: number | null = null;
+type ClientScreen =
+  | { readonly phase: 'config'; readonly returnTo: 'none' | 'game' }
+  | { readonly phase: 'help'; readonly fromLaunch: boolean }
+  | { readonly phase: 'game' };
+
+let clientScreen: ClientScreen = { phase: 'config', returnTo: 'none' };
 let resourceFocus: ResourceFocus = 'all';
 let resourceHorizon: ProjectionHorizon = 120;
-let shipSubTab: ShipSubTab = 'modules';
 let blueprintFilter: BlueprintFilter = 'all';
 let techSubTab: TechSubTab = 'research';
+let shipBpDrawerOpen = false;
 let selection: ChartSelection = { kind: 'none' };
 let briefingOpen = true;
 let hoverSelection: ChartSelection = { kind: 'none' };
@@ -132,12 +139,11 @@ let lastRemoteUrl = initialStored.remoteUrl;
 
 function getUiState(): PanelUiState {
   return {
-    selectedSlot,
     resourceFocus,
     resourceHorizon,
-    shipSubTab,
     blueprintFilter,
     techSubTab,
+    shipBpDrawerOpen,
   };
 }
 
@@ -172,11 +178,6 @@ function sendCommand(cmd: Command): void {
 
 const panelCallbacks = {
   send: sendCommand,
-  selectSlot(idx: number | null) {
-    selectedSlot = idx;
-    forceRefreshPanels();
-  },
-  getSelectedSlot: () => selectedSlot,
   clearSelection() {
     briefingOpen = false;
     selection = { kind: 'none' };
@@ -194,10 +195,6 @@ const panelCallbacks = {
     resourceHorizon = horizon;
     forceRefreshPanels();
   },
-  setShipSubTab(tab: ShipSubTab) {
-    shipSubTab = tab;
-    forceRefreshPanels();
-  },
   setBlueprintFilter(filter: BlueprintFilter) {
     blueprintFilter = filter;
     forceRefreshPanels();
@@ -206,7 +203,37 @@ const panelCallbacks = {
     techSubTab = tab;
     forceRefreshPanels();
   },
+  setShipBpDrawerOpen(open: boolean) {
+    shipBpDrawerOpen = open;
+    forceRefreshPanels();
+  },
 };
+
+function syncClientScreen(): void {
+  sessionModal.hidden = clientScreen.phase !== 'config';
+  guideModal.hidden = clientScreen.phase !== 'help';
+  cfgCancel.hidden = clientScreen.phase === 'config' && clientScreen.returnTo === 'none';
+}
+
+function enterHelpFromLaunch(): void {
+  clientScreen = { phase: 'help', fromLaunch: true };
+  if (kernel?.mode === 'wasm' && latestView && latestView.match_state.phase !== 'paused') {
+    kernel.sendCommand({ type: 'set_paused', paused: true });
+    latestView = kernel.getLatestView();
+  }
+  syncClientScreen();
+  forceRefreshPanels();
+}
+
+function dismissHelpModal(): void {
+  if (clientScreen.phase !== 'help') return;
+  const shouldResume = clientScreen.fromLaunch;
+  clientScreen = { phase: 'game' };
+  syncClientScreen();
+  if (shouldResume && kernel?.mode === 'wasm' && latestView?.match_state.phase === 'paused') {
+    sendCommand({ type: 'set_paused', paused: false });
+  }
+}
 
 const alertTray = createAlertTray(alertTrayEl, (action: AlertAction) => {
   switch (action.kind) {
@@ -218,14 +245,46 @@ const alertTray = createAlertTray(alertTrayEl, (action: AlertAction) => {
       winMgr.open('resources');
       break;
     case 'open-ship':
-      shipSubTab = action.subTab;
-      winMgr.open('ship');
+      if (action.openBlueprints && window.innerWidth <= 720) {
+        shipBpDrawerOpen = false;
+        winMgr.open('factory');
+      } else {
+        shipBpDrawerOpen = false;
+        winMgr.open('ship');
+      }
       break;
     case 'open-nav-center':
       chart.centerOnShip();
       updateZoomButtons();
       winMgr.open('nav');
       break;
+    case 'focus-contact': {
+      if (!latestView) break;
+      const sorted = [...latestView.contacts].sort(
+        (a, b) =>
+          Math.hypot(a.pos.x - latestView!.self_ship.pos.x, a.pos.y - latestView!.self_ship.pos.y) -
+          Math.hypot(b.pos.x - latestView!.self_ship.pos.x, b.pos.y - latestView!.self_ship.pos.y),
+      );
+      let contact = sorted.find((c) => c.id === action.shipId) ?? sorted[0];
+      if (
+        contact &&
+        selection.kind === 'contact' &&
+        selection.shipId === contact.id &&
+        sorted.length > 1
+      ) {
+        const curIdx = sorted.findIndex((c) => c.id === contact!.id);
+        contact = sorted[(curIdx + 1) % sorted.length] ?? contact;
+      }
+      if (!contact) {
+        winMgr.open('combat');
+        break;
+      }
+      briefingOpen = false;
+      selection = { kind: 'contact', shipId: contact.id };
+      chart.focusWorldPoint(contact.pos.x, contact.pos.y);
+      updateZoomButtons();
+      break;
+    }
     case 'inspect-gate': {
       const gate = latestView?.gates.find((item) => item.id === action.gateId);
       if (!gate || !latestView) break;
@@ -251,6 +310,7 @@ const winMgr = createWindowManager({
     activePanelPointer = active;
   },
   onLayoutChange: () => {
+    if (!winMgr.isOpen('factory')) shipBpDrawerOpen = false;
     forceRefreshPanels();
   },
 });
@@ -265,6 +325,7 @@ function applyStaticTranslations(): void {
     const key = el.dataset['i18nTitle'] as MessageKey | undefined;
     if (key) el.title = t(key);
   });
+  guideResourcesBody.innerHTML = renderGuideResourcesHtml();
   $('locale-label').textContent = getLocale() === 'en' ? 'EN' : '中文';
   renderSessionState();
   winMgr.refreshLabels();
@@ -622,7 +683,7 @@ function clearSession(): void {
   lastHudView = null;
   selection = { kind: 'none' };
   briefingOpen = true;
-  selectedSlot = null;
+  shipBpDrawerOpen = false;
   alertTray.resetDismissed();
   chart.resetFog();
   activePanelPointer = false;
@@ -633,13 +694,14 @@ function clearSession(): void {
   endOverlay.hidden = true;
 }
 
-function openSessionModal(): void {
+function openSessionModal(returnTo: 'none' | 'game' = latestView ? 'game' : 'none'): void {
   // Always propose a fresh random seed instead of remembering previous seeds.
   populateConfigForm(lastKernelMode, lastRemoteUrl, {
     ...lastConfig,
     seed: generateRandomSeed(),
   });
-  sessionModal.hidden = false;
+  clientScreen = { phase: 'config', returnTo };
+  syncClientScreen();
 }
 
 async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: string): Promise<void> {
@@ -658,12 +720,12 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
       : await nextKernel.connect(config, () => {
         clearSession();
         sessionState = { kind: 'disconnected' };
-        openSessionModal();
+        openSessionModal('none');
       });
   } catch (err) {
     sessionState = mode === 'remote' ? { kind: 'remote-failed' }
       : { kind: 'local-failed', message: err instanceof Error ? err.message : String(err) };
-    if (sessionModal.hidden) openSessionModal();
+    if (clientScreen.phase !== 'config') openSessionModal('none');
     else renderSessionState();
     return;
   }
@@ -672,7 +734,6 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
   shipId = res.shipId;
   catalog = res.catalog;
   sessionState = { kind: 'idle' };
-  sessionModal.hidden = true;
   saveStoredSessionSettings({ mode, remoteUrl, config });
   unsubSnapshot = kernel.onSnapshot((view) => {
     latestView = view;
@@ -687,7 +748,7 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
   chart.centerOnShip();
   updateZoomButtons();
   renderSessionState();
-  forceRefreshPanels();
+  enterHelpFromLaunch();
 }
 
 // Wire context inspector interactions
@@ -747,16 +808,17 @@ onLocaleChange(() => {
 pauseButton.addEventListener('click', togglePause);
 speedButton.addEventListener('click', () => cycleSimSpeed(1));
 $('guide-btn').addEventListener('click', () => {
-  guideModal.hidden = !guideModal.hidden;
+  if (clientScreen.phase === 'help') {
+    dismissHelpModal();
+  } else if (clientScreen.phase === 'game') {
+    clientScreen = { phase: 'help', fromLaunch: false };
+    syncClientScreen();
+  }
 });
-$('guide-close-x').addEventListener('click', () => {
-  guideModal.hidden = true;
-});
-$('guide-dismiss-btn').addEventListener('click', () => {
-  guideModal.hidden = true;
-});
+$('guide-close-x').addEventListener('click', dismissHelpModal);
+$('guide-dismiss-btn').addEventListener('click', dismissHelpModal);
 guideModal.addEventListener('click', (e) => {
-  if (e.target === guideModal) guideModal.hidden = true;
+  if (e.target === guideModal) dismissHelpModal();
 });
 objectivePill.addEventListener('click', () => {
   if (!latestView || !catalog) return;
@@ -779,7 +841,7 @@ objectivePill.addEventListener('click', () => {
     forceRefreshPanels();
   }
 });
-$('kernel-btn').addEventListener('click', openSessionModal);
+$('kernel-btn').addEventListener('click', () => openSessionModal(latestView ? 'game' : 'none'));
 
 cfgMode.addEventListener('change', () => {
   cfgUrlRow.hidden = cfgMode.value !== 'remote';
@@ -803,8 +865,11 @@ $('cfg-reset').addEventListener('click', () => {
   );
 });
 
-$('cfg-cancel').addEventListener('click', () => {
-  sessionModal.hidden = true;
+cfgCancel.addEventListener('click', () => {
+  if (clientScreen.phase === 'config' && clientScreen.returnTo === 'game') {
+    clientScreen = { phase: 'game' };
+    syncClientScreen();
+  }
 });
 
 cfgLaunch.addEventListener('click', () => {
@@ -992,21 +1057,32 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape') {
-    if (!guideModal.hidden) {
-      guideModal.hidden = true;
-    } else if (!sessionModal.hidden) {
-      sessionModal.hidden = true;
+    if (clientScreen.phase === 'help') {
+      dismissHelpModal();
+    } else if (clientScreen.phase === 'config') {
+      if (clientScreen.returnTo === 'game') {
+        clientScreen = { phase: 'game' };
+        syncClientScreen();
+      }
+    } else if (shipBpDrawerOpen && winMgr.isOpen('factory')) {
+      shipBpDrawerOpen = false;
+      forceRefreshPanels();
     } else if (!winMgr.closeTopmost() && (briefingOpen || selection.kind !== 'none')) {
       panelCallbacks.clearSelection();
     }
     return;
   }
-  if (!sessionModal.hidden) return;
+  if (clientScreen.phase === 'config') return;
   if (e.code === 'KeyH' && !e.repeat && !e.ctrlKey && !e.metaKey) {
-    guideModal.hidden = !guideModal.hidden;
+    if (clientScreen.phase === 'help') {
+      dismissHelpModal();
+    } else {
+      clientScreen = { phase: 'help', fromLaunch: false };
+      syncClientScreen();
+    }
     return;
   }
-  if (!guideModal.hidden) return;
+  if (clientScreen.phase !== 'game') return;
   if (e.key === ']') {
     cycleSimSpeed(1);
     return;
@@ -1015,9 +1091,9 @@ window.addEventListener('keydown', (e) => {
     cycleSimSpeed(-1);
     return;
   }
-  if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key >= '1' && e.key <= '6') {
+  if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key >= '1' && e.key <= '5') {
     const idx = Number(e.key) - 1;
-    const winId = WINDOW_ORDER[idx];
+    const winId = DESKTOP_HOTKEY_ORDER[idx];
     if (winId) winMgr.open(winId, { toggle: true });
     return;
   }
@@ -1132,11 +1208,11 @@ function frame(now: number): void {
   requestAnimationFrame(frame);
 }
 
-// Boot the saved session; the frame loop must also run after a failed initial connection.
+// Boot into the game config menu -> help modal -> game state machine.
 hydrateTablerIcons(document);
 applyStaticTranslations();
 if (import.meta.env.DEV) {
   void import('./dev/agentation.ts').then(({ mountAgentation }) => mountAgentation());
 }
-void startSession(lastKernelMode, lastConfig, lastRemoteUrl);
+openSessionModal('none');
 requestAnimationFrame(frame);

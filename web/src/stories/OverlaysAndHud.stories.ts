@@ -4,7 +4,7 @@ import { REMOTE_HOST_SHIP_ID } from '../kernel/types.ts';
 import type { ChartSelection } from '../protocol.ts';
 import { createAlertTray } from '../ui/alerts.ts';
 import { ti } from '../ui/icons.ts';
-import { formatSigned, renderContextInspector, renderMissionBriefing } from '../ui/panels.ts';
+import { formatSigned, renderContextInspector, renderGuideResourcesHtml, renderMissionBriefing } from '../ui/panels.ts';
 import { createGateApproach, createMockPlayerView, createSupplyRun, MOCK_CATALOG, MOCK_REMOTE_SESSION } from './fixtures.ts';
 
 const meta: Meta = {
@@ -242,7 +242,7 @@ export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'r
             </label>
             <label class="field">
               <span>${t('kernel.ai_count')}</span>
-              <input type="number" min="1" max="30" value="5" />
+              <input type="number" min="1" max="30" value="12" />
             </label>
             <label class="field">
               <span>${t('kernel.seed')}</span>
@@ -261,9 +261,9 @@ export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'r
             <label class="field">
               <span class="field-head">
                 <span>${t('kernel.years_per_sec')}</span>
-                <strong class="mono-val">1.0 yr/s</strong>
+                <strong class="mono-val">0.5 yr/s</strong>
               </span>
-              <input type="number" min="0.1" max="8" step="0.1" value="1.0" />
+              <input type="number" min="0.1" max="8" step="0.1" value="0.5" />
             </label>
           </div>
           <div class="field-row-2">
@@ -289,7 +289,7 @@ export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'r
             </label>
             <label class="field">
               <span>${t('kernel.gate_count')}</span>
-              <input type="number" min="1" max="8" value="4" />
+              <input type="number" min="1" max="8" value="1" />
             </label>
             <label class="field">
               <span>${t('kernel.wall_speed')}</span>
@@ -304,6 +304,41 @@ export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'r
             <button class="btn-secondary" type="button">${t('kernel.cancel')}</button>
             <button class="btn-primary" type="button">${t(retry ? 'kernel.retry_join' : 'kernel.join')}</button>
           </div>
+        </div>
+      </div>
+    `;
+    return stage;
+  },
+};
+
+export const FieldGuideModal: StoryObj = {
+  render: () => {
+    const stage = document.createElement('div');
+    stage.className = 'sb-modal-stage';
+    stage.innerHTML = `
+      <div class="modal-card guide-card">
+        <div class="guide-head">
+          <h2>${t('guide.title')}</h2>
+          <button class="win-ctrl-btn" type="button" title="${t('window.close')}">
+            ${ti('circle-x', { size: 16, color: '#9ab0c9' })}
+          </button>
+        </div>
+        <div class="guide-sections">
+          <section class="guide-section">
+            <h3 class="row-title-with-icon">${ti('aperture', { size: 14, color: '#e6b85c' })}<span>${t('guide.goal_title')}</span></h3>
+            <p>${t('guide.goal_body')}</p>
+          </section>
+          <section class="guide-section">
+            <h3 class="row-title-with-icon">${ti('sparkles', { size: 14, color: '#b38cf7' })}<span>${t('guide.resources_title')}</span></h3>
+            <p>${renderGuideResourcesHtml()}</p>
+          </section>
+          <section class="guide-section">
+            <h3 class="row-title-with-icon">${ti('compass', { size: 14, color: '#4fd1c5' })}<span>${t('guide.controls_title')}</span></h3>
+            <p>${t('guide.controls_body')}</p>
+          </section>
+        </div>
+        <div class="modal-actions">
+          <button class="btn-primary" type="button">${t('guide.dismiss')}</button>
         </div>
       </div>
     `;

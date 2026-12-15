@@ -1799,10 +1799,10 @@ mod tests {
     #[test]
     fn galaxy_has_pulsars_and_gates_and_starter_planets() {
         let w = GameWorld::new(MatchConfig::default());
-        assert_eq!(w.galaxy.gates.len(), 4);
+        assert_eq!(w.galaxy.gates.len(), 1);
         let pulsars = w.galaxy.stars.iter().filter(|s| s.is_pulsar).count();
         assert_eq!(pulsars, 3);
-        assert_eq!(w.metas.len(), 6);
+        assert_eq!(w.metas.len(), 13);
         // Starter system planets should already be memoized for ship 0.
         let discovered = w.intels[0]
             .discovered_planets
@@ -1860,6 +1860,12 @@ mod tests {
     fn pulse_star_boosts_research_without_refueling() {
         let mut w = GameWorld::new(MatchConfig::default());
         let pulsar = w.galaxy.stars.iter().find(|s| s.is_pulsar).unwrap().clone();
+        // Move other stars far away so normal star refueling cannot overlap the pulsar test.
+        for star in &mut w.galaxy.stars {
+            if star.id != pulsar.id {
+                star.pos += Vec2::new(50_000.0, 50_000.0);
+            }
+        }
         w.physics[0].pos = pulsar.pos + Vec2::new(220.0, 0.0);
         w.physics[0].vel = Vec2::new(0.0, (pulsar.mu / 220.0).sqrt());
         w.navs[0].route.clear();
@@ -1937,7 +1943,10 @@ mod tests {
 
     #[test]
     fn extractions_do_not_end_the_match_for_remaining_civs() {
-        let mut w = GameWorld::new(MatchConfig::default());
+        let mut w = GameWorld::new(MatchConfig {
+            gate_count: 2,
+            ..MatchConfig::default()
+        });
         for id in 0..2 {
             let gate = &mut w.galaxy.gates[id];
             gate.status = GateStatus::Active;
@@ -1985,10 +1994,11 @@ mod tests {
         let mut w = GameWorld::new(MatchConfig::default());
         w.techs[0].completed_mask |= TechId::WarpGateActivation.bit();
         let gate_pos = w.galaxy.gates[0].pos;
-        w.physics[0].pos = gate_pos + Vec2::new(80.0, 0.0);
+        w.physics[0].pos = gate_pos + Vec2::new(40.0, 0.0);
         w.physics[0].vel = Vec2::ZERO;
         w.navs[0].route.clear();
-        w.navs[0].mode = NavMode::Manual;
+        w.navs[0].route.push(RouteStop::DockGate { gate_id: 0 });
+        w.navs[0].mode = NavMode::Autopilot;
         w.economies[0].resources.biomass = 120.0;
 
         // Dock for 21s -> gate activates.
@@ -2004,7 +2014,11 @@ mod tests {
 
         // Gate remains active so another civilization can extract afterward.
         let tick_after_first = w.tick;
+        w.navs[1].route.clear();
+        w.navs[1].mode = NavMode::Manual;
+        w.physics[1].alive = true;
         w.physics[1].pos = gate_pos;
+        w.physics[1].vel = Vec2::ZERO;
         w.step_ticks(5);
         assert_eq!(w.tick, tick_after_first + 5);
         assert!(w.physics[1].extracted);

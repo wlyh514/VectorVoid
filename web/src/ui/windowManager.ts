@@ -22,10 +22,18 @@ export interface WindowMeta {
 export const WINDOW_ORDER: readonly WindowId[] = [
   'resources',
   'ship',
+  'factory',
   'tech',
   'nav',
   'combat',
-  'log',
+];
+
+export const DESKTOP_HOTKEY_ORDER: readonly WindowId[] = [
+  'resources',
+  'ship',
+  'tech',
+  'nav',
+  'combat',
 ];
 
 export const WINDOW_META: Record<WindowId, WindowMeta> = {
@@ -43,9 +51,18 @@ export const WINDOW_META: Record<WindowId, WindowMeta> = {
     shortKey: 'tab.ship',
     titleKey: 'dock.ship',
     hotkey: '2',
-    defaultWidth: 480,
+    defaultWidth: 720,
     icon: 'engine',
     color: '#4fd1c5',
+  },
+  factory: {
+    id: 'factory',
+    shortKey: 'tab.factory',
+    titleKey: 'dock.factory',
+    hotkey: '',
+    defaultWidth: 400,
+    icon: 'tool',
+    color: '#df9b74',
   },
   tech: {
     id: 'tech',
@@ -73,15 +90,6 @@ export const WINDOW_META: Record<WindowId, WindowMeta> = {
     defaultWidth: 410,
     icon: 'target',
     color: '#ef6c72',
-  },
-  log: {
-    id: 'log',
-    shortKey: 'tab.log',
-    titleKey: 'dock.log',
-    hotkey: '6',
-    defaultWidth: 400,
-    icon: 'world',
-    color: '#f2b66d',
   },
 };
 
@@ -161,13 +169,14 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
     btn.className = 'dock-btn';
     btn.dataset['window'] = id;
     btn.setAttribute('aria-pressed', 'false');
-    btn.setAttribute('aria-label', `${t(meta.titleKey)} (${meta.hotkey})`);
-    btn.title = `${t(meta.titleKey)} (${meta.hotkey})`;
+    const btnLabel = meta.hotkey ? `${t(meta.titleKey)} (${meta.hotkey})` : t(meta.titleKey);
+    btn.setAttribute('aria-label', btnLabel);
+    btn.title = btnLabel;
     btn.style.setProperty('--dock-accent', meta.color);
     btn.innerHTML = `
       <span class="dock-indicator" aria-hidden="true"></span>
       ${ti(meta.icon, { size: 22, color: meta.color, className: 'dock-ti' })}
-      <span class="dock-hotkey" aria-hidden="true">${meta.hotkey}</span>
+      ${meta.hotkey ? `<span class="dock-hotkey" aria-hidden="true">${meta.hotkey}</span>` : ''}
       <span class="dock-pip" hidden></span>
     `;
     btn.addEventListener('click', () => {
@@ -368,18 +377,19 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
 
   const api: WindowManager = {
     open(id, opts) {
-      const target = windows.get(id);
+      const compact = isCompactViewport();
+      const resolvedId: WindowId = id === 'factory' && !compact ? 'ship' : id;
+      const target = windows.get(resolvedId);
       if (!target) return;
 
-      const compact = isCompactViewport();
       if (target.open && opts?.toggle) {
         // If buried behind another open window on desktop, bring to front first; if already focused, close it
-        if (!compact && focusedId !== id) {
+        if (!compact && focusedId !== resolvedId) {
           raiseWindow(target);
           syncDockState();
           return;
         }
-        api.close(id);
+        api.close(resolvedId);
         return;
       }
 
@@ -387,14 +397,14 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
       // so routine dock tab switching never piles overlapping windows across the star chart.
       if (compact) {
         for (const other of windows.values()) {
-          if (other.id !== id) {
+          if (other.id !== resolvedId) {
             other.open = false;
             other.el.hidden = true;
           }
         }
       } else if (!opts?.keepOpen) {
         for (const other of windows.values()) {
-          if (other.id !== id && other.open && !other.pinned) {
+          if (other.id !== resolvedId && other.open && !other.pinned) {
             other.open = false;
             other.el.hidden = true;
             other.el.classList.remove('is-focused');
@@ -484,6 +494,8 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
         setPip('ship', null);
       }
 
+      setPip('factory', s.factory_queue.length > 0 ? String(s.factory_queue.length) : null, 'info');
+
       if (s.rates.pulsar_bonus > 0.05) {
         setPip('tech', '★', 'pulsar');
       } else if (s.active_projects.length < s.max_research_projects) {
@@ -494,7 +506,6 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
 
       setPip('nav', s.route.length > 0 ? String(s.route.length) : null, 'info');
       setPip('combat', view.contacts.length > 0 ? String(view.contacts.length) : null, 'alert');
-      setPip('log', null);
     },
 
     refreshLabels() {
@@ -502,7 +513,7 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
         const meta = WINDOW_META[id];
         const btn = dockButtons.get(id);
         if (btn) {
-          const label = `${t(meta.titleKey)} (${meta.hotkey})`;
+          const label = meta.hotkey ? `${t(meta.titleKey)} (${meta.hotkey})` : t(meta.titleKey);
           btn.title = label;
           btn.setAttribute('aria-label', label);
         }

@@ -7,7 +7,6 @@ import {
   renderDrawerPanel,
   type BlueprintFilter,
   type PanelUiState,
-  type ShipSubTab,
   type TechSubTab,
   type WindowId,
 } from '../ui/panels.ts';
@@ -17,7 +16,7 @@ import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
 
 interface WindowStoryArgs {
   windowId: WindowId;
-  shipSubTab: ShipSubTab;
+  shipBpDrawerOpen: boolean;
   techSubTab: TechSubTab;
   resourceFocus: ResourceFocus;
   resourceHorizon: ProjectionHorizon;
@@ -55,6 +54,45 @@ function applyMockCommand(view: PlayerView, cmd: Command): PlayerView {
     );
     return { ...view, self_ship: { ...s, slots: nextSlots } };
   }
+  if (cmd.type === 'unequip_slot') {
+    const cur = s.slots[cmd.slot_index];
+    if (!cur || cur.state === 'empty') return view;
+    const nextSlots = s.slots.map((sl, i) => (i === cmd.slot_index ? ({ state: 'empty' } as const) : sl));
+    return {
+      ...view,
+      self_ship: { ...s, slots: nextSlots, inventory: [...s.inventory, cur.module] },
+    };
+  }
+  if (cmd.type === 'equip_module') {
+    const item = s.inventory.find((m) => m.item_id === cmd.item_id);
+    if (!item || cmd.slot_index < 0 || cmd.slot_index >= s.slots.length) return view;
+    const spec = MOCK_CATALOG.blueprints.find((b) => b.id === item.blueprint);
+    const equipTime = spec?.equip_time ?? 5;
+    const nextInv = s.inventory.filter((m) => m.item_id !== cmd.item_id);
+    const prev = s.slots[cmd.slot_index];
+    if (prev && prev.state !== 'empty') nextInv.push(prev.module);
+    const nextSlots = s.slots.map((sl, i) =>
+      i === cmd.slot_index
+        ? ({ state: 'equipping', module: item, remaining: equipTime, total: equipTime } as const)
+        : sl,
+    );
+    return { ...view, self_ship: { ...s, slots: nextSlots, inventory: nextInv } };
+  }
+  if (cmd.type === 'queue_factory') {
+    if (s.factory_queue.length >= 8) return view;
+    return { ...view, self_ship: { ...s, factory_queue: [...s.factory_queue, cmd.blueprint] } };
+  }
+  if (cmd.type === 'cancel_factory_queue') {
+    const nextQueue = s.factory_queue.filter((_, idx) => idx !== cmd.queue_index);
+    return {
+      ...view,
+      self_ship: {
+        ...s,
+        factory_queue: nextQueue,
+        factory_progress: cmd.queue_index === 0 ? 0 : s.factory_progress,
+      },
+    };
+  }
   if (cmd.type === 'set_cruise_speed') {
     return { ...view, self_ship: { ...s, cruise_speed: cmd.speed } };
   }
@@ -82,12 +120,11 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
   });
   let currentWindow: WindowId = args.windowId;
   let uiState: PanelUiState = {
-    selectedSlot: null,
     resourceFocus: args.resourceFocus,
     resourceHorizon: args.resourceHorizon,
-    shipSubTab: args.shipSubTab,
     blueprintFilter: 'all',
     techSubTab: args.techSubTab,
+    shipBpDrawerOpen: args.shipBpDrawerOpen,
   };
 
   const stage = document.createElement('div');
@@ -129,13 +166,14 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
     const meta = WINDOW_META[id];
     const btn = document.createElement('button');
     btn.type = 'button';
+    btn.dataset['window'] = id;
     btn.className = `dock-btn ${id === currentWindow ? 'is-active is-focused' : ''}`;
-    btn.title = `${t(meta.titleKey)} (${meta.hotkey})`;
+    btn.title = meta.hotkey ? `${t(meta.titleKey)} (${meta.hotkey})` : t(meta.titleKey);
     btn.style.setProperty('--dock-accent', meta.color);
     btn.innerHTML = `
       <span class="dock-indicator"></span>
       ${ti(meta.icon, { size: 22, color: meta.color, className: 'dock-ti' })}
-      <span class="dock-hotkey">${meta.hotkey}</span>
+      ${meta.hotkey ? `<span class="dock-hotkey">${meta.hotkey}</span>` : ''}
     `;
     btn.addEventListener('click', () => {
       currentWindow = id;
@@ -162,11 +200,6 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
       state = applyMockCommand(state, cmd);
       rerender();
     },
-    selectSlot(idx) {
-      uiState = { ...uiState, selectedSlot: idx };
-      rerender();
-    },
-    getSelectedSlot: () => uiState.selectedSlot,
     clearSelection() {},
     setResourceFocus(focus) {
       uiState = { ...uiState, resourceFocus: focus };
@@ -176,16 +209,16 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
       uiState = { ...uiState, resourceHorizon: horizon };
       rerender();
     },
-    setShipSubTab(subTab: ShipSubTab) {
-      uiState = { ...uiState, shipSubTab: subTab };
-      rerender();
-    },
     setBlueprintFilter(filter: BlueprintFilter) {
       uiState = { ...uiState, blueprintFilter: filter };
       rerender();
     },
     setTechSubTab(subTab: TechSubTab) {
       uiState = { ...uiState, techSubTab: subTab };
+      rerender();
+    },
+    setShipBpDrawerOpen(open: boolean) {
+      uiState = { ...uiState, shipBpDrawerOpen: open };
       rerender();
     },
   });
@@ -198,8 +231,8 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
 const meta: Meta<WindowStoryArgs> = {
   title: 'UI/Command Windows',
   argTypes: {
-    windowId: { control: 'select', options: ['resources', 'ship', 'tech', 'nav', 'combat', 'log'] },
-    shipSubTab: { control: 'select', options: ['modules', 'factory'] },
+    windowId: { control: 'select', options: ['resources', 'ship', 'factory', 'tech', 'nav', 'combat'] },
+    shipBpDrawerOpen: { control: 'boolean' },
     techSubTab: { control: 'select', options: ['research', 'completed'] },
     resourceFocus: { control: 'select', options: ['all', 'fuel', 'biomass', 'mineral', 'population'] },
     resourceHorizon: { control: 'select', options: [60, 120, 300] },
@@ -210,7 +243,7 @@ const meta: Meta<WindowStoryArgs> = {
   },
   args: {
     windowId: 'resources',
-    shipSubTab: 'modules',
+    shipBpDrawerOpen: false,
     techSubTab: 'research',
     resourceFocus: 'all',
     resourceHorizon: 120,
@@ -232,13 +265,19 @@ export const ResourcesFuelDeficit: Story = {
 export const ResourcesBiomassFocus: Story = {
   args: { windowId: 'resources', resourceFocus: 'biomass', resourceHorizon: 120 },
 };
-export const ShipWindow: Story = { args: { windowId: 'ship', shipSubTab: 'modules' } };
-export const ShipBuildQueue: Story = { args: { windowId: 'ship', shipSubTab: 'factory' } };
-export const ShipBiomassDepleted: Story = { args: { windowId: 'ship', shipSubTab: 'modules', biomassDepleted: true } };
+export const ShipWindow: Story = { args: { windowId: 'ship', shipBpDrawerOpen: false } };
+export const FactoryMobilePanel: Story = {
+  args: { windowId: 'factory', shipBpDrawerOpen: false },
+  globals: { viewport: { value: 'mobile1', isRotated: false } },
+};
+export const FactoryMobileBlueprintsDrawer: Story = {
+  args: { windowId: 'factory', shipBpDrawerOpen: true },
+  globals: { viewport: { value: 'mobile1', isRotated: false } },
+};
+export const ShipBiomassDepleted: Story = { args: { windowId: 'ship', biomassDepleted: true } };
 export const TechWindow: Story = { args: { windowId: 'tech', techSubTab: 'research', pulsarBoost: true } };
 export const TechCompletedTab: Story = { args: { windowId: 'tech', techSubTab: 'completed', pulsarBoost: false } };
 export const NavWindow: Story = { args: { windowId: 'nav' } };
 export const NavOrbitLocked: Story = { args: { windowId: 'nav', navMode: 'orbiting' } };
 export const NavLowFuelWarning: Story = { args: { windowId: 'nav', lowFuel: true } };
 export const CombatWindow: Story = { args: { windowId: 'combat' } };
-export const LogWindow: Story = { args: { windowId: 'log' } };

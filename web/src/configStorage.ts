@@ -17,14 +17,14 @@ export const DEFAULT_MATCH_CONFIG: MatchConfig = {
   seed: 42071,
   player_name: 'Vanguard',
   player_color: '#74e2f2',
-  ai_count: 5,
+  ai_count: 12,
   map_half_size: 5600,
   star_density: 1.0,
   planet_rarity: 1.0,
   pulsar_count: 3,
-  gate_count: 4,
+  gate_count: 1,
   wall_close_speed: 8.5,
-  years_per_second: 1.0,
+  years_per_second: 0.5,
 };
 
 export const DEFAULT_SESSION_SETTINGS: StoredSessionSettings = {

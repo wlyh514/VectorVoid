@@ -1715,6 +1715,34 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ship.drone_jamming,
       );
 
+      // Hull HP bar + readout directly under player's ship
+      {
+        const hpFrac = Math.max(0, Math.min(1, ship.hp / Math.max(1, ship.max_hp)));
+        const bw = 42;
+        const bh = 4;
+        const bx = shipX - bw / 2;
+        const by = shipY + 21;
+        const hpColor = hpFrac > 0.45 ? '#5ce0a0' : hpFrac > 0.25 ? '#f2b66d' : '#ef6c72';
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(7, 15, 27, 0.88)';
+        ctx.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+        ctx.fillStyle = hpColor;
+        ctx.fillRect(bx, by, bw * hpFrac, bh);
+        ctx.strokeStyle = 'rgba(68, 96, 128, 0.65)';
+        ctx.lineWidth = 0.8;
+        ctx.strokeRect(bx - 0.5, by - 0.5, bw + 1, bh + 1);
+
+        ctx.font = '600 9.5px "Space Grotesk", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillStyle = hpFrac <= 0.35 ? '#ff9ea4' : '#d5e4f5';
+        ctx.shadowColor = '#050a14';
+        ctx.shadowBlur = 4;
+        ctx.fillText(`${Math.ceil(ship.hp)}/${Math.round(ship.max_hp)}`, shipX, by + bh + 3);
+        ctx.restore();
+      }
+
       if (showVectors) {
         paintAccelerationVectors(view);
       }

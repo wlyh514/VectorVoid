@@ -3,7 +3,7 @@ import { t, tBlueprint, tTech } from '../i18n/index.ts';
 import type { GameEvent, PlayerView, StaticCatalog, TechId, TechSpec } from '../protocol.ts';
 import { patchHtml } from './domPatch.ts';
 import { ti, type TablerIconName } from './icons.ts';
-import type { ShipSubTab, WindowId } from './panels.ts';
+import type { WindowId } from './panels.ts';
 import type { ResourceFocus } from './resourceCharts.ts';
 
 export type AlertTone = 'danger' | 'warn' | 'info' | 'pulsar' | 'good';
@@ -11,8 +11,9 @@ export type AlertTone = 'danger' | 'warn' | 'info' | 'pulsar' | 'good';
 export type AlertAction =
   | { readonly kind: 'open-window'; readonly windowId: WindowId }
   | { readonly kind: 'open-resources'; readonly focus: ResourceFocus }
-  | { readonly kind: 'open-ship'; readonly subTab: ShipSubTab }
+  | { readonly kind: 'open-ship'; readonly openBlueprints?: boolean }
   | { readonly kind: 'inspect-gate'; readonly gateId: number }
+  | { readonly kind: 'focus-contact'; readonly shipId: number }
   | { readonly kind: 'open-nav-center' };
 
 export interface AlertBubble {
@@ -69,6 +70,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
     }
   }
   if (recentAttack) {
+    const attacker = view.contacts.find((c) => c.name === recentAttack.attacker_name);
     alerts.push({
       id: `under-attack-${recentAttack.time}`,
       tone: 'danger',
@@ -78,7 +80,9 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       caption: t('alert.under_attack_short'),
       title: t('alert.under_attack_title'),
       desc: t('alert.under_attack_desc', { attacker: recentAttack.attacker_name }),
-      action: { kind: 'open-window', windowId: 'combat' },
+      action: attacker
+        ? { kind: 'focus-contact', shipId: attacker.id }
+        : { kind: 'open-window', windowId: 'combat' },
       urgent: true,
     });
   }
@@ -217,7 +221,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       badge: null,
       title: t('alert.idle_factory_title'),
       desc: t('alert.idle_factory_desc'),
-      action: { kind: 'open-ship', subTab: 'factory' },
+      action: { kind: 'open-ship', openBlueprints: true },
       urgent: false,
     });
   }
@@ -233,7 +237,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       badge: String(s.inventory.length),
       title: t('alert.cargo_ready_title'),
       desc: t('alert.cargo_ready_desc', { count: s.inventory.length }),
-      action: { kind: 'open-ship', subTab: 'modules' },
+      action: { kind: 'open-ship' },
       urgent: false,
     });
   }
@@ -263,7 +267,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
           name: closest.name,
           dist: Math.round(closestDist),
         }),
-        action: { kind: 'open-window', windowId: 'combat' },
+        action: { kind: 'focus-contact', shipId: closest.id },
         urgent: closestDist < 1100,
       });
     } else {
@@ -275,7 +279,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
         badge: String(view.contacts.length),
         title: t('alert.contact_distant_title'),
         desc: t('alert.contact_distant_desc', { count: view.contacts.length }),
-        action: { kind: 'open-window', windowId: 'combat' },
+        action: { kind: 'focus-contact', shipId: closest.id },
         urgent: false,
       });
     }
@@ -355,7 +359,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       badge: null,
       title: t('alert.module_done_title'),
       desc: tBlueprint(recentModule.blueprint),
-      action: { kind: 'open-ship', subTab: 'modules' },
+      action: { kind: 'open-ship' },
       urgent: false,
     });
   }

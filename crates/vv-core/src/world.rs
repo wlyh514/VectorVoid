@@ -14,7 +14,7 @@ pub const MAX_PULSAR_COUNT: usize = 8;
 pub const MIN_GATE_COUNT: usize = 1;
 pub const MAX_GATE_COUNT: usize = 8;
 pub const MAX_WALL_CLOSE_SPEED: f64 = 30.0;
-pub const DEFAULT_YEARS_PER_SECOND: f64 = 1.0;
+pub const DEFAULT_YEARS_PER_SECOND: f64 = 0.5;
 pub const MIN_YEARS_PER_SECOND: f64 = 0.1;
 pub const MAX_YEARS_PER_SECOND: f64 = 8.0;
 
@@ -40,7 +40,7 @@ impl Default for GalaxyConfig {
             star_density: 1.0,
             planet_rarity: 1.0,
             pulsar_count: 3,
-            gate_count: 4,
+            gate_count: 1,
             wall_close_speed: WALL_CLOSE_SPEED,
         }
     }

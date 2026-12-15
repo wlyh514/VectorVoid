@@ -196,7 +196,7 @@
               </section>
               <section class="guide-section">
                 <h3 class="row-title-with-icon"><span data-ti="sparkles" data-ti-size="14" data-ti-color="#b38cf7"></span><span data-i18n="guide.resources_title">Resources &amp; Pulsars</span></h3>
-                <p data-i18n="guide.resources_body"></p>
+                <p id="guide-resources-body"></p>
               </section>
               <section class="guide-section">
                 <h3 class="row-title-with-icon"><span data-ti="compass" data-ti-size="14" data-ti-color="#4fd1c5"></span><span data-i18n="guide.controls_title">Controls</span></h3>
@@ -237,7 +237,7 @@
             </label>
             <label class="field">
               <span data-i18n="kernel.ai_count">AI civilizations</span>
-              <input id="cfg-ai" type="number" min="1" max="30" value="5" />
+              <input id="cfg-ai" type="number" min="1" max="30" value="12" />
             </label>
             <label class="field">
               <span data-i18n="kernel.seed">Galaxy seed</span>
@@ -258,9 +258,9 @@
             <label class="field">
               <span class="field-head">
                 <span data-i18n="kernel.years_per_sec">Game speed (yr/s)</span>
-                <strong class="mono-val" id="cfg-yps-val">1.0 yr/s</strong>
+                <strong class="mono-val" id="cfg-yps-val">0.5 yr/s</strong>
               </span>
-              <input id="cfg-yps" type="number" min="0.1" max="8" step="0.1" value="1.0" />
+              <input id="cfg-yps" type="number" min="0.1" max="8" step="0.1" value="0.5" />
             </label>
           </div>
 
@@ -288,7 +288,7 @@
             </label>
             <label class="field">
               <span data-i18n="kernel.gate_count">Warp gates</span>
-              <input id="cfg-gates" type="number" min="1" max="8" step="1" value="4" />
+              <input id="cfg-gates" type="number" min="1" max="8" step="1" value="1" />
             </label>
             <label class="field">
               <span data-i18n="kernel.wall_speed">Wall speed (km/s)</span>

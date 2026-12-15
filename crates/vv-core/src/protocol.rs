@@ -21,7 +21,7 @@ fn default_pulsar_count() -> usize {
     3
 }
 fn default_gate_count() -> usize {
-    4
+    1
 }
 fn default_wall_close_speed() -> f64 {
     WALL_CLOSE_SPEED
@@ -71,12 +71,12 @@ impl Default for MatchConfig {
             seed: 42071,
             player_name: "Vanguard".to_string(),
             player_color: "#74e2f2".to_string(),
-            ai_count: 5,
+            ai_count: 12,
             map_half_size: MAP_HALF_SIZE,
             star_density: 1.0,
             planet_rarity: 1.0,
             pulsar_count: 3,
-            gate_count: 4,
+            gate_count: 1,
             wall_close_speed: WALL_CLOSE_SPEED,
             years_per_second: DEFAULT_YEARS_PER_SECOND,
         }

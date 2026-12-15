@@ -35,9 +35,17 @@ body,
 }
 
 .sb-window-frame {
-  position: static !important;
+  position: relative !important;
   height: 760px;
   max-height: 760px;
+}
+
+@media (max-width: 720px) {
+  .sb-window-frame.cmd-window-ship,
+  .sb-window-frame.cmd-window-factory {
+    height: 620px;
+    max-height: 620px;
+  }
 }
 
 .sb-window-frame.cmd-window-tech {

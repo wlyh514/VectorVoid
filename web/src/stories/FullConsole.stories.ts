@@ -10,7 +10,6 @@ import {
   renderContextInspector,
   type BlueprintFilter,
   type PanelUiState,
-  type ShipSubTab,
   type TechSubTab,
   type WindowId,
 } from '../ui/panels.ts';
@@ -32,11 +31,11 @@ const meta: Meta<ConsoleStoryArgs> = {
   argTypes: {
     initialWindow: {
       control: 'select',
-      options: ['none', 'resources', 'ship', 'tech', 'nav', 'combat', 'log'],
+      options: ['none', 'resources', 'ship', 'factory', 'tech', 'nav', 'combat'],
     },
     secondaryWindow: {
       control: 'select',
-      options: ['none', 'resources', 'ship', 'tech', 'nav', 'combat', 'log'],
+      options: ['none', 'resources', 'ship', 'factory', 'tech', 'nav', 'combat'],
     },
     galaxyOverview: { control: 'boolean' },
     showVectors: { control: 'boolean' },
@@ -55,12 +54,11 @@ const meta: Meta<ConsoleStoryArgs> = {
     const view = createMockPlayerView({ lowFuel: args.lowFuel, incomingAttack: true });
     const s = view.self_ship;
     let uiState: PanelUiState = {
-      selectedSlot: null,
       resourceFocus: args.lowFuel ? 'fuel' : 'all',
       resourceHorizon: 120,
-      shipSubTab: 'factory',
       blueprintFilter: 'all',
       techSubTab: 'research',
+      shipBpDrawerOpen: false,
     };
     let selection: ChartSelection = { kind: 'gate', gateId: 0 };
 
@@ -201,8 +199,14 @@ const meta: Meta<ConsoleStoryArgs> = {
         uiState = { ...uiState, resourceFocus: action.focus };
         winMgr.open('resources');
       } else if (action.kind === 'open-ship') {
-        uiState = { ...uiState, shipSubTab: action.subTab };
-        winMgr.open('ship');
+        uiState = { ...uiState, shipBpDrawerOpen: false };
+        winMgr.open(action.openBlueprints && window.innerWidth <= 720 ? 'factory' : 'ship');
+      } else if (action.kind === 'focus-contact') {
+        const contact = view.contacts.find((c) => c.id === action.shipId);
+        if (contact) {
+          selection = { kind: 'contact', shipId: contact.id };
+          renderContextInspector(inspector, selection, view, MOCK_CATALOG);
+        }
       } else if (action.kind === 'inspect-gate') {
         selection = { kind: 'gate', gateId: action.gateId };
         renderContextInspector(inspector, selection, view, MOCK_CATALOG);
@@ -218,11 +222,6 @@ const meta: Meta<ConsoleStoryArgs> = {
       getView: () => view,
       callbacks: {
         send() {},
-        selectSlot(i) {
-          uiState = { ...uiState, selectedSlot: i };
-          refresh();
-        },
-        getSelectedSlot: () => uiState.selectedSlot,
         clearSelection() {},
         setResourceFocus(focus: ResourceFocus) {
           uiState = { ...uiState, resourceFocus: focus };
@@ -232,16 +231,16 @@ const meta: Meta<ConsoleStoryArgs> = {
           uiState = { ...uiState, resourceHorizon: horizon };
           refresh();
         },
-        setShipSubTab(subTab: ShipSubTab) {
-          uiState = { ...uiState, shipSubTab: subTab };
-          refresh();
-        },
         setBlueprintFilter(filter: BlueprintFilter) {
           uiState = { ...uiState, blueprintFilter: filter };
           refresh();
         },
         setTechSubTab(subTab: TechSubTab) {
           uiState = { ...uiState, techSubTab: subTab };
+          refresh();
+        },
+        setShipBpDrawerOpen(open: boolean) {
+          uiState = { ...uiState, shipBpDrawerOpen: open };
           refresh();
         },
       },
@@ -267,8 +266,6 @@ const meta: Meta<ConsoleStoryArgs> = {
 
     bindPanelActions(inspector, () => view, {
       send() {},
-      selectSlot() {},
-      getSelectedSlot: () => uiState.selectedSlot,
       clearSelection() {
         selection = { kind: 'none' };
         renderContextInspector(inspector, selection, view, MOCK_CATALOG);
