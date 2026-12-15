@@ -11,7 +11,6 @@ export type AlertTone = 'danger' | 'warn' | 'info' | 'pulsar' | 'good';
 export type AlertAction =
   | { readonly kind: 'open-window'; readonly windowId: WindowId }
   | { readonly kind: 'open-resources'; readonly focus: ResourceFocus }
-  | { readonly kind: 'open-ship'; readonly openBlueprints?: boolean }
   | { readonly kind: 'inspect-gate'; readonly gateId: number }
   | { readonly kind: 'focus-contact'; readonly shipId: number }
   | { readonly kind: 'open-nav-center' };
@@ -221,7 +220,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       badge: null,
       title: t('alert.idle_factory_title'),
       desc: t('alert.idle_factory_desc'),
-      action: { kind: 'open-ship', openBlueprints: true },
+      action: { kind: 'open-window', windowId: 'factory' },
       urgent: false,
     });
   }
@@ -237,7 +236,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       badge: String(s.inventory.length),
       title: t('alert.cargo_ready_title'),
       desc: t('alert.cargo_ready_desc', { count: s.inventory.length }),
-      action: { kind: 'open-ship' },
+      action: { kind: 'open-window', windowId: 'ship' },
       urgent: false,
     });
   }
@@ -359,7 +358,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       badge: null,
       title: t('alert.module_done_title'),
       desc: tBlueprint(recentModule.blueprint),
-      action: { kind: 'open-ship' },
+      action: { kind: 'open-window', windowId: 'ship' },
       urgent: false,
     });
   }

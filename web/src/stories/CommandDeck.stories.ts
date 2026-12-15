@@ -16,7 +16,6 @@ import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
 
 interface WindowStoryArgs {
   windowId: WindowId;
-  shipBpDrawerOpen: boolean;
   techSubTab: TechSubTab;
   resourceFocus: ResourceFocus;
   resourceHorizon: ProjectionHorizon;
@@ -124,7 +123,6 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
     resourceHorizon: args.resourceHorizon,
     blueprintFilter: 'all',
     techSubTab: args.techSubTab,
-    shipBpDrawerOpen: args.shipBpDrawerOpen,
   };
 
   const stage = document.createElement('div');
@@ -217,10 +215,6 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
       uiState = { ...uiState, techSubTab: subTab };
       rerender();
     },
-    setShipBpDrawerOpen(open: boolean) {
-      uiState = { ...uiState, shipBpDrawerOpen: open };
-      rerender();
-    },
   });
 
   syncHeader();
@@ -232,7 +226,6 @@ const meta: Meta<WindowStoryArgs> = {
   title: 'UI/Command Windows',
   argTypes: {
     windowId: { control: 'select', options: ['resources', 'ship', 'factory', 'tech', 'nav', 'combat'] },
-    shipBpDrawerOpen: { control: 'boolean' },
     techSubTab: { control: 'select', options: ['research', 'completed'] },
     resourceFocus: { control: 'select', options: ['all', 'fuel', 'biomass', 'mineral', 'population'] },
     resourceHorizon: { control: 'select', options: [60, 120, 300] },
@@ -243,7 +236,6 @@ const meta: Meta<WindowStoryArgs> = {
   },
   args: {
     windowId: 'resources',
-    shipBpDrawerOpen: false,
     techSubTab: 'research',
     resourceFocus: 'all',
     resourceHorizon: 120,
@@ -265,13 +257,9 @@ export const ResourcesFuelDeficit: Story = {
 export const ResourcesBiomassFocus: Story = {
   args: { windowId: 'resources', resourceFocus: 'biomass', resourceHorizon: 120 },
 };
-export const ShipWindow: Story = { args: { windowId: 'ship', shipBpDrawerOpen: false } };
+export const ShipWindow: Story = { args: { windowId: 'ship' } };
 export const FactoryMobilePanel: Story = {
-  args: { windowId: 'factory', shipBpDrawerOpen: false },
-  globals: { viewport: { value: 'mobile1', isRotated: false } },
-};
-export const FactoryMobileBlueprintsDrawer: Story = {
-  args: { windowId: 'factory', shipBpDrawerOpen: true },
+  args: { windowId: 'factory' },
   globals: { viewport: { value: 'mobile1', isRotated: false } },
 };
 export const ShipBiomassDepleted: Story = { args: { windowId: 'ship', biomassDepleted: true } };

@@ -58,7 +58,6 @@ const meta: Meta<ConsoleStoryArgs> = {
       resourceHorizon: 120,
       blueprintFilter: 'all',
       techSubTab: 'research',
-      shipBpDrawerOpen: false,
     };
     let selection: ChartSelection = { kind: 'gate', gateId: 0 };
 
@@ -198,9 +197,6 @@ const meta: Meta<ConsoleStoryArgs> = {
       else if (action.kind === 'open-resources') {
         uiState = { ...uiState, resourceFocus: action.focus };
         winMgr.open('resources');
-      } else if (action.kind === 'open-ship') {
-        uiState = { ...uiState, shipBpDrawerOpen: false };
-        winMgr.open(action.openBlueprints && window.innerWidth <= 720 ? 'factory' : 'ship');
       } else if (action.kind === 'focus-contact') {
         const contact = view.contacts.find((c) => c.id === action.shipId);
         if (contact) {
@@ -237,10 +233,6 @@ const meta: Meta<ConsoleStoryArgs> = {
         },
         setTechSubTab(subTab: TechSubTab) {
           uiState = { ...uiState, techSubTab: subTab };
-          refresh();
-        },
-        setShipBpDrawerOpen(open: boolean) {
-          uiState = { ...uiState, shipBpDrawerOpen: open };
           refresh();
         },
       },

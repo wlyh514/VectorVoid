@@ -48,7 +48,6 @@ export interface PanelUiState {
   readonly resourceHorizon: ProjectionHorizon;
   readonly blueprintFilter?: BlueprintFilter;
   readonly techSubTab?: TechSubTab;
-  readonly shipBpDrawerOpen?: boolean;
 }
 
 export interface PanelCallbacks {
@@ -59,7 +58,6 @@ export interface PanelCallbacks {
   setResourceHorizon?: (horizon: ProjectionHorizon) => void;
   setBlueprintFilter?: (filter: BlueprintFilter) => void;
   setTechSubTab?: (tab: TechSubTab) => void;
-  setShipBpDrawerOpen?: (open: boolean) => void;
 }
 
 const FACILITY_CATEGORY_ORDER: readonly FacilityCategory[] = [
@@ -268,7 +266,7 @@ function buildFactoryMarkup(
             factoryWorkRate > 0.02 && ship.resources.fuel > 0.1
               ? t('ship.queue_eta', { dur: formatDurationYears(remWork / factoryWorkRate) })
               : t('ship.queue_stalled');
-          return `<div class="queue-active-card is-compact" style="--slot-accent:${accent}" data-key="queue-0-${bp}">
+          return `<button type="button" class="queue-active-card is-compact is-clickable" style="--slot-accent:${accent}" data-key="queue-0-${bp}" data-action="cancel-queue" data-index="0" title="${esc(t('ship.click_to_cancel'))}" aria-label="${esc(`${t('ship.factory_cancel')}: ${tBlueprint(bp)}`)}">
             <div class="queue-active-main">
               <div class="queue-active-head">
                 <span class="row-title-with-icon queue-active-title">
@@ -276,9 +274,6 @@ function buildFactoryMarkup(
                   <strong>${esc(tBlueprint(bp))}</strong>
                   <span class="tier-tag">T${spec.tier}</span>
                 </span>
-                <button type="button" class="icon-chip-btn" data-action="cancel-queue" data-index="0" title="${esc(t('ship.factory_cancel'))}" aria-label="${esc(t('ship.factory_cancel'))}">
-                  ${ti('circle-x', { size: 13 })}
-                </button>
               </div>
               <div class="queue-active-meta">
                 <span class="mono-val">${activeBuildPct}%</span>
@@ -288,15 +283,12 @@ function buildFactoryMarkup(
                 <span style="width:${activeBuildPct}%;background:${accent}"></span>
               </div>
             </div>
-          </div>`;
+          </button>`;
         }
-        return `<div class="queue-row is-compact" style="--slot-accent:${accent}" data-key="queue-${idx}-${bp}">
+        return `<button type="button" class="queue-row is-compact is-clickable" style="--slot-accent:${accent}" data-key="queue-${idx}-${bp}" data-action="cancel-queue" data-index="${idx}" title="${esc(t('ship.click_to_cancel'))}" aria-label="${esc(`${t('ship.factory_cancel')}: ${tBlueprint(bp)}`)}">
           <span class="slot-idx">${idx + 1}</span>
           <span class="row-title-with-icon route-label">${ti(facilityIconName(kind), { size: 13, color: accent })}<span>${esc(tBlueprint(bp))}</span></span>
-          <button type="button" class="icon-chip-btn" data-action="cancel-queue" data-index="${idx}" title="${esc(t('ship.factory_cancel'))}" aria-label="${esc(t('ship.factory_cancel'))}">
-            ${ti('circle-x', { size: 13 })}
-          </button>
-        </div>`;
+        </button>`;
       })
       .join('');
     queueHtml = `<div class="queue-list" data-key="queue-list">${itemsHtml}</div>`;
@@ -356,21 +348,17 @@ function buildFactoryMarkup(
           .map((st) => `<span class="stat-pill">${esc(st)}</span>`)
           .join('');
 
-        return `<div class="bp-card" style="--slot-accent:${accent}" data-key="${keyPrefix}-${bp.id}">
+        return `<button type="button" class="bp-card is-selectable" style="--slot-accent:${accent}" data-key="${keyPrefix}-${bp.id}" data-action="queue-bp" data-bp="${bp.id}" ${!affordable || queueFull ? 'disabled' : ''} title="${esc(t('ship.click_to_build'))}">
           <div class="bp-card-head">
             <div class="bp-card-title">
               ${ti(facilityIconName(bp.kind), { size: 14, color: accent })}
               <span class="bp-card-name">${esc(tBlueprint(bp.id))}</span>
               <span class="tier-tag">T${bp.tier}</span>
             </div>
-            <button type="button" class="btn-sm primary icon-inline-btn bp-build-btn" data-action="queue-bp" data-bp="${bp.id}" ${!affordable || queueFull ? 'disabled' : ''} title="${esc(t('ship.factory_build'))}">
-              ${ti('circle-plus', { size: 12, color: '#4fd1c5' })}
-              <span>${esc(t('ship.factory_build'))}</span>
-            </button>
           </div>
           ${statsHtml ? `<div class="bp-stats">${statsHtml}</div>` : ''}
           <div class="bp-meta cost-row">${costParts.join('')}</div>
-        </div>`;
+        </button>`;
       })
       .join('');
 
@@ -391,7 +379,6 @@ export function renderDrawerPanel(
 ): void {
   const bpFilter: BlueprintFilter = uiState.blueprintFilter ?? 'all';
   const techSubTab: TechSubTab = uiState.techSubTab ?? 'research';
-  const shipBpDrawerOpen = uiState.shipBpDrawerOpen ?? false;
   const ship = view.self_ship;
 
   if (tab === 'resources') {
@@ -403,32 +390,10 @@ export function renderDrawerPanel(
   }
 
   /* =========================================================
-     MOBILE FACTORY & BUILD QUEUE PANEL (Dedicated mobile panel + 2nd-level blueprints drawer)
+     MOBILE FACTORY & BUILD QUEUE PANEL (Mirrors Tech Panel: Queue on top + Available Options below)
      ========================================================= */
   if (tab === 'factory') {
     const factory = buildFactoryMarkup(ship, catalog, bpFilter);
-    const mobileDrawerHtml = shipBpDrawerOpen
-      ? `<div class="ship-mobile-bp-drawer" data-key="ship-mobile-bp-drawer" role="dialog" aria-label="${esc(t('ship.available_blueprints'))}">
-          <div class="ship-bp-drawer-scrim" data-action="close-bp-drawer"></div>
-          <div class="ship-bp-drawer-sheet">
-            <header class="ship-bp-drawer-head">
-              <div class="ship-bp-drawer-title">
-                ${ti('tool', { size: 14, color: '#df9b74' })}
-                <h3>${esc(t('ship.available_blueprints'))}</h3>
-                <span class="meta-pill cyan">${ship.factory_queue.length}/8</span>
-              </div>
-              <button type="button" class="btn-sm icon-inline-btn" data-action="close-bp-drawer" aria-label="${esc(t('ship.back_to_ship'))}">
-                ${ti('circle-x', { size: 13, color: '#9ab0c9' })}
-                <span>${esc(t('ship.back_to_ship'))}</span>
-              </button>
-            </header>
-            <div class="res-filter-bar ship-bp-drawer-filters">${factory.bpFilterHtml}</div>
-            <div class="bp-list ship-bp-drawer-list" data-key="bp-drawer-list">
-              ${factory.renderBlueprintCardsHtml('bp-mob')}
-            </div>
-          </div>
-        </div>`
-      : '';
 
     patchHtml(
       container,
@@ -440,13 +405,19 @@ export function renderDrawerPanel(
             <span class="mono-val">${ship.factory_queue.length}/8</span>
           </div>
           ${factory.queueHtml}
-          <button type="button" class="btn-sm primary icon-inline-btn ship-mobile-bp-trigger" data-action="open-bp-drawer">
-            ${ti('circle-plus', { size: 14, color: '#4fd1c5' })}
-            <span>${esc(t('ship.open_blueprints', { count: factory.unlockedCount }))}</span>
-          </button>
+        </section>
+
+        <section class="tech-options-panel factory-options-panel" data-key="factory-options-panel">
+          <div class="block-head">
+            <h3>${esc(t('ship.available_blueprints'))}</h3>
+            <span class="meta-pill">${factory.unlockedCount}</span>
+          </div>
+          <div class="res-filter-bar ship-bp-filters">${factory.bpFilterHtml}</div>
+          <div class="bp-list" data-key="bp-mobile-list">
+            ${factory.renderBlueprintCardsHtml('bp-mob')}
+          </div>
         </section>
       </div>
-      ${mobileDrawerHtml}
     `,
     );
     return;
@@ -1495,14 +1466,6 @@ export function bindPanelActions(
         const emptyIdx = view.self_ship.slots.findIndex((s) => s.state === 'empty');
         if (emptyIdx < 0) return;
         cb.send({ type: 'equip_module', slot_index: emptyIdx, item_id: itemId });
-        break;
-      }
-      case 'open-bp-drawer': {
-        cb.setShipBpDrawerOpen?.(true);
-        break;
-      }
-      case 'close-bp-drawer': {
-        cb.setShipBpDrawerOpen?.(false);
         break;
       }
       case 'queue-bp': {

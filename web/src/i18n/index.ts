@@ -209,9 +209,9 @@ const en = {
   'ship.slots_free': '{count} free',
   'ship.slots_full': 'All slots full',
   'ship.slots_empty': 'No facilities installed. Equip a module from cargo or build one.',
-  'ship.open_blueprints': 'Build options ({count})',
   'ship.available_blueprints': 'Available modules',
-  'ship.back_to_ship': 'Back',
+  'ship.click_to_build': 'Click to add to build queue',
+  'ship.click_to_cancel': 'Click to cancel',
 
   'tech.title': 'Research ({active}/{max} slots)',
   'tech.subtab_research': 'Research',
@@ -662,9 +662,9 @@ const zhCN: Record<MessageKey, string> = {
   'ship.slots_free': '{count} 空闲',
   'ship.slots_full': '槽位已满',
   'ship.slots_empty': '尚未安装设施。请从货舱装配或制造新模块。',
-  'ship.open_blueprints': '可制造模块 ({count})',
   'ship.available_blueprints': '可制造模块',
-  'ship.back_to_ship': '返回',
+  'ship.click_to_build': '点击加入制造队列',
+  'ship.click_to_cancel': '点击取消制造',
 
   'tech.title': '科研项目 ({active}/{max} 并发)',
   'tech.subtab_research': '研发项目',

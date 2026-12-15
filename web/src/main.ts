@@ -120,7 +120,6 @@ let resourceFocus: ResourceFocus = 'all';
 let resourceHorizon: ProjectionHorizon = 120;
 let blueprintFilter: BlueprintFilter = 'all';
 let techSubTab: TechSubTab = 'research';
-let shipBpDrawerOpen = false;
 let selection: ChartSelection = { kind: 'none' };
 let briefingOpen = true;
 let hoverSelection: ChartSelection = { kind: 'none' };
@@ -143,7 +142,6 @@ function getUiState(): PanelUiState {
     resourceHorizon,
     blueprintFilter,
     techSubTab,
-    shipBpDrawerOpen,
   };
 }
 
@@ -203,10 +201,6 @@ const panelCallbacks = {
     techSubTab = tab;
     forceRefreshPanels();
   },
-  setShipBpDrawerOpen(open: boolean) {
-    shipBpDrawerOpen = open;
-    forceRefreshPanels();
-  },
 };
 
 function syncClientScreen(): void {
@@ -243,15 +237,6 @@ const alertTray = createAlertTray(alertTrayEl, (action: AlertAction) => {
     case 'open-resources':
       resourceFocus = action.focus;
       winMgr.open('resources');
-      break;
-    case 'open-ship':
-      if (action.openBlueprints && window.innerWidth <= 720) {
-        shipBpDrawerOpen = false;
-        winMgr.open('factory');
-      } else {
-        shipBpDrawerOpen = false;
-        winMgr.open('ship');
-      }
       break;
     case 'open-nav-center':
       chart.centerOnShip();
@@ -310,7 +295,6 @@ const winMgr = createWindowManager({
     activePanelPointer = active;
   },
   onLayoutChange: () => {
-    if (!winMgr.isOpen('factory')) shipBpDrawerOpen = false;
     forceRefreshPanels();
   },
 });
@@ -683,7 +667,6 @@ function clearSession(): void {
   lastHudView = null;
   selection = { kind: 'none' };
   briefingOpen = true;
-  shipBpDrawerOpen = false;
   alertTray.resetDismissed();
   chart.resetFog();
   activePanelPointer = false;
@@ -1064,9 +1047,6 @@ window.addEventListener('keydown', (e) => {
         clientScreen = { phase: 'game' };
         syncClientScreen();
       }
-    } else if (shipBpDrawerOpen && winMgr.isOpen('factory')) {
-      shipBpDrawerOpen = false;
-      forceRefreshPanels();
     } else if (!winMgr.closeTopmost() && (briefingOpen || selection.kind !== 'none')) {
       panelCallbacks.clearSelection();
     }
