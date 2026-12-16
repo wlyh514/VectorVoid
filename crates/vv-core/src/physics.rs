@@ -758,7 +758,7 @@ fn step_locked_state(
             bearing,
             fuel_per_sec,
         } => {
-            let Some(dyn_targets) = targets else {
+            let Some(dyn_targets) = targets.filter(|t| t.allow_follow_lock) else {
                 nav.enter_autopilot();
                 return None;
             };
@@ -841,6 +841,7 @@ fn step_locked_state(
 /// Optional external positions needed when autopilot targets a dynamic entity.
 pub struct DynamicTargets<'a> {
     pub ships: &'a [ShipPhysics],
+    pub allow_follow_lock: bool,
     pub last_seen_ships: &'a [Option<Vec2>],
     pub debris_positions: &'a [(u32, Vec2, Vec2)],
 }
@@ -1381,7 +1382,7 @@ fn step_ship_physics_known(
                     stand_off,
                 } => {
                     if remaining_fuel > 0.05 {
-                        if let Some(dyn_targets) = targets {
+                        if let Some(dyn_targets) = targets.filter(|t| t.allow_follow_lock) {
                             let idx = target_id as usize;
                             if let Some(target_ship) = dyn_targets.ships.get(idx) {
                                 if target_ship.alive && !target_ship.extracted {

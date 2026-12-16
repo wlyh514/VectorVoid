@@ -411,6 +411,8 @@ fn plan_navigation(
         };
         let targets = DynamicTargets {
             ships,
+            // A pilot cannot see other ships' routes to predict a follow cycle.
+            allow_follow_lock: true,
             last_seen_ships: &intel.last_seen_ships,
             debris_positions: debris.as_slice(),
         };

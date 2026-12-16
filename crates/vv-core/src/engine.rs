@@ -98,6 +98,7 @@ pub struct GameWorld {
     // Reusable scratch buffers to avoid allocations in hot loops.
     ai_cmd_buf: Vec<Command>,
     debris_pos_buf: Vec<(u32, Vec2, Vec2)>,
+    physics_snapshot: Vec<ShipPhysics>,
 }
 
 impl GameWorld {
@@ -145,6 +146,7 @@ impl GameWorld {
             debris: Vec::new(),
             ai_cmd_buf: Vec::with_capacity(16),
             debris_pos_buf: Vec::with_capacity(16),
+            physics_snapshot: Vec::with_capacity(total_ships),
         };
 
         // Spawn human player as ShipId 0.
@@ -571,6 +573,44 @@ impl GameWorld {
         }
     }
 
+    // A closed loop has no independent position to anchor a fixed-offset formation.
+    // Its members can still rendezvous using ordinary thrust. Ignore inactive routes.
+    fn cyclic_followers(&self) -> [bool; MAX_AI_COUNT + 1] {
+        let next = |i: usize| {
+            let nav = &self.navs[i];
+            if !matches!(nav.mode, NavMode::Autopilot | NavMode::Following)
+                || !self.physics[i].alive || self.physics[i].extracted
+            {
+                return None;
+            }
+            let RouteStop::FollowShip { target_id, .. } = nav.route.first()? else {
+                return None;
+            };
+            let j = *target_id as usize;
+            let seen = self.intels[i].last_seen_ships.get(j)?.as_ref()?;
+            (seen.dist_sq(self.physics.get(j)?.pos) < 1.0).then_some(j)
+        };
+        let mut visited_from = [usize::MAX; MAX_AI_COUNT + 1];
+        let mut cyclic = [false; MAX_AI_COUNT + 1];
+        for start in 0..self.navs.len() {
+            let mut i = start;
+            while visited_from[i] == usize::MAX {
+                visited_from[i] = start;
+                let Some(target) = next(i) else { break };
+                i = target;
+                if visited_from[i] == start {
+                    // Mark only the loop, not a one-way follower leading into it.
+                    while !cyclic[i] {
+                        cyclic[i] = true;
+                        i = next(i).expect("every cycle member has a follow target");
+                    }
+                    break;
+                }
+            }
+        }
+        cyclic
+    }
+
     fn step_one_tick(&mut self) {
         let dt = SIM_DT;
         self.tick += 1;
@@ -596,27 +636,31 @@ impl GameWorld {
         // Step non-Following ships first so ships in locked Following state read their
         // target's exact current-tick position & velocity with zero 1-tick lag.
         let ship_count = self.metas.len();
-        let mut snap_physics: Vec<ShipPhysics> = Vec::with_capacity(ship_count);
-        snap_physics.extend_from_slice(&self.physics);
+        let cyclic = self.cyclic_followers();
+        let mut deferred = [false; MAX_AI_COUNT + 1];
 
         for pass in 0..2 {
-            if pass == 1 {
-                snap_physics.clear();
-                snap_physics.extend_from_slice(&self.physics);
+            if pass == 1 && !deferred[..ship_count].contains(&true) {
+                break;
             }
+            self.physics_snapshot.clear();
+            self.physics_snapshot.extend_from_slice(&self.physics);
             for i in 0..ship_count {
                 if !self.physics[i].alive || self.physics[i].extracted {
                     continue;
                 }
-                let is_following = self.navs[i].mode == NavMode::Following;
-                if (pass == 0 && is_following) || (pass == 1 && !is_following) {
+                if pass == 0 {
+                    deferred[i] = self.navs[i].mode == NavMode::Following && !cyclic[i];
+                }
+                if deferred[i] != (pass == 1) {
                     continue;
                 }
                 let fuel = self.economies[i].resources.fuel;
                 let fuel_eff = self.techs[i].fuel_efficiency_mult();
                 let solar_mult = self.techs[i].solar_refuel_mult();
                 let targets = DynamicTargets {
-                    ships: &snap_physics,
+                    ships: &self.physics_snapshot,
+                    allow_follow_lock: !cyclic[i],
                     last_seen_ships: &self.intels[i].last_seen_ships,
                     debris_positions: &self.debris_pos_buf,
                 };
@@ -1690,6 +1734,7 @@ impl GameWorld {
                 self.debris.iter().map(|d| (d.id, d.pos, d.vel)).collect();
             let dyn_targets = DynamicTargets {
                 ships: &self.physics,
+                allow_follow_lock: !self.cyclic_followers()[idx],
                 last_seen_ships: &intel.last_seen_ships,
                 debris_positions: &debris_pairs,
             };
@@ -2376,6 +2421,46 @@ mod tests {
             let dist = w.physics[0].pos.dist(w.physics[1].pos);
             assert!((dist - 180.0).abs() < 1e-3);
         }
+    }
+
+    #[test]
+    fn mutual_follow_moves_continuously_and_can_return_to_one_way_follow() {
+        let mut w = GameWorld::new(MatchConfig { ai_count: 1, ..MatchConfig::default() });
+        let velocity = Vec2::new(0.0, 12.0);
+        for (i, stand_off) in [360.0, 320.0].into_iter().enumerate() {
+            w.metas[i].personality = None;
+            w.combats[i].auto_engage = false;
+            w.physics[i].pos = Vec2::new(i as f64 * 340.0, 0.0);
+            w.physics[i].vel = velocity;
+            w.apply_command(i as ShipId, Command::SetRoute {
+                stops: vec![RouteStop::FollowShip { target_id: (1 - i) as ShipId, stand_off }],
+            });
+        }
+        w.update_intel();
+        for _ in 0..120 {
+            let before = [w.physics[0], w.physics[1]];
+            w.step_ticks(1);
+            for (i, prev) in before.iter().enumerate() {
+                let ship = &w.physics[i];
+                let expected = prev.pos + (prev.vel + ship.vel) * (0.5 * SIM_DT);
+                let jump = ship.pos.dist(expected);
+                assert!(jump < 1e-6, "ship {i} jumped {jump} units on tick {}", w.tick);
+                assert!(!w.navs[i].route.is_empty());
+            }
+        }
+
+        // Manual override leaves the saved follow route in place, but breaks the cycle.
+        w.apply_command(0, Command::CutThrust);
+        for _ in 0..300 {
+            let prev = w.physics[1];
+            w.step_ticks(1);
+            let expected = prev.pos + (prev.vel + w.physics[1].vel) * (0.5 * SIM_DT);
+            assert!(w.physics[1].pos.dist(expected) < 1e-6, "double step on lock acquisition");
+            if w.navs[1].mode == NavMode::Following {
+                break;
+            }
+        }
+        assert_eq!(w.navs[1].mode, NavMode::Following);
     }
 
     #[test]
