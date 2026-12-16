@@ -31,6 +31,7 @@ import type {
   StarStyle,
   StaticCatalog,
   Vec2,
+  ViewHistory,
 } from '../protocol.ts';
 import {
   getIconPathStrings,
@@ -68,12 +69,14 @@ export interface ChartDrawOptions {
   readonly hover?: ChartSelection;
   readonly showWeaponRanges?: boolean;
   readonly showTraces?: boolean;
+  readonly revealMap?: boolean;
 }
 
 export interface ChartController {
   resize(): void;
   resetFog(): void;
-  syncTrace(view: PlayerView): void;
+  hydrateHistory(view: PlayerView, history: ViewHistory, revealMap: boolean): void;
+  syncTrace(view: PlayerView, revealMap?: boolean): void;
   getTraceMemory(): MovementTraceMemory;
   draw(
     view: PlayerView,
@@ -529,11 +532,22 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   function resetFog(): void {
     fog.reset();
     traceMemory.reset();
+    lastShipId = -1;
   }
 
-  function syncTrace(view: PlayerView): void {
+  function hydrateHistory(view: PlayerView, history: ViewHistory, revealMap: boolean): void {
     lastMapHalf = view.map_half_size;
-    traceMemory.sync(view);
+    traceMemory.hydrate(view, history.traces, revealMap);
+    if (revealMap) {
+      fog.reset();
+    } else {
+      fog.hydrate(view, history.fog_stamps);
+    }
+  }
+
+  function syncTrace(view: PlayerView, revealMap = false): void {
+    lastMapHalf = view.map_half_size;
+    traceMemory.sync(view, revealMap);
   }
 
   function paintStarBeaconsAboveFog(
@@ -1457,17 +1471,18 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     if (selfHitFlash > 0) selfHitFlash = Math.max(0, selfHitFlash - dt * 2.2);
 
     // Always record historical traces (even when overlay toggle is off) so enabling it reveals full history.
-    traceMemory.sync(view);
+    traceMemory.sync(view, Boolean(opts.revealMap));
 
     if (followShip) {
       cameraX = ship.pos.x;
       cameraY = ship.pos.y;
     }
 
-    fog.sync(view);
-
     paintBackground();
-    fog.paintFovIllumination(ctx, view, sx, sy, zoom, width, height);
+    if (!opts.revealMap) {
+      fog.sync(view);
+      fog.paintFovIllumination(ctx, view, sx, sy, zoom, width, height);
+    }
 
     // Pre-classify star visibility for this frame (unexplored / explored / fov)
     const starFogStates: FogState[] = new Array(view.stars.length);
@@ -1475,7 +1490,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     // 1. Stars + orbital rings + coronas (drawn under fog so explored/unexplored dim naturally)
     for (let i = 0; i < view.stars.length; i++) {
       const star = view.stars[i]!;
-      const state = fog.classifyPoint(star.pos.x, star.pos.y, view);
+      const state = opts.revealMap ? 'fov' : fog.classifyPoint(star.pos.x, star.pos.y, view);
       starFogStates[i] = state;
 
       const x = sx(star.pos.x);
@@ -1624,8 +1639,10 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     }
 
     // 3. RTS Fog of War overlay (unexplored shroud -> explored veil -> clear live FOV)
-    fog.paintOverlay(ctx, view, cameraX, cameraY, zoom, width, height);
-    fog.paintPerimeters(ctx, view, sx, sy, zoom, width, height);
+    if (!opts.revealMap) {
+      fog.paintOverlay(ctx, view, cameraX, cameraY, zoom, width, height);
+      fog.paintPerimeters(ctx, view, sx, sy, zoom, width, height);
+    }
 
     // 4. Over-fog strategic beacons, star labels, and selected memoized planet highlight
     paintStarBeaconsAboveFog(view, selection, starFogStates);
@@ -1661,7 +1678,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     }
 
     // 6. Route, trajectory preview, harvest/dock tethers, and weapon range rings
-    if (ship.alive && !ship.extracted) {
+    if (!opts.revealMap && ship.alive && !ship.extracted) {
       paintWeaponRanges(view, opts.catalog, Boolean(opts.showWeaponRanges));
       paintActivityTethers(view);
       paintRouteAndPreview(view);
@@ -1715,6 +1732,18 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ship.drone_jamming,
       );
 
+      if (opts.revealMap) {
+        // In full-galaxy view, clearly identify the ship currently feeding the channel panels.
+        ctx.save();
+        ctx.font = '600 11px "Space Grotesk", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = ship.color;
+        ctx.shadowColor = '#060c18';
+        ctx.shadowBlur = 4;
+        ctx.fillText(ship.name, shipX, shipY - 17);
+        ctx.restore();
+      }
+
       // Hull HP bar + readout directly under player's ship
       {
         const hpFrac = Math.max(0, Math.min(1, ship.hp / Math.max(1, ship.max_hp)));
@@ -1755,7 +1784,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     const dangerAlpha = ship.taking_wall_damage
       ? 0.24 + 0.1 * Math.sin(exhaustTime * 8)
       : selfHitFlash * 0.22;
-    if (dangerAlpha > 0.01) {
+    if (!opts.revealMap && dangerAlpha > 0.01) {
       ctx.save();
       const spread = Math.hypot(cx, cy);
       const redVig = ctx.createRadialGradient(cx, cy, spread * 0.48, cx, cy, spread);
@@ -1770,6 +1799,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   return {
     resize,
     resetFog,
+    hydrateHistory,
     syncTrace,
     getTraceMemory: () => traceMemory,
     draw,

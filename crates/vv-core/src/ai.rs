@@ -157,7 +157,7 @@ fn same_destination(a: RouteStop, b: RouteStop) -> bool {
         (RouteStop::FollowShip { target_id: a, .. }, RouteStop::FollowShip { target_id: b, .. }) => a == b,
         (RouteStop::LootDebris { debris_id: a }, RouteStop::LootDebris { debris_id: b }) => a == b,
         (RouteStop::Waypoint { x: ax, y: ay }, RouteStop::Waypoint { x: bx, y: by }) => {
-            (ax - bx).hypot(ay - by) < 280.0
+            crate::math::hypot(ax - bx, ay - by) < 280.0
         }
         _ => false,
     }

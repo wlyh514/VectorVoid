@@ -34,10 +34,10 @@ cargo run -p vv-server
 # Listens on ws://0.0.0.0:8787/ws — select "Local WASM" in the top bar to switch to Multiplayer.
 ```
 
-Deploy the web client and server together. Both must negotiate the `vv.protobuf.v2` WebSocket subprotocol; earlier patch and JSON clients are incompatible.
+Deploy the web client and server together. Both must negotiate the `vv.protobuf.v3` WebSocket subprotocol; earlier clients are incompatible.
 Each player gets a visibility-filtered snapshot, then 20 Hz patches against the last sent view. A match reset or a requested resync sends a full snapshot. Route previews refresh at 5 Hz during steady flight and on navigation changes.
 
-Connect the host first. The player in slot 0 controls pause and match reset. Disconnecting frees a slot; rejoining takes the first available slot, not necessarily the original ship. This is a trusted-network lobby, not an authenticated account system.
+The first connection creates the match and controls its clock and reset, even if it joins as an inspector. Host control passes to the oldest remaining connection when the host leaves. A spectator does not occupy a pilot slot. Rejoining does not guarantee the original role or ship: this is a trusted-network lobby, not an authenticated account system.
 
 For playtests, run `cargo run --release -p vv-server`. `curl http://localhost:8787/metrics` reports current connections and cumulative timings, update counts, payload bytes and resync requests since startup. For two readings, divide the change in `state_payload_bytes_total` by elapsed seconds and multiply by `8 / 1_000_000` for aggregate outbound Mbps, excluding transport overhead. `simulation_overruns_total` counts steps that exceed the 60 Hz budget including time waiting for the world lock.
 
@@ -49,7 +49,16 @@ cargo run --release -p vv-server --example replication_bench
 
 # Against a fresh disposable server only: resets the match
 node --experimental-transform-types web/tests/replication.integration.mjs ws://127.0.0.1:8787/ws
+node --experimental-transform-types web/tests/recording.integration.mjs ws://127.0.0.1:8787/ws
 ```
+
+### Inspecting and replaying a match
+
+Select the inspector option in session setup to watch instead of piloting. After your ship is destroyed or extracts, you can also leave its result screen to inspect the remaining civilizations. Choose the full galaxy for a map without fog, or select a civilization to see its sensors, cargo, facilities and research in the normal read-only panels.
+
+A recording is ready when **no living, unextracted civilization remains**. Replay it immediately, or save the `.vvrec` file and open it later from session setup. Playback starts paused at the beginning; use the timeline to seek and switch viewpoints at any point.
+
+Multiplayer downloads the recording automatically with the final state. A disconnected viewer can rejoin during the 15-second grace period to retrieve it. The server then releases the match; watching or seeking through a downloaded recording needs no server connection. Save the file before closing the tab if you want to keep it.
 
 ## UI Workbench (Storybook + Agentation)
 

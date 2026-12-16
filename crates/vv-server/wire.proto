@@ -19,23 +19,72 @@ message ClientFrame {
     MatchConfig reset_match = 2;
     Command command = 3;
     bool resync = 4;
+    InspectTarget inspect = 5;
   }
 }
 
 message Welcome {
   uint32 ship_id = 1;
   StaticCatalog catalog = 2;
+  bool host = 3;
 }
 
 message Join {
-  string name = 1;
-  string color = 2;
+  MatchConfig config = 1;
+  bool spectator = 2;
+}
+
+message InspectTarget {
+  oneof kind {
+    Empty map = 1;
+    uint32 civ = 2;
+  }
+  optional uint32 map_focus = 3; // When kind is map, civ anchoring self_ship panels (defaults to 0).
+}
+
+// Snapshot metadata applies to all subsequent deltas in this stream epoch.
+message Viewer {
+  InspectTarget inspect = 1; // Absent for active pilots.
+  bool host = 2;
 }
 
 message Snapshot {
   uint32 epoch = 1;
   uint32 seq = 2;
   PlayerView view = 3;
+  Viewer viewer = 4;
+  bytes recording = 5; // Included in the first terminal publication and on resync.
+  ViewHistory history = 6; // Included on full snapshots to reconstruct fog & paths faithfully.
+}
+
+message FogStamp {
+  float x = 1;
+  float y = 2;
+  float radius = 3;
+}
+
+message TracePoint {
+  float x = 1;
+  float y = 2;
+  float time = 3;
+}
+
+message TraceSegment {
+  repeated TracePoint points = 1;
+}
+
+message CivTrace {
+  uint32 id = 1;
+  bool is_self = 2;
+  repeated TraceSegment segments = 3;
+  uint64 last_observed_tick = 4;
+  float last_observed_time = 5;
+}
+
+message ViewHistory {
+  uint64 tick = 1;
+  repeated FogStamp fog_stamps = 2;
+  repeated CivTrace traces = 3;
 }
 
 message Delta {

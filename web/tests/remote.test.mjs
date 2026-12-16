@@ -54,22 +54,22 @@ const emptyView = {
   routePreview: {},
 };
 
-const welcome = (socket, shipId = 12) => socket.server({
-  case: 'welcome', value: { shipId, catalog: { facilitySlots: 16 } },
+const welcome = (socket, shipId = 12, host = false) => socket.server({
+  case: 'welcome', value: { shipId, host, catalog: { facilitySlots: 16 } },
 });
-const snapshot = (socket, epoch, seq, view = {}) => socket.server({
-  case: 'snapshot', value: { epoch, seq, view: { ...emptyView, ...view } },
+const snapshot = (socket, epoch, seq, view = {}, viewer = {}, recording) => socket.server({
+  case: 'snapshot', value: { epoch, seq, view: { ...emptyView, ...view }, viewer, recording },
 });
 const delta = (socket, epoch, baseSeq, seq, patch) => socket.server({
   case: 'delta', value: { epoch, baseSeq, seq, patch },
 });
 
-async function connect(kernel, shipId = 12, onDisconnect) {
+async function connect(kernel, shipId = 12, onDisconnect, host = false) {
   const pending = kernel.connect(config, onDisconnect);
   const socket = Socket.last;
-  assert.equal(socket.protocol, 'vv.protobuf.v2');
+  assert.equal(socket.protocol, 'vv.protobuf.v3');
   socket.open();
-  welcome(socket, shipId);
+  welcome(socket, shipId, host);
   const session = await pending;
   assert.equal(session.shipId, shipId);
   assert.equal(session.catalog.facility_slots, 16);
@@ -199,12 +199,12 @@ test('remote isolates reconnects, including a handshake superseded before welcom
 test('remote sends typed commands and reset config without losing zero-valued presence', async (t) => {
   const kernel = new RemoteWsKernel('ws://localhost/ws');
   t.after(() => kernel.disconnect());
-  const socket = await connect(kernel, 0);
+  const socket = await connect(kernel, 0, undefined, true);
   kernel.sendCommand({ type: 'set_target_ship', target_id: 0 });
   kernel.sendCommand({ type: 'set_target_ship', target_id: null });
   kernel.sendCommand({ type: 'set_route', stops: [{ kind: 'orbit_star', star_id: 0, radius: 15, direction: -1 }] });
   kernel.resetMatch({ ...config, gate_count: 0, pulsar_count: 0 });
-  assert.equal(socket.sent[0].value.name, config.player_name);
+  assert.equal(socket.sent[0].value.config.playerName, config.player_name);
   assert.equal(socket.sent[1].value.action.value.targetId, 0);
   assert.equal(socket.sent[2].value.action.value.targetId, undefined);
   assert.equal(socket.sent[3].value.action.value.stops[0].kind.value.direction, -1);
@@ -213,23 +213,93 @@ test('remote sends typed commands and reset config without losing zero-valued pr
   assert.equal(socket.sent[4].value.pulsarCount, 0);
 });
 
-test('only ship zero can pause, set game speed, and reset, including after rejoining in a different slot', async (t) => {
+test('remote clock and reset authority follows host metadata instead of ship IDs', async (t) => {
   const kernel = new RemoteWsKernel('ws://localhost/ws');
   t.after(() => kernel.disconnect());
-  const host = await connect(kernel, 0);
+  const host = await connect(kernel, 2, undefined, true);
   kernel.sendCommand({ type: 'set_paused', paused: true });
   kernel.sendCommand({ type: 'set_game_speed', speed: 0.5 });
   assert.equal(host.sent[1].value.action.case, 'setPaused');
   assert.equal(host.sent[2].value.action.case, 'setGameSpeed');
   assert.equal(host.sent[2].value.action.value.speed, 0.5);
 
-  const guest = await connect(kernel, 1);
+  const guest = await connect(kernel, 0);
   kernel.sendCommand({ type: 'set_paused', paused: false });
   kernel.sendCommand({ type: 'set_game_speed', speed: 2 });
   kernel.resetMatch(config);
   kernel.sendCommand({ type: 'cut_thrust' });
   assert.deepEqual(guest.sent.map(({ case: kind }) => kind), ['join', 'command']);
   assert.equal(guest.sent[1].value.action.case, 'cutThrust');
+
+  snapshot(guest, 1, 1, {}, { host: true });
+  assert.equal(kernel.isHost, true);
+  kernel.resetMatch(config);
+  assert.equal(guest.sent[2].case, 'resetMatch');
+});
+
+test('remote inspection changes only with its authoritative baseline and does not grant ship controls', async (t) => {
+  const kernel = new RemoteWsKernel('ws://localhost/ws', true);
+  t.after(() => kernel.disconnect());
+  const socket = await connect(kernel, 0, undefined, true);
+  assert.equal(socket.sent[0].value.spectator, true);
+
+  const publications = [];
+  kernel.onSnapshot((view) => publications.push([kernel.inspectTarget, view.self_ship.id, view.tick]));
+  snapshot(socket, 1, 1, { selfShip: { ...emptyView.selfShip, id: 0 }, tick: 27n }, {
+    host: true, inspect: { kind: { case: 'map', value: {} } },
+  });
+  kernel.inspect(12);
+  assert.deepEqual(socket.sent[1].value.kind, { case: 'civ', value: 12 });
+  assert.equal(kernel.inspectTarget, 'map');
+
+  snapshot(socket, 2, 2, { tick: 27n }, { host: true, inspect: { kind: { case: 'civ', value: 12 } } });
+  delta(socket, 1, 1, 2, { tick: 900n, selfShip: { id: 0 } });
+  delta(socket, 2, 2, 3, { tick: 28n });
+  assert.deepEqual(publications, [['map', 0, 27], [12, 12, 27], [12, 12, 28]]);
+  assert.equal(kernel.sampleChartView(performance.now()).self_ship.id, 12);
+
+  kernel.sendCommand({ type: 'cut_thrust' });
+  kernel.sendCommand({ type: 'set_paused', paused: true });
+  kernel.inspect(0);
+  kernel.inspect('map', 3);
+  assert.deepEqual(socket.sent.slice(2).map(({ case: kind }) => kind), ['command', 'inspect', 'inspect']);
+  assert.deepEqual(socket.sent[3].value.kind, { case: 'civ', value: 0 });
+  assert.equal(socket.sent[4].value.kind.case, 'map');
+  assert.equal(socket.sent[4].value.mapFocus, 3);
+});
+
+test('a finished recording is available on publication and preserves terminal state after server release', async (t) => {
+  const kernel = new RemoteWsKernel('ws://localhost/ws');
+  t.after(() => kernel.disconnect());
+  let disconnects = 0;
+  const socket = await connect(kernel, 0, () => { disconnects += 1; }, true);
+  const recording = new Uint8Array([7, 20, 0]);
+  const publications = [];
+  kernel.onSnapshot((view) => publications.push([view.tick, kernel.getRecording()]));
+  snapshot(socket, 1, 1, { tick: 56n }, { host: true });
+  snapshot(socket, 2, 2, {
+    tick: 57n,
+    matchState: { phase: { case: 'paused', value: {} } },
+    selfShip: { ...emptyView.selfShip, id: 0 },
+  }, { inspect: { kind: { case: 'map', value: {} } } }, recording);
+  assert.deepEqual(publications, [[56, null], [57, recording]]);
+
+  // Subsequent POV snapshots don't repeat the recording.
+  snapshot(socket, 3, 3, { tick: 57n }, { inspect: { kind: { case: 'civ', value: 12 } } });
+  socket.close();
+  kernel.resetMatch(config);
+  kernel.sendCommand({ type: 'set_paused', paused: false });
+  assert.equal(socket.sent.length, 1);
+  assert.equal(disconnects, 0);
+  assert.equal(kernel.inspectTarget, 12);
+  assert.equal(kernel.getLatestView().tick, 57);
+  assert.equal(kernel.sampleChartView(performance.now()).self_ship.id, 12);
+  assert.deepEqual(kernel.getRecording(), recording);
+
+  await connect(kernel, 0);
+  assert.equal(kernel.inspectTarget, null);
+  assert.equal(kernel.getLatestView(), null);
+  assert.equal(kernel.getRecording(), null);
 });
 
 test('failed joins reject, while unexpected live disconnects report once and clear both views', async (t) => {

@@ -104,17 +104,18 @@ fn main() {
                     epoch: 1,
                     seq,
                     view: Some(view.into()),
+                    ..Default::default()
                 })),
             }
             .encode_to_vec()
         });
         let mut stream = StreamState::default();
         measure("Protobuf patch", &trace, |_, view| {
-            stream.encode(1, view.into(), false)
+            stream.encode(1, view.into(), wire::Viewer::default(), Default::default(), None, false)
         });
         let mut stream = StreamState::default();
         measure("Patch + 5Hz path", &sampled, |_, view| {
-            stream.encode(1, view.into(), false)
+            stream.encode(1, view.into(), wire::Viewer::default(), Default::default(), None, false)
         });
     }
 }

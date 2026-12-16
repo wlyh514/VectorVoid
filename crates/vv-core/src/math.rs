@@ -3,6 +3,27 @@ use std::ops::{Add, AddAssign, Mul, Neg, Sub, SubAssign};
 
 pub const TAU: f64 = std::f64::consts::TAU;
 
+// Pure-Rust IEEE-754 transcendentals so native and wasm32 simulations stay bit-identical.
+#[inline]
+pub fn sin(x: f64) -> f64 {
+    libm::sin(x)
+}
+
+#[inline]
+pub fn cos(x: f64) -> f64 {
+    libm::cos(x)
+}
+
+#[inline]
+pub fn atan2(y: f64, x: f64) -> f64 {
+    libm::atan2(y, x)
+}
+
+#[inline]
+pub fn hypot(x: f64, y: f64) -> f64 {
+    libm::hypot(x, y)
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Vec2 {
     pub x: f64,
@@ -76,14 +97,14 @@ impl Vec2 {
 
     #[inline]
     pub fn angle(self) -> f64 {
-        self.y.atan2(self.x)
+        atan2(self.y, self.x)
     }
 
     #[inline]
     pub fn from_angle(angle: f64) -> Self {
         Self {
-            x: angle.cos(),
-            y: angle.sin(),
+            x: cos(angle),
+            y: sin(angle),
         }
     }
 }
@@ -191,7 +212,8 @@ impl Rng {
         if len <= 1 {
             0
         } else {
-            (self.next_u64() as usize) % len
+            // Modulo in u64 so 32-bit wasm32 and 64-bit native select identical indices.
+            (self.next_u64() % (len as u64)) as usize
         }
     }
 
@@ -218,5 +240,23 @@ pub fn impact_fraction(p: Vec2, u: Vec2, radius: f64) -> f64 {
         f64::INFINITY
     } else {
         c / (-b + disc.sqrt())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_usize_uses_full_u64_modulus_for_wasm_parity() {
+        let mut a = Rng::new(42071);
+        let mut b = Rng::new(42071);
+        assert_eq!(a.range_usize(1), 0);
+        for len in [2usize, 3, 7, 10, 29] {
+            for _ in 0..8 {
+                let expected = (b.next_u64() % (len as u64)) as usize;
+                assert_eq!(a.range_usize(len), expected);
+            }
+        }
     }
 }

@@ -553,3 +553,35 @@ export function createGateApproach(crewReady: boolean): PlayerView {
     },
   };
 }
+
+/**
+ * Archive/final state: match over, anchored to civilization 0 (Vanguard,
+ * destroyed) the way a spectator or a finished replay sees the galaxy —
+ * Lyra Archive and Bastion Prime extracted, everyone else lost, no live
+ * contacts or tracers left on the scope.
+ */
+export function createFinalStandings(): PlayerView {
+  const view = createMockPlayerView({ phase: { phase: 'extracted', winner_id: 2 } });
+  return {
+    ...view,
+    tick: 22440,
+    time: 374,
+    time_years: 374,
+    self_ship: {
+      ...view.self_ship,
+      alive: false,
+      extracted: false,
+      death_reason: 'hull_destroyed',
+      hp: 0,
+      thrust: { x: 0, y: 0 },
+      engine_power: 0,
+    },
+    contacts: [],
+    tracers: [],
+    mines: [],
+    civs: view.civs.map((civ) => {
+      if (civ.id === 2 || civ.id === 3) return { ...civ, alive: true, extracted: true };
+      return { ...civ, alive: false, extracted: false };
+    }),
+  };
+}

@@ -108,6 +108,47 @@ export class FogMemory {
     stamps.push({ x, y, radius });
   }
 
+  /**
+   * Reconstruct explored fog memory directly from authoritative simulation sweep stamps
+   * (used on POV switches, replay timeline seeks, and mid-match snapshots).
+   */
+  hydrate(view: PlayerView, stamps: readonly FogStamp[]): FogSyncResult {
+    const ship = view.self_ship;
+    this.reset(view.map_half_size);
+    this.initialized = true;
+    this.lastShipId = ship.id;
+    this.lastTick = view.tick;
+    this.lastMapHalf = view.map_half_size;
+    this.lastLayoutKey = computeLayoutFingerprint(view);
+
+    const out: FogStamp[] = [];
+    for (const stamp of stamps) {
+      this.pushStamp(out, stamp.x, stamp.y, stamp.radius);
+    }
+    const last = out[out.length - 1];
+    if (last) {
+      this.hasStampedShip = true;
+      this.lastStampX = last.x;
+      this.lastStampY = last.y;
+      this.lastStampRadius = last.radius;
+    }
+    if (ship.alive && ship.sensor_range > 0) {
+      const r = ship.sensor_range;
+      if (
+        !this.hasStampedShip ||
+        Math.hypot(ship.pos.x - this.lastStampX, ship.pos.y - this.lastStampY) >= 4 ||
+        r - this.lastStampRadius >= 4
+      ) {
+        this.pushStamp(out, ship.pos.x, ship.pos.y, r);
+        this.hasStampedShip = true;
+        this.lastStampX = ship.pos.x;
+        this.lastStampY = ship.pos.y;
+        this.lastStampRadius = r;
+      }
+    }
+    return { reset: true, stamps: out };
+  }
+
   sync(view: PlayerView): FogSyncResult {
     const ship = view.self_ship;
     const layoutKey = computeLayoutFingerprint(view);
@@ -288,6 +329,7 @@ function createUnexploredHatchPattern(targetCtx: CanvasRenderingContext2D): Canv
 
 export interface FogOfWarRenderer {
   reset(): void;
+  hydrate(view: PlayerView, stamps: readonly FogStamp[]): void;
   sync(view: PlayerView): void;
   classifyPoint(wx: number, wy: number, view: PlayerView): FogState;
   paintFovIllumination(
@@ -364,6 +406,14 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
   function reset(): void {
     memory.reset();
     explored.ctx.clearRect(0, 0, MASK_SIZE, MASK_SIZE);
+  }
+
+  function hydrate(view: PlayerView, stamps: readonly FogStamp[]): void {
+    const res = memory.hydrate(view, stamps);
+    explored.ctx.clearRect(0, 0, MASK_SIZE, MASK_SIZE);
+    for (const stamp of res.stamps) {
+      stampExploredCircle(stamp);
+    }
   }
 
   function sync(view: PlayerView): void {
@@ -573,6 +623,7 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
 
   return {
     reset,
+    hydrate,
     sync,
     classifyPoint: (wx, wy, view) => memory.classifyPoint(wx, wy, view),
     paintFovIllumination,

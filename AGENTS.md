@@ -8,8 +8,8 @@
 ## Architecture & Invariants
 
 - **Three-crate Rust workspace (`Cargo.toml`)**:
-  - `crates/vv-core`: pure, deterministic, I/O-free 60Hz simulation compiling identically on native and `wasm32-unknown-unknown`. Use `math::Rng` (SplitMix64) for all randomness so native and WASM simulations remain bit-identical.
-  - `crates/vv-wasm`: raw `wasm32-unknown-unknown` C-ABI (`vv_alloc`, `vv_dealloc`, `vv_out_ptr`, `vv_out_len`, `vv_static_catalog`, `vv_init`, `vv_step`, `vv_apply_command`, `vv_get_view`) with zero `wasm-pack`/`wasm-bindgen` toolchain dependency. Update `web/src/kernel/wasmKernel.ts` and `web/tests/wasm.test.mjs` together with any ABI change.
+  - `crates/vv-core`: pure, deterministic, I/O-free 60Hz simulation compiling identically on native and `wasm32-unknown-unknown`. Use `math::Rng` (SplitMix64) for all randomness and `math::{sin, cos, atan2, hypot}` (backed by pure-Rust `libm`) for transcendentals so native and WASM simulations remain bit-identical.
+  - `crates/vv-wasm`: raw `wasm32-unknown-unknown` C-ABI (`vv_alloc`, `vv_dealloc`, `vv_out_ptr`, `vv_out_len`, `vv_static_catalog`, `vv_init`, `vv_step`, `vv_apply_command`, `vv_get_view`, `vv_inspect`, `vv_inspect_map`, `vv_get_history`, `vv_get_recording`, `vv_load_replay`, `vv_replay_end_tick`, `vv_seek`, `vv_seek_toward`) with zero `wasm-pack`/`wasm-bindgen` toolchain dependency. Update `web/src/kernel/wasmKernel.ts` and `web/tests/wasm.test.mjs` together with any ABI change.
   - `crates/vv-server`: authoritative Axum WebSocket host sharing `vv-core`'s exact JSON protocol (`Command`, `PlayerView`, `StaticCatalog`) with `web/src/kernel/remoteKernel.ts`.
 - **Zero-framework static frontend (`web/`)**: single-player must run from static `web/dist/` via `WasmKernel`. Keep `agentation`, `react`, and `react-dom` strictly dev/Storybook-only (`import.meta.env.DEV` in `web/src/main.ts` and `web/.storybook/preview.ts`).
 - **Dual-kernel parity**: every gameplay action flows through `Command` -> `GameWorld::apply_command` -> `PlayerView` so `WasmKernel` and `RemoteWsKernel` behave identically.
@@ -25,6 +25,7 @@
 
 - **Type safety & imports**: satisfy strict `tsconfig.json` (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`). Model UI state as discriminated unions, use explicit `.ts` extensions on local imports, and use `import type` for type-only imports.
 - **i18n**: route every user-facing string through `web/src/i18n/index.ts` and add matching entries to every locale (`en`, `zh-CN`).
+- **Spectator & read-only scopes**: `PanelUiState.readOnly` + `setPanelReadOnly(root, on)` (`web/src/ui/panels.ts`) disable gameplay controls (`GAMEPLAY_ACTIONS`) inside any rendered panel scope while tabs, filters, and camera actions stay navigable; `windowManager.renderOpenWindows` re-applies it after every render (patchHtml strips imperative `disabled`), and `bindPanelActions` ignores gameplay events inside `.is-readonly` as a backstop. The inspector HUD strip (`web/src/ui/inspectionControls.ts`, mounted at `#inspector-strip` in `web/index.html`) owns POV select + replay transport; `body.is-inspecting` swaps command hints/chrome for viewing hints/chrome.
 - **Responsive layout**: preserve usability across desktop wide (`>= 1080px`), tablet, and mobile portrait (`<= 540px`).
 - **Package security**: keep `web/pnpm-workspace.yaml` limited to `allowBuilds: { esbuild: true }`.
 

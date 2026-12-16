@@ -4,6 +4,7 @@ import type { ChartSelection } from '../protocol.ts';
 import { createStarChart } from '../render/chart.ts';
 import { createAlertTray, type AlertAction } from '../ui/alerts.ts';
 import { ti } from '../ui/icons.ts';
+import { createInspectionControls } from '../ui/inspectionControls.ts';
 import {
   bindPanelActions,
   formatSigned,
@@ -24,6 +25,7 @@ interface ConsoleStoryArgs {
   showVectors: boolean;
   showTraces: boolean;
   lowFuel: boolean;
+  readOnly: boolean;
 }
 
 const meta: Meta<ConsoleStoryArgs> = {
@@ -41,6 +43,7 @@ const meta: Meta<ConsoleStoryArgs> = {
     showVectors: { control: 'boolean' },
     showTraces: { control: 'boolean' },
     lowFuel: { control: 'boolean' },
+    readOnly: { control: 'boolean' },
   },
   args: {
     initialWindow: 'resources',
@@ -49,6 +52,7 @@ const meta: Meta<ConsoleStoryArgs> = {
     showVectors: false,
     showTraces: false,
     lowFuel: false,
+    readOnly: false,
   },
   render: (args) => {
     const view = createMockPlayerView({ lowFuel: args.lowFuel, incomingAttack: true });
@@ -58,11 +62,15 @@ const meta: Meta<ConsoleStoryArgs> = {
       resourceHorizon: 120,
       blueprintFilter: 'all',
       techSubTab: 'research',
+      readOnly: args.readOnly,
     };
     let selection: ChartSelection = { kind: 'gate', gateId: 0 };
 
     const root = document.createElement('div');
     root.className = 'sb-full-console';
+    // Mirrors body.is-inspecting in the app: swaps command hints for viewing
+    // hints and drops gameplay-only chrome (cut-thrust, objective pill).
+    root.classList.toggle('is-inspecting', args.readOnly);
 
     root.innerHTML = `
       <header class="top-ribbon">
@@ -164,8 +172,11 @@ const meta: Meta<ConsoleStoryArgs> = {
 
           <aside class="context-inspector" data-role="inspector"></aside>
 
+          <div id="inspector-strip" data-role="inspector-strip" hidden></div>
+
           <div class="chart-footer">
             <span class="chart-hint">${t('chart.hint')}</span>
+            <span class="chart-hint-spectate">${t('chart.hint_spectate')}</span>
             <div class="flight-pill">
               ${ti('gauge', { size: 14 })}
               <span class="flight-speed">77 <span class="flight-unit">km/s</span></span>
@@ -270,6 +281,16 @@ const meta: Meta<ConsoleStoryArgs> = {
     if (args.secondaryWindow !== 'none' && args.secondaryWindow !== args.initialWindow) {
       winMgr.open(args.secondaryWindow, { keepOpen: true });
     }
+    if (args.readOnly) {
+      const stripMount = root.querySelector<HTMLElement>('[data-role="inspector-strip"]')!;
+      const controls = createInspectionControls(
+        () => {},
+        () => {},
+        () => {},
+        stripMount,
+      );
+      controls.update(view, 'map', null);
+    }
     refresh();
     renderContextInspector(inspector, selection, view, MOCK_CATALOG);
 
@@ -326,6 +347,7 @@ const meta: Meta<ConsoleStoryArgs> = {
           catalog: MOCK_CATALOG,
           showWeaponRanges: winMgr.isOpen('combat'),
           showTraces: showTr,
+          revealMap: args.readOnly,
         });
         rafId = requestAnimationFrame(tick);
       };
@@ -353,4 +375,17 @@ export const CleanFullscreenChart: Story = {
 
 export const CombatConsole: Story = {
   args: { initialWindow: 'combat', secondaryWindow: 'nav', galaxyOverview: false, showVectors: true },
+};
+
+/** Spectator/full-map POV: revealed chart, read-only windows with badges, inspector strip, viewing hints. */
+export const SpectatorConsole: Story = {
+  args: {
+    initialWindow: 'ship',
+    secondaryWindow: 'resources',
+    galaxyOverview: true,
+    showVectors: false,
+    showTraces: true,
+    lowFuel: false,
+    readOnly: true,
+  },
 };

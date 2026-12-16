@@ -6,28 +6,58 @@ mod convert;
 pub mod replication;
 pub mod sampling;
 
-use prost::Message;
-use wire::{server_frame::Body, Delta, PlayerView, ServerFrame, Snapshot};
+use prost::{bytes::Bytes, Message};
+use wire::{server_frame::Body, Delta, PlayerView, ServerFrame, Snapshot, ViewHistory, Viewer};
 
 /// Per socket, never shared across viewers. Only one write may be in flight;
 /// abandoning a write discards the whole stream, including this baseline.
 #[derive(Default)]
 pub struct StreamState {
     baseline: Option<PlayerView>,
+    match_epoch: u32,
+    viewer: Viewer,
     epoch: u32,
     seq: u32,
 }
 
 impl StreamState {
-    pub fn encode(&mut self, epoch: u32, view: PlayerView, resync: bool) -> Vec<u8> {
+    pub fn will_send_snapshot(
+        &self,
+        match_epoch: u32,
+        viewer: &Viewer,
+        has_recording: bool,
+        resync: bool,
+    ) -> bool {
+        self.baseline.is_none()
+            || self.match_epoch != match_epoch
+            || self.viewer != *viewer
+            || resync
+            || has_recording
+    }
+
+    pub fn encode(
+        &mut self,
+        match_epoch: u32,
+        view: PlayerView,
+        viewer: Viewer,
+        recording: Bytes,
+        history: Option<ViewHistory>,
+        resync: bool,
+    ) -> Vec<u8> {
         let base_seq = self.seq;
         self.seq = self.seq.wrapping_add(1);
-        if !resync && epoch == self.epoch {
-            if let Some(old) = self.baseline.replace(view) {
-                let patch = replication::diff(&old, self.baseline.as_ref().unwrap());
+        let discontinuity = self.match_epoch != match_epoch || self.viewer != viewer;
+        if discontinuity {
+            self.epoch = self.epoch.wrapping_add(1);
+            self.match_epoch = match_epoch;
+        }
+        if !discontinuity && !resync && recording.is_empty() {
+            if let Some(old) = &self.baseline {
+                let patch = replication::diff(old, &view);
+                self.baseline = Some(view);
                 return ServerFrame {
                     body: Some(Body::Delta(Delta {
-                        epoch,
+                        epoch: self.epoch,
                         base_seq,
                         seq: self.seq,
                         patch: Some(patch),
@@ -35,19 +65,20 @@ impl StreamState {
                 }
                 .encode_to_vec();
             }
-        } else {
-            self.epoch = epoch;
-            self.baseline = Some(view);
         }
-        let mut frame = ServerFrame {
+        let frame = ServerFrame {
             body: Some(Body::Snapshot(Snapshot {
-                epoch,
+                epoch: self.epoch,
                 seq: self.seq,
-                view: self.baseline.take(),
+                viewer: Some(viewer),
+                recording,
+                history,
+                view: Some(view),
             })),
         };
         let bytes = frame.encode_to_vec();
-        if let Some(Body::Snapshot(snapshot)) = frame.body.take() {
+        if let Some(Body::Snapshot(snapshot)) = frame.body {
+            self.viewer = snapshot.viewer.unwrap();
             self.baseline = snapshot.view;
         }
         bytes

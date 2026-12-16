@@ -1,5 +1,6 @@
 import type { MessageInitShape } from '@bufbuild/protobuf';
 import type * as Domain from '../protocol.ts';
+import type { InspectTarget } from './types.ts';
 import * as Wire from './wire_pb.ts';
 
 function required<T>(value: T | undefined, field: string): T {
@@ -462,5 +463,42 @@ export function toMatchConfig(c: Domain.MatchConfig): MessageInitShape<typeof Wi
     seed: BigInt(c.seed), playerName: c.player_name, playerColor: c.player_color, aiCount: c.ai_count,
     mapHalfSize: c.map_half_size, starDensity: c.star_density, planetRarity: c.planet_rarity,
     pulsarCount: c.pulsar_count, gateCount: c.gate_count, wallCloseSpeed: c.wall_close_speed, yearsPerSecond: c.years_per_second,
+  };
+}
+
+export function toInspectTarget(
+  target: InspectTarget,
+  mapFocus?: number,
+): MessageInitShape<typeof Wire.InspectTargetSchema> {
+  if (target === 'map') {
+    return mapFocus !== undefined && mapFocus !== 0
+      ? { kind: { case: 'map', value: {} }, mapFocus }
+      : { kind: { case: 'map', value: {} } };
+  }
+  return { kind: { case: 'civ', value: target } };
+}
+
+export function fromInspectTarget(target: Wire.InspectTarget | undefined): InspectTarget | null {
+  if (!target) return null;
+  switch (target.kind.case) {
+    case 'map': return 'map';
+    case 'civ': return target.kind.value;
+    default: throw new Error('Missing inspection target');
+  }
+}
+
+export function fromViewHistory(history: Wire.ViewHistory): Domain.ViewHistory {
+  return {
+    tick: Number(history.tick),
+    fog_stamps: history.fogStamps.map((s) => ({ x: s.x, y: s.y, radius: s.radius })),
+    traces: history.traces.map((tr) => ({
+      id: tr.id,
+      is_self: tr.isSelf,
+      segments: tr.segments.map((seg) => ({
+        points: seg.points.map((p) => ({ x: p.x, y: p.y, time: p.time })),
+      })),
+      last_observed_tick: Number(tr.lastObservedTick),
+      last_observed_time: tr.lastObservedTime,
+    })),
   };
 }

@@ -7,6 +7,7 @@ use crate::combat::{
     DEBRIS_MODULE_SALVAGE_TIME, DEBRIS_RESOURCE_SIPHON_RATE, MINE_ARM_TIME, MINE_BLAST_RADIUS,
     MINE_DAMAGE, MINE_EJECT_SPEED, MINE_LIFETIME, MINE_TRIGGER_RADIUS,
 };
+use crate::history::WorldHistory;
 use crate::math::{Rng, Vec2, TAU};
 use crate::physics::{predict_route, step_ship_physics, DynamicTargets, SIM_DT};
 use crate::protocol::{
@@ -69,6 +70,7 @@ const AI_ROSTER: &[(&str, &str, AiPersonality)] = &[
     ("Forerunner Lab", "#f97316", AiPersonality::Fabricator),
 ];
 
+#[derive(Clone)]
 pub struct GameWorld {
     pub tick: u64,
     pub time: f64,
@@ -94,6 +96,9 @@ pub struct GameWorld {
     pub mines: Vec<Mine>,
     pub tracers: Vec<CombatTracer>,
     pub debris: Vec<DebrisField>,
+
+    // Deterministic per-civ exploration & movement trace history
+    history: WorldHistory,
 
     // Reusable scratch buffers to avoid allocations in hot loops.
     ai_cmd_buf: Vec<Command>,
@@ -144,6 +149,7 @@ impl GameWorld {
             mines: Vec::new(),
             tracers: Vec::new(),
             debris: Vec::new(),
+            history: WorldHistory::new(total_ships),
             ai_cmd_buf: Vec::with_capacity(16),
             debris_pos_buf: Vec::with_capacity(16),
             physics_snapshot: Vec::with_capacity(total_ships),
@@ -174,7 +180,19 @@ impl GameWorld {
 
         // Initial sensor sweep so starting system planets are discovered at t=0.
         world.update_intel();
+        world.history.record_tick(
+            world.tick,
+            &world.galaxy,
+            &world.physics,
+            &world.intels,
+        );
         world
+    }
+
+    pub(crate) fn ai_personality(ship_id: ShipId) -> AiPersonality {
+        // Keep the legacy roster for slots 1 and up. Slot 0 gets the initial
+        // roster personality when it is not controlled by a player.
+        AI_ROSTER[(ship_id as usize).saturating_sub(1) % AI_ROSTER.len()].2
     }
 
     fn alloc_item(&mut self, blueprint: BlueprintId) -> ModuleItem {
@@ -202,9 +220,10 @@ impl GameWorld {
         // Start in a clean circular orbit outside the innermost lane of the starter star.
         let angle = rng.range_f64(0.0, TAU);
         let orbit_r = 340.0;
-        let pos = star.pos + Vec2::from_angle(angle) * orbit_r;
+        let radial = Vec2::from_angle(angle);
+        let pos = star.pos + radial * orbit_r;
         let speed = (star.mu / orbit_r).sqrt();
-        let tangent = Vec2::new(-angle.sin(), angle.cos());
+        let tangent = Vec2::new(-radial.y, radial.x);
         let vel = tangent * speed;
 
         let mut slots = [FacilitySlot::Empty; FACILITY_SLOTS];
@@ -321,12 +340,15 @@ impl GameWorld {
         if idx >= self.metas.len() {
             return;
         }
+        // Pacing is independent of the issuing ship, but cannot change a frozen match.
         if let Command::SetPaused { paused } = cmd {
-            self.paused = paused;
+            if !self.is_finished() {
+                self.paused = paused;
+            }
             return;
         }
         if let Command::SetGameSpeed { speed } = cmd {
-            if speed.is_finite() {
+            if speed.is_finite() && !self.is_finished() {
                 self.years_per_second = speed.clamp(MIN_YEARS_PER_SECOND, MAX_YEARS_PER_SECOND);
             }
             return;
@@ -563,12 +585,20 @@ impl GameWorld {
         }
     }
 
+    /// A match runs until every civilization has been destroyed or extracted.
+    pub fn is_finished(&self) -> bool {
+        !self.physics.iter().any(|ship| ship.alive && !ship.extracted)
+    }
+
     /// Advance the entire simulation by `steps` fixed ticks (each `SIM_DT = 1/60s`).
     pub fn step_ticks(&mut self, steps: u32) {
         if self.paused {
             return;
         }
         for _ in 0..steps {
+            if self.is_finished() {
+                break;
+            }
             self.step_one_tick();
         }
     }
@@ -741,6 +771,10 @@ impl GameWorld {
 
         // 8. Combat (Artillery, Drones, Mines, Tracers) & Debris Looting.
         self.step_combat_and_loot(dt);
+
+        // 9. Record per-civilization fog sweeps and movement/visibility history.
+        self.history
+            .record_tick(self.tick, &self.galaxy, &self.physics, &self.intels);
     }
 
     fn run_ai_decisions(&mut self) {
@@ -1567,11 +1601,60 @@ impl GameWorld {
         self.build_player_view_with_preview(viewer_id, None)
     }
 
+    /// Inspect a civilization with its own fog of war, or the whole map without fog.
+    /// The whole map uses civilization 0 as the `self_ship` anchor. Inspectors see
+    /// the world clock phase rather than the outcome of the civilization they view.
+    pub fn build_inspector_view(&self, target: Option<ShipId>) -> PlayerView {
+        match target {
+            Some(ship) => {
+                let mut view = self.build_view(ship, None, false);
+                view.match_state = self.inspector_match_state();
+                view
+            }
+            None => self.build_map_inspector_view(0),
+        }
+    }
+
+    /// Inspect the whole galaxy without fog while anchoring `self_ship` panels to `focus`.
+    pub fn build_map_inspector_view(&self, focus: ShipId) -> PlayerView {
+        let mut view = self.build_view(focus, None, true);
+        view.match_state = self.inspector_match_state();
+        view
+    }
+
+    /// Build faithful explored fog-of-war stamps and movement traces for either a single
+    /// civilization's private POV (`Some(viewer)`) or the whole galaxy (`None`, anchored on `map_focus`).
+    pub fn build_view_history(
+        &self,
+        target: Option<ShipId>,
+        map_focus: ShipId,
+    ) -> crate::protocol::ViewHistory {
+        self.history.build_view(self.tick, target, map_focus)
+    }
+
+    #[inline]
+    fn inspector_match_state(&self) -> MatchState {
+        if self.paused || self.is_finished() {
+            MatchState::Paused
+        } else {
+            MatchState::Running
+        }
+    }
+
     /// A multiplayer stream can reuse its own last prediction between preview updates.
     pub fn build_player_view_with_preview(
         &self,
         viewer_id: ShipId,
         preview: Option<&crate::RoutePreview>,
+    ) -> PlayerView {
+        self.build_view(viewer_id, preview, false)
+    }
+
+    fn build_view(
+        &self,
+        viewer_id: ShipId,
+        preview: Option<&crate::RoutePreview>,
+        full_map: bool,
     ) -> PlayerView {
         let idx = (viewer_id as usize).min(self.metas.len().saturating_sub(1));
         let meta = &self.metas[idx];
@@ -1585,7 +1668,7 @@ impl GameWorld {
 
         let sensor_sq = intel.sensor_range * intel.sensor_range;
         let is_visible = |p: Vec2| -> bool {
-            phys.pos.dist_sq(p) <= sensor_sq || self.galaxy.is_pulsar_exposed(p)
+            full_map || phys.pos.dist_sq(p) <= sensor_sq || self.galaxy.is_pulsar_exposed(p)
         };
 
         let match_state = if phys.extracted {
@@ -1606,7 +1689,8 @@ impl GameWorld {
             .stars
             .iter()
             .map(|s| {
-                let surveyed = s.is_pulsar
+                let surveyed = full_map
+                    || s.is_pulsar
                     || self
                         .galaxy
                         .star_planets(s.id)
@@ -1630,7 +1714,7 @@ impl GameWorld {
         // Planets: ONLY memoized/discovered planets are exposed!
         let mut planets = Vec::new();
         for planet in &self.galaxy.planets {
-            if !intel.discovered_planets[planet.id as usize] {
+            if !full_map && !intel.discovered_planets[planet.id as usize] {
                 continue;
             }
             let star = &self.galaxy.stars[planet.star_id as usize];
@@ -1673,7 +1757,7 @@ impl GameWorld {
             }
             let op = &self.physics[j];
             let pulsar_exposed = self.galaxy.is_pulsar_exposed(op.pos);
-            if phys.pos.dist_sq(op.pos) <= sensor_sq || pulsar_exposed {
+            if full_map || phys.pos.dist_sq(op.pos) <= sensor_sq || pulsar_exposed {
                 contacts.push(ContactShipView {
                     id: self.metas[j].id,
                     name: self.metas[j].name.clone(),
@@ -1729,7 +1813,18 @@ impl GameWorld {
             .collect();
 
         // Projected route & fuel cost preview.
-        let route_preview = preview.cloned().unwrap_or_else(|| {
+        let route_preview = if full_map {
+            crate::RoutePreview {
+                points: Vec::new(),
+                estimated_time: 0.0,
+                estimated_fuel_cost: 0.0,
+                fuel_after: econ.resources.fuel,
+                runs_out_of_fuel: false,
+                impact_hazard: false,
+            }
+        } else if let Some(preview) = preview {
+            preview.clone()
+        } else {
             let debris_pairs: Vec<(u32, Vec2, Vec2)> =
                 self.debris.iter().map(|d| (d.id, d.pos, d.vel)).collect();
             let dyn_targets = DynamicTargets {
@@ -1755,7 +1850,7 @@ impl GameWorld {
                 Some(&dyn_targets),
                 preview_secs,
             )
-        });
+        };
 
         let civs: Vec<CivSummary> = self
             .metas
@@ -2113,6 +2208,88 @@ mod tests {
         w.physics[0].pos = w.galaxy.gates[0].pos + Vec2::new(200.0, 0.0);
         let view2 = w.build_player_view(0);
         assert!(matches!(view2.gates[0].status, Some(GateStatus::Active)));
+    }
+
+    #[test]
+    fn whole_map_reveals_hidden_entities_without_altering_civilization_pov() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.galaxy.gates[0].status = GateStatus::Active;
+        let hidden_pos = Vec2::new(10_000.0, 10_000.0);
+        w.physics[0].pos = hidden_pos;
+        w.mines.push(Mine {
+            id: 1,
+            owner: 0,
+            pos: hidden_pos,
+            vel: Vec2::ZERO,
+            arm_timer: 0.0,
+            lifetime: 10.0,
+        });
+        w.kill_ship(1, DeathReason::HullDestroyed);
+        w.debris[0].pos = hidden_pos;
+        w.tracers.push(CombatTracer {
+            id: 2,
+            kind: ProjectileKind::Artillery,
+            attacker: 0,
+            from: hidden_pos,
+            to: hidden_pos,
+            hit: true,
+            ttl: 1.0,
+            max_ttl: 1.0,
+        });
+
+        let normal = w.build_player_view(2);
+        assert!(!normal.contacts.iter().any(|ship| ship.id == 0));
+        assert!(normal.mines.is_empty());
+        assert!(normal.debris.is_empty());
+        assert!(normal.tracers.is_empty());
+        assert!(normal.planets.len() < w.galaxy.planets.len());
+        assert_eq!(
+            serde_json::to_value(w.build_inspector_view(Some(2))).unwrap(),
+            serde_json::to_value(normal).unwrap(),
+        );
+
+        let map = w.build_inspector_view(None);
+        assert_eq!(map.self_ship.id, 0);
+        assert_eq!(map.match_state, MatchState::Running);
+        assert_eq!(map.planets.len(), w.galaxy.planets.len());
+        assert!(map.planets.iter().all(|planet| planet.currently_visible));
+        assert!(map.stars.iter().all(|star| star.surveyed));
+        assert_eq!(map.gates[0].status, Some(GateStatus::Active));
+        assert_eq!(map.contacts.len(), w.metas.len() - 2);
+        assert_eq!(map.mines[0].id, 1);
+        assert_eq!(map.debris[0].id, w.debris[0].id);
+        assert_eq!(map.tracers[0].from, hidden_pos);
+    }
+
+    #[test]
+    fn inspector_clock_outlives_pilots_but_freezes_on_exact_last_tick() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            ..MatchConfig::default()
+        });
+        w.physics[0].extracted = true;
+        w.apply_command(0, Command::SetPaused { paused: true });
+        assert_eq!(w.build_player_view(0).match_state, MatchState::Extracted { winner_id: 0 });
+        assert_eq!(w.build_inspector_view(Some(0)).match_state, MatchState::Paused);
+        assert_eq!(w.build_inspector_view(None).match_state, MatchState::Paused);
+        w.step_ticks(5);
+        assert_eq!(w.tick, 0);
+        assert!(!w.is_finished());
+
+        w.apply_command(0, Command::SetPaused { paused: false });
+        assert_eq!(w.build_inspector_view(Some(0)).match_state, MatchState::Running);
+        w.physics[1].pos = w.galaxy.stars[0].pos;
+        w.step_ticks(30);
+        assert!(w.is_finished());
+        assert_eq!(w.tick, 1);
+        assert_eq!(w.time, SIM_DT);
+        assert!(!w.build_inspector_view(Some(1)).self_ship.alive);
+        assert_eq!(w.build_inspector_view(None).match_state, MatchState::Paused);
+        let speed = w.years_per_second;
+        w.apply_command(0, Command::SetGameSpeed { speed: 8.0 });
+        w.step_ticks(60);
+        assert_eq!(w.tick, 1);
+        assert_eq!(w.years_per_second, speed);
     }
 
     #[test]

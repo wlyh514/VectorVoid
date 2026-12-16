@@ -1,22 +1,23 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { WasmKernel } from '../src/kernel/wasmKernel.ts';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
-test('vv_wasm.wasm initializes, steps, applies commands, and returns valid PlayerView', async () => {
-  const bytes = await readFile(new URL('../public/vv_wasm.wasm', import.meta.url));
-  const { instance } = await WebAssembly.instantiate(bytes, {});
+const wasmBytes = readFile(new URL('../public/vv_wasm.wasm', import.meta.url));
+
+async function openWasm() {
+  const { instance } = await WebAssembly.instantiate(await wasmBytes, {});
   const ex = instance.exports;
-
-  const readOut = (len) => {
-    const ptr = ex.vv_out_ptr();
-    return JSON.parse(decoder.decode(new Uint8Array(ex.memory.buffer, ptr, len)));
+  const outputBytes = (len) => {
+    assert.ok(len > 0);
+    return new Uint8Array(ex.memory.buffer, ex.vv_out_ptr(), len);
   };
+  const readOut = (len) => JSON.parse(decoder.decode(outputBytes(len)));
 
-  const withIn = (obj, fn) => {
-    const data = encoder.encode(JSON.stringify(obj));
+  const withBytes = (data, fn) => {
     const ptr = ex.vv_alloc(data.length);
     try {
       new Uint8Array(ex.memory.buffer, ptr, data.length).set(data);
@@ -25,6 +26,14 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
       ex.vv_dealloc(ptr, data.length);
     }
   };
+  const withIn = (obj, fn) => withBytes(encoder.encode(JSON.stringify(obj)), fn);
+  const apply = (cmd) => withIn(cmd, ex.vv_apply_command);
+  const view = () => readOut(ex.vv_get_view());
+  return { ex, outputBytes, readOut, withBytes, withIn, apply, view };
+}
+
+test('vv_wasm.wasm initializes, steps, applies commands, and returns valid PlayerView', async () => {
+  const { ex, readOut, withIn, apply, view } = await openWasm();
 
   const catLen = ex.vv_static_catalog();
   const catalog = readOut(catLen);
@@ -46,33 +55,32 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
       wall_close_speed: 6.5,
       years_per_second: 2.0,
     },
-    (p, l) => ex.vv_init(p, l),
+    (p, l) => ex.vv_init(p, l, 0),
   );
   assert.equal(ok, 1);
 
-  const v0 = readOut(ex.vv_get_view(0));
+  const v0 = view();
   assert.equal(v0.self_ship.slots.length, 16);
   assert.equal(v0.gates.length, 5);
   assert.equal(v0.civs.length, 6);
   assert.equal(v0.map_half_size, 7200);
   assert.equal(v0.years_per_second, 2.0);
   assert.equal(v0.stars.filter((s) => s.is_pulsar).length, 4);
+  assert.equal(ex.vv_inspect(-1), 0);
+  assert.equal(ex.vv_inspect(1), 0);
 
   // Step 10 ticks in starter star orbit -> transitions to locked Orbiting state
   ex.vv_step(10);
-  const vOrbit = readOut(ex.vv_get_view(0));
+  const vOrbit = view();
   assert.equal(vOrbit.self_ship.nav_mode, 'orbiting');
   assert.ok(Math.abs(vOrbit.time_years - vOrbit.time) < 1e-6);
 
   // Issue waypoint route command and step 120 ticks (2 simulation seconds = 2 in-game years)
-  const cmdOk = withIn(
-    { type: 'set_route', stops: [{ kind: 'waypoint', x: 1000, y: -500 }] },
-    (p, l) => ex.vv_apply_command(0, p, l),
-  );
+  const cmdOk = apply({ type: 'set_route', stops: [{ kind: 'waypoint', x: 1000, y: -500 }] });
   assert.equal(cmdOk, 1);
 
   ex.vv_step(120);
-  const v1 = readOut(ex.vv_get_view(0));
+  const v1 = view();
   assert.equal(v1.tick, 130);
   assert.ok(v1.time > 2.1);
   assert.ok(Math.abs(v1.time_years - v1.time) < 1e-6);
@@ -82,12 +90,9 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
   assert.ok(v1.self_ship.rates.flows.biomass_out_crew > 0);
 
   // Changing game speed updates tick clock speed metadata without altering time_years or resource rates
-  const speedOk = withIn(
-    { type: 'set_game_speed', speed: 0.5 },
-    (p, l) => ex.vv_apply_command(0, p, l),
-  );
+  const speedOk = apply({ type: 'set_game_speed', speed: 0.5 });
   assert.equal(speedOk, 1);
-  const vSlow = readOut(ex.vv_get_view(0));
+  const vSlow = view();
   assert.equal(vSlow.years_per_second, 0.5);
   assert.equal(vSlow.time_years, v1.time_years);
   assert.equal(vSlow.self_ship.rates.flows.biomass_out_crew, v1.self_ship.rates.flows.biomass_out_crew);
@@ -105,10 +110,129 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
       player_color: '#74e2f2',
       ai_count: 30,
     },
-    (p, l) => ex.vv_init(p, l),
+    (p, l) => ex.vv_init(p, l, 0),
   );
   assert.equal(ok30, 1);
-  const v30 = readOut(ex.vv_get_view(0));
+  const v30 = view();
   assert.equal(v30.civs.length, 31);
   assert.equal(new Set(v30.civs.map((c) => c.name)).size, 31);
+});
+
+test('spectator matches run every civilization as AI and switch between map and private POVs', async () => {
+  const { ex, readOut, withIn, apply, view } = await openWasm();
+  assert.equal(withIn({
+    seed: 42071, player_name: 'Observer', player_color: '#74e2f2', ai_count: 2,
+  }, (p, l) => ex.vv_init(p, l, 1)), 1);
+
+  const map = view();
+  assert.equal(map.self_ship.id, 0);
+  assert.deepEqual(map.contacts.map((ship) => ship.id), [1, 2]);
+  assert.ok(map.gates.every((gate) => gate.status !== null));
+  const secondAi = readOut(ex.vv_inspect(2));
+  const pov = readOut(ex.vv_inspect(1));
+  assert.equal(pov.self_ship.id, 1);
+  assert.ok(pov.planets.length < map.planets.length);
+  assert.equal(ex.vv_inspect(65537), 0);
+  assert.equal(view().self_ship.id, 1);
+
+  const thrust = { type: 'set_manual_thrust', x: 1, y: 0 };
+  assert.equal(apply(thrust), 0);
+  assert.deepEqual(view().self_ship.thrust, pov.self_ship.thrust);
+  assert.equal(apply({ type: 'set_paused', paused: true }), 1);
+  ex.vv_step(30);
+  assert.equal(view().tick, 0);
+  assert.equal(view().match_state.phase, 'paused');
+  assert.equal(apply({ type: 'set_game_speed', speed: 2 }), 1);
+  assert.equal(apply({ type: 'set_paused', paused: false }), 1);
+  ex.vv_step(30);
+  assert.equal(view().years_per_second, 2);
+  assert.deepEqual(view().self_ship.inventory, pov.self_ship.inventory.slice(1));
+  assert.deepEqual(readOut(ex.vv_inspect(2)).self_ship.inventory, secondAi.self_ship.inventory.slice(1));
+
+  const progressedMap = readOut(ex.vv_inspect(-1));
+  assert.deepEqual(progressedMap.self_ship.inventory, map.self_ship.inventory.slice(1));
+  assert.equal(apply(thrust), 0);
+  assert.equal(ex.vv_get_recording(), 0);
+});
+
+test('post-death inspection and finished recording replay preserve deterministic snapshots', async () => {
+  const { ex, outputBytes, readOut, withBytes, apply, view } = await openWasm();
+  // A Rust seed that cannot round-trip through a JS Number.
+  assert.notEqual(BigInt(Number('18446744073709545618')), 18446744073709545618n);
+  const config = encoder.encode(`{
+    "seed": 18446744073709545618,
+    "player_name": "Vanguard", "player_color": "#74e2f2", "ai_count": 1,
+    "map_half_size": 3200, "star_density": 0.4, "pulsar_count": 0, "wall_close_speed": 30
+  }`);
+  assert.equal(withBytes(config, (p, l) => ex.vv_init(p, l, 0)), 1);
+  const start = view();
+  assert.equal(ex.vv_get_recording(), 0);
+
+  ex.vv_step(100);
+  assert.equal(apply({ type: 'set_game_speed', speed: 3 }), 1);
+  assert.equal(apply({ type: 'set_research_projects', projects: [] }), 1);
+  const intermediate = view();
+
+  let current = intermediate;
+  while (current.self_ship.alive && current.tick < 6000) {
+    ex.vv_step(300);
+    current = view();
+  }
+  assert.equal(current.match_state.phase, 'defeated');
+  const examined = readOut(ex.vv_inspect(1));
+  assert.equal(examined.self_ship.id, 1);
+  assert.equal(apply({ type: 'set_research_projects', projects: [] }), 0);
+  assert.deepEqual(view(), examined);
+
+  const active = (snapshot) => snapshot.civs.some((civ) => civ.alive && !civ.extracted);
+  let terminal = readOut(ex.vv_inspect(-1));
+  while (active(terminal) && terminal.tick < 18000) {
+    ex.vv_step(600);
+    terminal = view();
+  }
+  assert.equal(active(terminal), false, 'fast-wall fixture must finish within 300 simulated years');
+  const recording = outputBytes(ex.vv_get_recording()).slice();
+  assert.equal(withBytes(encoder.encode('{"version":-1}'), ex.vv_load_replay), 0);
+  assert.deepEqual(view(), terminal);
+  assert.equal(withBytes(recording, ex.vv_load_replay), 1);
+  assert.equal(ex.vv_replay_end_tick(), BigInt(terminal.tick));
+  assert.equal(view().tick, 0);
+  assert.equal(view().contacts.length, 1);
+  assert.deepEqual(readOut(ex.vv_inspect(0)), start);
+  assert.equal(apply({ type: 'set_game_speed', speed: 6 }), 0);
+  ex.vv_seek_toward(100n, 60);
+  assert.equal(view().tick, 60);
+  ex.vv_step(40);
+  assert.deepEqual(view(), intermediate);
+
+  const kernel = new WasmKernel(`data:application/wasm;base64,${(await wasmBytes).toString('base64')}`);
+  const { shipId } = await kernel.connectReplay(recording);
+  assert.equal(shipId, 0);
+  assert.equal(kernel.inspectTarget, 'map');
+  assert.equal(kernel.getLatestView().tick, 0);
+  assert.equal(kernel.replayEndTick, terminal.tick);
+  kernel.seek(terminal.tick);
+  assert.deepEqual(kernel.getLatestView(), terminal);
+  kernel.inspect(0);
+  assert.equal(kernel.inspectTarget, 0);
+  assert.equal(kernel.getLatestView().self_ship.id, 0);
+  const histEnd0 = kernel.getHistory();
+  assert.ok(histEnd0 && histEnd0.fog_stamps.length > 1 && histEnd0.traces.some((tr) => tr.id === 0 && tr.is_self));
+  kernel.inspect('map', 1);
+  assert.equal(kernel.inspectTarget, 'map');
+  assert.equal(kernel.getLatestView().self_ship.id, 1);
+  const histMap1 = kernel.getHistory();
+  assert.ok(histMap1 && histMap1.fog_stamps.length === 0 && histMap1.traces.some((tr) => tr.id === 1 && tr.is_self));
+  kernel.inspect(0);
+  kernel.inspect(42);
+  assert.equal(kernel.inspectTarget, 0);
+  assert.equal(kernel.getLatestView().self_ship.id, 0);
+  kernel.seekToward(100, 20);
+  assert.equal(kernel.getLatestView().tick, 20);
+  kernel.seek(100);
+  assert.deepEqual(kernel.getLatestView(), intermediate);
+  const histMid0 = kernel.getHistory();
+  assert.ok(histMid0 && histMid0.tick === 100 && histMid0.fog_stamps.length >= 1);
+  kernel.step(terminal.tick);
+  assert.equal(kernel.getLatestView().tick, terminal.tick);
 });

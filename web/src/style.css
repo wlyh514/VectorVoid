@@ -3586,6 +3586,352 @@ button.tech-option-card.is-selectable:hover {
   color: #ff999e;
 }
 
+/* =========================================================
+   Inspection & Replay — spectator strip, read-only scopes,
+   session role controls, match-finished actions
+   ========================================================= */
+
+/* Observer strip: bottom-center instrument rail, brass-railed like the
+   floating windows so "viewing" chrome reads distinct from command chrome. */
+.inspector-strip {
+  position: absolute;
+  left: var(--dock-w);
+  right: 0;
+  bottom: 46px;
+  z-index: 44;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.strip-bar {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(760px, calc(100% - 24px));
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-top: 2px solid var(--brass);
+  border-radius: 4px;
+  background: var(--win-glass);
+  backdrop-filter: blur(12px);
+  box-shadow:
+    0 14px 34px rgba(2, 6, 14, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.strip-pov {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.strip-pov-icon,
+.pov-world {
+  display: inline-flex;
+}
+
+.pov-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px rgba(232, 238, 246, 0.25);
+  flex: 0 0 auto;
+}
+
+.pov-select {
+  min-width: 96px;
+  max-width: 200px;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid #2f4664;
+  border-radius: 3px;
+  background: #08111f;
+  color: var(--text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+}
+
+.strip-anchor {
+  padding-left: 10px;
+  border-left: 1px solid var(--line);
+  font: 11px var(--mono);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.strip-replay {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.strip-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--line-strong);
+  flex: 0 0 auto;
+}
+
+.strip-pos {
+  min-width: 56px;
+  text-align: right;
+  font: 600 11px var(--mono);
+  color: var(--cyan);
+  white-space: nowrap;
+}
+
+.strip-end {
+  font: 11px var(--mono);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.strip-slider {
+  width: min(220px, 26vw);
+  accent-color: var(--cyan);
+  cursor: ew-resize;
+}
+
+.strip-toggle {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: var(--bay);
+  color: var(--text);
+  flex: 0 0 auto;
+}
+
+.strip-toggle:hover {
+  border-color: var(--brass);
+  color: var(--brass);
+}
+
+.strip-bar :is(select, input, button):focus-visible {
+  outline: 2px solid var(--brass);
+  outline-offset: 1px;
+}
+
+/* Keep the bottom-left stack clear of the strip when it is on screen */
+.viewport:has(#inspector-strip:not([hidden])) .context-inspector {
+  bottom: 94px;
+}
+
+/* Spectator chrome: swap command hints for viewing hints, drop gameplay-only UI.
+   Scoped to any .is-inspecting ancestor (document.body in the app). */
+.chart-hint-spectate {
+  display: none;
+}
+
+.is-inspecting .chart-hint,
+.is-inspecting .chart-hint-mobile {
+  display: none;
+}
+
+.is-inspecting .chart-hint-spectate {
+  display: block;
+  font-size: 11px;
+  color: rgba(200, 162, 90, 0.92);
+  text-shadow: 0 1px 6px rgba(3, 8, 16, 0.95);
+}
+
+.is-inspecting .dock-footer,
+.is-inspecting .objective-pill {
+  display: none;
+}
+
+/* Read-only panel scopes: gameplay controls dimmed dead, everything readable */
+.is-readonly input[type='range']:disabled,
+.is-readonly input[type='checkbox']:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.win-readonly-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border: 1px solid rgba(200, 162, 90, 0.45);
+  border-radius: 999px;
+  background: rgba(200, 162, 90, 0.12);
+  color: var(--brass);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.win-readonly-badge[hidden] {
+  display: none;
+}
+
+/* Session setup: role checkbox + recording file input */
+.field-check {
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: rgba(8, 17, 31, 0.55);
+  cursor: pointer;
+  transition: border-color 110ms ease;
+}
+
+.field-check:hover {
+  border-color: var(--line-strong);
+}
+
+.field-check input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
+
+.check-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.check-title {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.field small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.field input[type='file'] {
+  height: auto;
+  padding: 6px 8px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.field input[type='file']::file-selector-button {
+  margin-right: 9px;
+  padding: 4px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 3px;
+  background: var(--bay);
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 110ms ease, color 110ms ease;
+}
+
+.field input[type='file']::file-selector-button:hover {
+  border-color: var(--brass);
+  color: var(--brass);
+}
+
+/* Match-finished card: replay is the primary action, saving is quiet utility */
+.modal-card.end-card {
+  width: min(480px, 100%);
+}
+
+.end-actions {
+  flex-wrap: wrap;
+}
+
+.btn-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--muted);
+}
+
+.btn-quiet:hover:not(:disabled) {
+  border-color: var(--line);
+  background: rgba(16, 30, 48, 0.6);
+  color: var(--text);
+}
+
+@media (max-width: 860px) {
+  .is-inspecting .chart-hint-spectate {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .inspector-strip {
+    bottom: 62px;
+  }
+
+  .viewport:has(#inspector-strip:not([hidden])) .chart-footer {
+    bottom: 114px;
+  }
+
+  .viewport:has(#inspector-strip:not([hidden])) .context-inspector {
+    bottom: 160px;
+  }
+}
+
+@media (max-width: 560px) {
+  .strip-bar {
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 6px;
+  }
+
+  .strip-replay {
+    flex-basis: 100%;
+    justify-content: center;
+  }
+
+  .strip-sep {
+    display: none;
+  }
+
+  .strip-slider {
+    width: min(240px, 46vw);
+  }
+
+  .viewport:has(#inspector-strip:not([hidden]) .strip-replay:not([hidden])) .chart-footer {
+    bottom: 158px;
+  }
+
+  .viewport:has(#inspector-strip:not([hidden]) .strip-replay:not([hidden])) .context-inspector {
+    bottom: 202px;
+  }
+}
+
+@media (pointer: coarse) {
+  .strip-bar {
+    padding: 7px 10px;
+  }
+
+  .pov-select {
+    min-height: 38px;
+    font-size: 13px;
+  }
+
+  .strip-toggle {
+    width: 42px;
+    height: 38px;
+  }
+
+  .strip-slider {
+    height: 34px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

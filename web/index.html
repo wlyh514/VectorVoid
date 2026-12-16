@@ -159,9 +159,12 @@
 
         <aside class="context-inspector" id="context-inspector" hidden></aside>
 
+        <div id="inspector-strip" hidden></div>
+
         <div class="chart-footer">
           <span class="chart-hint" data-i18n="chart.hint">Right-click: fly/order · Drag ship: thrust · Drag map: pan · Click: inspect · Shift+Click: queue · Scroll: zoom</span>
           <span class="chart-hint-mobile" data-i18n="chart.hint_mobile">Tap: order · Drag: thrust/pan · Pinch: zoom</span>
+          <span class="chart-hint-spectate" data-i18n="chart.hint_spectate">Spectating — ship commands disabled · Click: inspect · Drag: pan · Scroll: zoom</span>
           <div class="flight-pill">
             <span data-ti="gauge" data-ti-size="14"></span>
             <span class="flight-speed"><span id="tel-speed">0</span> <span class="flight-unit">km/s</span></span>
@@ -174,10 +177,15 @@
         </div>
 
         <div class="overlay-screen" id="end-overlay" hidden>
-          <div class="modal-card">
+          <div class="modal-card end-card">
             <h2 id="end-title">Signal lost</h2>
             <p id="end-detail"></p>
-            <button class="btn-primary" id="play-again-btn" type="button" data-i18n="end.play_again" disabled>Play again</button>
+            <div class="modal-actions end-actions">
+              <button class="btn-secondary btn-quiet" id="save-recording-btn" type="button" data-i18n="end.save_recording" hidden>Save recording</button>
+              <button class="btn-secondary" id="inspect-btn" type="button" data-i18n="end.spectate" hidden>Spectate galaxy</button>
+              <button class="btn-secondary" id="play-again-btn" type="button" data-i18n="end.play_again" disabled>Play again</button>
+              <button class="btn-primary" id="replay-btn" type="button" data-i18n="end.watch_replay" hidden>Watch replay</button>
+            </div>
           </div>
         </div>
 
@@ -226,6 +234,23 @@
             <span data-i18n="kernel.server_url">Server WebSocket URL</span>
             <input id="cfg-url" type="text" value="ws://localhost:8787/ws" />
           </label>
+
+          <div class="form-section-head" data-i18n="kernel.section_role">Role &amp; replay</div>
+
+          <label class="field field-check">
+            <input id="cfg-spectator" type="checkbox" />
+            <span class="check-copy">
+              <span class="check-title" data-i18n="kernel.spectator">Spectate (no ship)</span>
+              <small data-i18n="kernel.spectator_hint">Join as an observer — watch the whole galaxy or any civilization. Ship commands stay disabled.</small>
+            </span>
+          </label>
+
+          <label class="field">
+            <span data-i18n="kernel.open_recording">Open recording</span>
+            <input id="cfg-recording" type="file" accept=".vvrec,.json,application/json" />
+            <small class="field-hint" data-i18n="kernel.recording_hint">Replay a finished match from a saved .vvrec file.</small>
+          </label>
+
           <label class="field">
             <span data-i18n="kernel.civ_name">Civilization name</span>
             <input id="cfg-name" type="text" value="Vanguard" maxlength="24" />

@@ -48,6 +48,11 @@ export interface PanelUiState {
   readonly resourceHorizon: ProjectionHorizon;
   readonly blueprintFilter?: BlueprintFilter;
   readonly techSubTab?: TechSubTab;
+  /**
+   * Spectator/replay viewing: panels stay fully readable and navigable
+   * (tabs, filters, scrolling) but every gameplay command control is disabled.
+   */
+  readonly readOnly?: boolean;
 }
 
 export interface PanelCallbacks {
@@ -58,6 +63,61 @@ export interface PanelCallbacks {
   setResourceHorizon?: (horizon: ProjectionHorizon) => void;
   setBlueprintFilter?: (filter: BlueprintFilter) => void;
   setTechSubTab?: (tab: TechSubTab) => void;
+}
+
+/** CSS class marking a container whose gameplay controls are disabled (viewing only). */
+export const READONLY_CLASS = 'is-readonly';
+
+/**
+ * `data-action` values that issue ship/match commands. Everything else
+ * (`set-res-focus`, `set-bp-filter`, `set-tech-subtab`, `set-res-horizon`,
+ * `close-inspect`, `locate-point`) is pure UI navigation and stays enabled
+ * inside read-only scopes.
+ */
+export const GAMEPLAY_ACTIONS: Record<string, true> = {
+  'toggle-slot': true,
+  'toggle-category': true,
+  'unequip-slot': true,
+  'equip-item': true,
+  'queue-bp': true,
+  'cancel-queue': true,
+  'toggle-tech': true,
+  'clear-route': true,
+  'remove-stop': true,
+  'set-speed-preset': true,
+  'lock-target': true,
+  'clear-target': true,
+  'follow-ship': true,
+  'deploy-mine': true,
+  'order-orbit-star': true,
+  'queue-orbit-star': true,
+  'order-orbit-planet': true,
+  'queue-orbit-planet': true,
+  'order-dock-gate': true,
+  'queue-dock-gate': true,
+  'order-loot': true,
+};
+
+/**
+ * Mark (or unmark) any rendered panel scope — window body, context inspector —
+ * as read-only. Call AFTER rendering the scope's HTML: patchHtml strips the
+ * imperative `disabled` flags on the next render, so re-apply every render
+ * (windowManager.renderOpenWindows does this automatically for open windows).
+ *
+ * Only gameplay controls are disabled; tabs, filters, and camera actions keep
+ * working, and bindPanelActions ignores gameplay events inside `.is-readonly`
+ * scopes as a mid-frame backstop.
+ */
+export function setPanelReadOnly(root: HTMLElement, on: boolean): void {
+  root.classList.toggle(READONLY_CLASS, on);
+  if (!on) return;
+  root.querySelectorAll<HTMLButtonElement>('button[data-action]').forEach((btn) => {
+    const action = btn.dataset['action'];
+    if (action !== undefined && GAMEPLAY_ACTIONS[action] === true) btn.disabled = true;
+  });
+  root.querySelectorAll<HTMLInputElement>('[data-range], [data-toggle]').forEach((input) => {
+    input.disabled = true;
+  });
 }
 
 const FACILITY_CATEGORY_ORDER: readonly FacilityCategory[] = [
@@ -1431,6 +1491,9 @@ export function bindPanelActions(
     const view = getView();
     if (!view) return;
     const action = btn.dataset['action'];
+    // Spectator/replay backstop: gameplay commands never fire from a read-only scope,
+    // even in the gap before setPanelReadOnly re-runs on the next render.
+    if (action !== undefined && GAMEPLAY_ACTIONS[action] === true && btn.closest(`.${READONLY_CLASS}`)) return;
 
     switch (action) {
       case 'toggle-slot': {
@@ -1596,6 +1659,7 @@ export function bindPanelActions(
 
   root.addEventListener('input', (event) => {
     const input = event.target as HTMLInputElement;
+    if (input.closest(`.${READONLY_CLASS}`)) return;
     if (input.dataset['range'] === 'pop-ratio') {
       cb.send({ type: 'set_active_pop_ratio', ratio: Number(input.value) / 100 });
     } else if (input.dataset['range'] === 'cruise-speed') {
@@ -1605,6 +1669,7 @@ export function bindPanelActions(
 
   root.addEventListener('change', (event) => {
     const input = event.target as HTMLInputElement;
+    if (input.closest(`.${READONLY_CLASS}`)) return;
     if (input.dataset['toggle'] === 'auto-engage') {
       cb.send({ type: 'set_auto_engage', enabled: input.checked });
     }

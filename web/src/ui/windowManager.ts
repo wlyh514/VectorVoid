@@ -4,6 +4,7 @@ import { ti, type TablerIconName } from './icons.ts';
 import {
   bindPanelActions,
   renderDrawerPanel,
+  setPanelReadOnly,
   type PanelCallbacks,
   type PanelUiState,
   type WindowId,
@@ -99,6 +100,8 @@ interface ManagedWindow {
   readonly titleEl: HTMLElement;
   readonly pinBtn: HTMLButtonElement;
   readonly bodyEl: HTMLElement;
+  readonly readonlyBadgeEl: HTMLElement;
+  readonly readonlyLabelEl: HTMLElement;
   open: boolean;
   pinned: boolean;
   zIndex: number;
@@ -203,6 +206,10 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
         <div class="win-title-group">
           ${ti(meta.icon, { size: 17, color: meta.color, className: 'win-ti' })}
           <h2 class="win-title">${t(meta.titleKey)}</h2>
+          <span class="win-readonly-badge" data-role="readonly-badge" title="${t('kernel.spectator_hint')}" hidden>
+            ${ti('eye', { size: 12, color: '#c8a25a' })}
+            <span data-role="readonly-label">${t('window.readonly_badge')}</span>
+          </span>
         </div>
         <div class="win-controls">
           <button type="button" class="win-ctrl-btn win-pin-btn" data-role="pin" title="${t('window.pin')}" aria-label="${t('window.pin')}" aria-pressed="false">
@@ -221,6 +228,8 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
     const closeBtn = winEl.querySelector<HTMLButtonElement>('[data-role="close"]')!;
     const bodyEl = winEl.querySelector<HTMLElement>('[data-role="body"]')!;
     const headerEl = winEl.querySelector<HTMLElement>('.win-header')!;
+    const readonlyBadgeEl = winEl.querySelector<HTMLElement>('[data-role="readonly-badge"]')!;
+    const readonlyLabelEl = winEl.querySelector<HTMLElement>('[data-role="readonly-label"]')!;
 
     const managed: ManagedWindow = {
       id,
@@ -228,6 +237,8 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
       titleEl,
       pinBtn,
       bodyEl,
+      readonlyBadgeEl,
+      readonlyLabelEl,
       open: false,
       pinned: false,
       zIndex: zCounter,
@@ -459,9 +470,15 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
     },
 
     renderOpenWindows(view, catalog, uiState) {
+      const readOnly = uiState.readOnly === true;
       for (const win of windows.values()) {
         if (!win.open) continue;
         renderDrawerPanel(win.bodyEl, win.id, view, catalog, uiState);
+        // Re-applied every render: patchHtml strips imperative disabled flags,
+        // and viewing panels must stay navigable while gameplay controls are dead.
+        setPanelReadOnly(win.bodyEl, readOnly);
+        win.el.classList.toggle('is-readonly', readOnly);
+        win.readonlyBadgeEl.hidden = !readOnly;
       }
     },
 
@@ -521,6 +538,8 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
         if (win) {
           win.titleEl.textContent = t(meta.titleKey);
           win.el.setAttribute('aria-label', t(meta.titleKey));
+          win.readonlyLabelEl.textContent = t('window.readonly_badge');
+          win.readonlyBadgeEl.title = t('kernel.spectator_hint');
           const closeBtn = win.el.querySelector<HTMLButtonElement>('[data-role="close"]');
           if (closeBtn) closeBtn.title = t('window.close');
         }

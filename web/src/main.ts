@@ -15,7 +15,7 @@ import {
   type MessageKey,
 } from './i18n/index.ts';
 import { RemoteWsKernel } from './kernel/remoteKernel.ts';
-import { REMOTE_HOST_SHIP_ID, type KernelMode } from './kernel/types.ts';
+import type { InspectTarget, KernelMode } from './kernel/types.ts';
 import { WasmKernel } from './kernel/wasmKernel.ts';
 import type {
   ChartSelection,
@@ -28,9 +28,11 @@ import { createStarChart } from './render/chart.ts';
 import { bindChartPointerGestures } from './render/chartGestures.ts';
 import { createAlertTray, type AlertAction } from './ui/alerts.ts';
 import { hydrateTablerIcons, setIconSlot } from './ui/icons.ts';
+import { createInspectionControls } from './ui/inspectionControls.ts';
 import {
   bindPanelActions,
   renderContextInspector,
+  setPanelReadOnly,
   renderGuideResourcesHtml,
   renderMissionBriefing,
   type BlueprintFilter,
@@ -93,6 +95,11 @@ const cfgYpsVal = $<HTMLElement>('cfg-yps-val');
 const cfgError = $<HTMLElement>('cfg-error');
 const cfgCancel = $<HTMLButtonElement>('cfg-cancel');
 const cfgLaunch = $<HTMLButtonElement>('cfg-launch');
+const cfgSpectator = $<HTMLInputElement>('cfg-spectator');
+const cfgRecording = $<HTMLInputElement>('cfg-recording');
+const inspectButton = $<HTMLButtonElement>('inspect-btn');
+const replayButton = $<HTMLButtonElement>('replay-btn');
+const saveRecordingButton = $<HTMLButtonElement>('save-recording-btn');
 const guideResourcesBody = $<HTMLElement>('guide-resources-body');
 const pauseButton = $<HTMLButtonElement>('pause-btn');
 const playAgainButton = $<HTMLButtonElement>('play-again-btn');
@@ -101,7 +108,10 @@ const zoomOutButton = $<HTMLButtonElement>('zoom-out-btn');
 const tracesButton = $<HTMLButtonElement>('traces-btn');
 
 let kernel: WasmKernel | RemoteWsKernel | null = null;
-let shipId: number | null = null;
+let displayedTarget: InspectTarget | null = null;
+let displayedShipId: number | null = null;
+let finished = false;
+let replay: { end: number; playing: boolean; speed: number; seeking: number | null } | null = null;
 let catalog: StaticCatalog | null = null;
 let latestView: PlayerView | null = null;
 let lastHudView: PlayerView | null = null;
@@ -142,21 +152,31 @@ function getUiState(): PanelUiState {
     resourceHorizon,
     blueprintFilter,
     techSubTab,
+    readOnly: displayedTarget !== null,
   };
 }
 
 function canControlMatch(): boolean {
-  return kernel?.mode === 'wasm' || (kernel?.mode === 'remote' && shipId === REMOTE_HOST_SHIP_ID);
+  return kernel?.mode === 'wasm' || kernel?.isHost === true;
 }
 
 function togglePause(): void {
-  if (latestView && canControlMatch()) {
+  if (replay && kernel?.mode === 'wasm') {
+    if (latestView?.tick === replay.end) seekReplay(0);
+    replay.playing = !replay.playing;
+    simAccum = 0;
+    forceRefreshPanels();
+    return;
+  }
+  if (!finished && latestView && canControlMatch()) {
     sendCommand({ type: 'set_paused', paused: latestView.match_state.phase !== 'paused' });
   }
 }
 
 function sendCommand(cmd: Command): void {
   if (!kernel || !latestView) return;
+  if (replay || finished || (kernel.inspectTarget !== null &&
+      cmd.type !== 'set_paused' && cmd.type !== 'set_game_speed')) return;
   const prevNavMode = latestView.self_ship.nav_mode;
   kernel.sendCommand(cmd);
   if (cmd.type === 'set_manual_thrust') {
@@ -173,6 +193,27 @@ function sendCommand(cmd: Command): void {
   }
   forceRefreshPanels();
 }
+
+function seekReplay(tick: number): void {
+  if (!replay || kernel?.mode !== 'wasm') return;
+  simAccum = 0;
+  replay.seeking = Math.max(0, Math.min(replay.end, Math.round(tick)));
+  if (latestView) updateHud(latestView);
+}
+
+const inspectionControls = createInspectionControls(
+  (target) => {
+    if (!kernel) return;
+    if (target === 'map') {
+      // Keep the currently focused channel civ when returning to Full Galaxy if valid.
+      kernel.inspect('map', latestView?.self_ship.id ?? 0);
+    } else {
+      kernel.inspect(target);
+    }
+  },
+  seekReplay,
+  togglePause,
+);
 
 const panelCallbacks = {
   send: sendCommand,
@@ -316,13 +357,13 @@ function applyStaticTranslations(): void {
 }
 
 function currentGameSpeed(): number {
-  const raw = latestView?.years_per_second ?? lastConfig.years_per_second;
+  const raw = replay?.speed ?? latestView?.years_per_second ?? lastConfig.years_per_second;
   return Number.isFinite(raw) && raw > 0 ? raw : 1;
 }
 
 function updateSpeedButton(): void {
   const speed = currentGameSpeed();
-  const canControl = Boolean(latestView && canControlMatch());
+  const canControl = Boolean(latestView && canControlMatch() && (replay || !finished));
   const label = formatSpeedMultiplier(speed);
   speedButton.hidden = false;
   speedButton.disabled = !canControl;
@@ -333,7 +374,7 @@ function updateSpeedButton(): void {
 }
 
 function cycleSimSpeed(step: 1 | -1): void {
-  if (!latestView || !canControlMatch()) return;
+  if (!latestView || !canControlMatch() || (!replay && finished)) return;
   const cur = currentGameSpeed();
   let next: number;
   if (step === 1) {
@@ -342,7 +383,8 @@ function cycleSimSpeed(step: 1 | -1): void {
     const lower = [...SIM_SPEEDS].reverse().find((s) => s < cur - 1e-4);
     next = lower ?? SIM_SPEEDS[SIM_SPEEDS.length - 1]!;
   }
-  sendCommand({ type: 'set_game_speed', speed: next });
+  if (replay) replay.speed = next;
+  else sendCommand({ type: 'set_game_speed', speed: next });
   updateSpeedButton();
 }
 
@@ -355,12 +397,14 @@ function updateZoomButtons(): void {
 function renderSessionState(): void {
   updateSpeedButton();
   const retry = sessionState.kind === 'disconnected' || sessionState.kind === 'remote-failed';
-  const modeLabel = lastKernelMode === 'wasm' ? t('kernel.local') : t('kernel.remote');
+  const local = replay !== null || lastKernelMode === 'wasm';
+  const modeLabel = local ? t('kernel.local') : t('kernel.remote');
   const kernelLabel = retry ? t('kernel.reconnect') : modeLabel;
   $('kernel-label').textContent = kernelLabel;
   $('kernel-btn').title = retry ? kernelLabel : t('kernel.connect_title');
-  setIconSlot($('kernel-icon-slot'), 'server', 14, lastKernelMode === 'wasm' ? '#4fd1c5' : '#b38cf7');
+  setIconSlot($('kernel-icon-slot'), 'server', 14, local ? '#4fd1c5' : '#b38cf7');
   cfgLaunch.disabled = sessionState.kind === 'connecting';
+  cfgRecording.disabled = cfgLaunch.disabled;
   cfgLaunch.textContent =
     sessionState.kind === 'connecting' ? t('kernel.connecting')
       : cfgMode.value !== 'remote' ? t('kernel.launch')
@@ -381,6 +425,7 @@ function refreshInspector(view: PlayerView): void {
   if (!catalog) return;
   if (briefingOpen) renderMissionBriefing(contextInspector, view);
   else renderContextInspector(contextInspector, selection, view, catalog);
+  setPanelReadOnly(contextInspector, displayedTarget !== null);
 }
 
 function forceRefreshPanels(): void {
@@ -397,21 +442,15 @@ function updateHud(view: PlayerView): void {
   lastHudView = view;
   const s = view.self_ship;
 
-  const yps = view.years_per_second;
+  const yps = currentGameSpeed();
   const clockLabel = formatYearClock(view.time);
   updateSpeedButton();
 
   // Match status & clock cluster
   const statusPill = $('match-status-pill');
-  statusPill.dataset['phase'] = view.match_state.phase;
-  const statusText =
-    view.match_state.phase === 'running'
-      ? t('status.running')
-      : view.match_state.phase === 'paused'
-        ? t('status.paused')
-        : view.match_state.phase === 'extracted'
-          ? t('status.extracted')
-          : t('status.defeated');
+  const phase = replay ? (replay.playing ? 'running' : 'paused') : view.match_state.phase;
+  statusPill.dataset['phase'] = phase;
+  const statusText = t(`status.${phase}`);
   statusPill.title = `${statusText} · ${clockLabel} (${t('time.scale_badge', { rate: formatSpeedMultiplier(yps) })})`;
   $('match-clock').textContent = clockLabel;
 
@@ -446,20 +485,20 @@ function updateHud(view: PlayerView): void {
   });
 
   // Pause icon
-  const isPaused = view.match_state.phase === 'paused';
+  const isPaused = replay ? !replay.playing : view.match_state.phase === 'paused';
   setIconSlot(
     $('pause-icon-slot'),
     isPaused ? 'player-play' : 'player-pause',
     13,
     isPaused ? '#5ce0a0' : '#e6b85c',
   );
-  const canControl = canControlMatch();
+  const canControl = canControlMatch() && (!finished || replay !== null);
   const pauseLabel = canControl ? (isPaused ? t('action.resume') : t('action.pause')) : t('kernel.host_only');
   pauseButton.disabled = !canControl;
   pauseButton.title = canControl ? `${pauseLabel} (Space)` : pauseLabel;
   pauseButton.setAttribute('aria-label', pauseLabel);
-  playAgainButton.disabled = !canControl;
-  playAgainButton.title = canControl ? '' : t('kernel.host_only');
+  playAgainButton.disabled = !finished && !canControl;
+  playAgainButton.title = playAgainButton.disabled ? t('kernel.host_only') : '';
 
   // Nearest star badge + live activity indicator
   let nearestStar = view.stars[0];
@@ -590,7 +629,23 @@ function updateHud(view: PlayerView): void {
 
   // End-of-match overlay
   const ms = view.match_state;
-  if (ms.phase === 'extracted') {
+  const target = kernel?.inspectTarget ?? null;
+  if (target === null && !replay) {
+    inspectionControls.hide();
+  } else {
+    inspectionControls.update(view, target, replay);
+  }
+  const eliminated = ms.phase === 'extracted' || ms.phase === 'defeated';
+  inspectButton.hidden = finished || target !== null || !eliminated;
+  const hasRecord = !replay && finished && kernel?.getRecording() != null;
+  replayButton.hidden = saveRecordingButton.hidden = !hasRecord;
+  if (replay || (target !== null && !finished)) {
+    endOverlay.hidden = true;
+  } else if (finished) {
+    endOverlay.hidden = false;
+    $('end-title').textContent = t('end.match_finished');
+    $('end-detail').textContent = t('end.match_finished_detail');
+  } else if (ms.phase === 'extracted') {
     endOverlay.hidden = false;
     const winner = view.civs.find((c) => c.id === ms.winner_id);
     if (ms.winner_id === s.id) {
@@ -661,7 +716,12 @@ function clearSession(): void {
   unsubSnapshot = null;
   kernel?.disconnect();
   kernel = null;
-  shipId = null;
+  replay = null;
+  finished = false;
+  displayedTarget = null;
+  displayedShipId = null;
+  document.body.classList.remove('is-inspecting');
+  inspectionControls.hide();
   catalog = null;
   latestView = null;
   lastHudView = null;
@@ -687,6 +747,69 @@ function openSessionModal(returnTo: 'none' | 'game' = latestView ? 'game' : 'non
   syncClientScreen();
 }
 
+function publishView(view: PlayerView): void {
+  const target = kernel?.inspectTarget ?? null;
+  const revealMap = target === 'map';
+  const perspectiveChanged = target !== displayedTarget;
+  const mapFocusChanged = !perspectiveChanged && revealMap && displayedShipId !== view.self_ship.id;
+  latestView = view;
+  finished = !view.civs.some((civ) => civ.alive && !civ.extracted);
+  if (replay && kernel?.mode === 'wasm') {
+    replay.end = kernel.replayEndTick!;
+    if (view.tick >= replay.end) replay.playing = false;
+  }
+  const initialAttach = displayedShipId === null;
+  displayedShipId = view.self_ship.id;
+  if (perspectiveChanged) {
+    displayedTarget = target;
+    document.body.classList.toggle('is-inspecting', target !== null);
+    selection = hoverSelection = { kind: 'none' };
+    briefingOpen = target === null;
+    contextInspector.hidden = !briefingOpen;
+    heldKeys.clear();
+    chartGestures.reset();
+    const history = kernel?.getHistory() ?? null;
+    if (history) chart.hydrateHistory(view, history, revealMap);
+    else chart.resetFog();
+    if (revealMap) chart.setGalaxyOverview(view.map_half_size);
+    else chart.centerOnShip();
+    updateZoomButtons();
+    refreshOnNextSnapshot = true;
+  } else if (mapFocusChanged) {
+    // Switching channel focus in Full Galaxy stays on the galaxy view and refreshes panels.
+    const history = kernel?.mode === 'remote' ? kernel.getHistory() : null;
+    if (history) chart.hydrateHistory(view, history, true);
+    else chart.syncTrace(view, true);
+    refreshOnNextSnapshot = true;
+  } else if (kernel?.mode === 'remote') {
+    const history = kernel.getHistory();
+    if (history) chart.hydrateHistory(view, history, revealMap);
+    else chart.syncTrace(view, revealMap);
+  } else if (initialAttach) {
+    const history = kernel?.getHistory() ?? null;
+    if (history) chart.hydrateHistory(view, history, revealMap);
+    else chart.syncTrace(view, revealMap);
+  } else if (!replay || replay.seeking === null) {
+    chart.syncTrace(view, revealMap);
+  }
+  if (refreshOnNextSnapshot && !activePanelPointer) {
+    refreshOnNextSnapshot = false;
+    forceRefreshPanels();
+  }
+}
+
+function attachSession(next: WasmKernel | RemoteWsKernel, nextCatalog: StaticCatalog): void {
+  kernel = next;
+  catalog = nextCatalog;
+  sessionState = { kind: 'idle' };
+  unsubSnapshot = next.onSnapshot(publishView);
+  chart.centerOnShip();
+  const view = next.getLatestView();
+  if (view) publishView(view);
+  updateZoomButtons();
+  renderSessionState();
+}
+
 async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: string): Promise<void> {
   if (sessionState.kind === 'connecting') return;
   clearSession();
@@ -696,7 +819,8 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
   sessionState = { kind: 'connecting' };
   renderSessionState();
 
-  const nextKernel = mode === 'wasm' ? new WasmKernel() : new RemoteWsKernel(remoteUrl);
+  const nextKernel = mode === 'wasm' ? new WasmKernel(undefined, cfgSpectator.checked)
+    : new RemoteWsKernel(remoteUrl, cfgSpectator.checked);
   let res;
   try {
     res = nextKernel.mode === 'wasm' ? await nextKernel.connect(config)
@@ -713,26 +837,52 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
     return;
   }
 
-  kernel = nextKernel;
-  shipId = res.shipId;
-  catalog = res.catalog;
-  sessionState = { kind: 'idle' };
+  attachSession(nextKernel, res.catalog);
   saveStoredSessionSettings({ mode, remoteUrl, config });
-  unsubSnapshot = kernel.onSnapshot((view) => {
-    latestView = view;
-    chart.syncTrace(view);
-    if (refreshOnNextSnapshot && !activePanelPointer) {
-      refreshOnNextSnapshot = false;
-      forceRefreshPanels();
-    }
-  });
-  latestView = kernel.getLatestView();
-  if (latestView) chart.syncTrace(latestView);
-  chart.centerOnShip();
-  updateZoomButtons();
-  renderSessionState();
   enterHelpFromLaunch();
 }
+
+async function openRecording(source: File | Uint8Array): Promise<void> {
+  if (sessionState.kind === 'connecting') return;
+  sessionState = { kind: 'connecting' };
+  renderSessionState();
+  const next = new WasmKernel();
+  try {
+    const bytes = source instanceof File ? new Uint8Array(await source.arrayBuffer()) : source;
+    const result = await next.connectReplay(bytes);
+    clearSession();
+    replay = { end: next.replayEndTick!, playing: false, speed: 1, seeking: null };
+    clientScreen = { phase: 'game' };
+    syncClientScreen();
+    attachSession(next, result.catalog);
+  } catch {
+    next.disconnect();
+    openSessionModal(latestView ? 'game' : 'none');
+    sessionState = { kind: 'local-failed', message: t('replay.invalid_file') };
+    renderSessionState();
+  }
+}
+
+cfgRecording.addEventListener('change', () => {
+  const file = cfgRecording.files?.[0];
+  cfgRecording.value = '';
+  if (file) void openRecording(file);
+});
+inspectButton.addEventListener('click', () => kernel?.inspect('map'));
+replayButton.addEventListener('click', () => {
+  const bytes = kernel?.getRecording();
+  if (bytes) void openRecording(bytes);
+});
+saveRecordingButton.addEventListener('click', () => {
+  const bytes = kernel?.getRecording();
+  if (!bytes) return;
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+  link.href = url;
+  link.download = `vector-void-${latestView?.tick}.vvrec`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
 
 // Wire context inspector interactions
 bindPanelActions(contextInspector, () => latestView, panelCallbacks);
@@ -875,6 +1025,10 @@ cfgLaunch.addEventListener('click', () => {
 });
 
 playAgainButton.addEventListener('click', () => {
+  if (finished) {
+    openSessionModal('game');
+    return;
+  }
   if (!kernel || !latestView || !canControlMatch()) return;
   const nextCfg: MatchConfig = {
     ...lastConfig,
@@ -922,7 +1076,7 @@ $('cut-btn').addEventListener('click', () => sendCommand({ type: 'cut_thrust' })
 // Canvas pointer interaction: pinch -> smooth zoom, drag ship -> manual thrust, drag map -> pan, tap -> select, Shift+Click -> waypoint
 const chartGestures = bindChartPointerGestures(canvas, {
   hasView: () => latestView !== null,
-  isNearOwnShip: (x, y) => (latestView ? chart.isNearOwnShip(x, y, latestView) : false),
+  isNearOwnShip: (x, y) => Boolean(latestView && kernel?.inspectTarget === null && chart.isNearOwnShip(x, y, latestView)),
   isFollowingShip: () => chart.isFollowingShip(),
   onHover: (x, y) => {
     if (!latestView) return;
@@ -945,7 +1099,15 @@ const chartGestures = bindChartPointerGestures(canvas, {
   onSelectTap: (x, y) => {
     if (!latestView) return;
     briefingOpen = false;
-    selection = chart.hitTest(x, y, latestView);
+    const hit = chart.hitTest(x, y, latestView);
+    if (kernel?.inspectTarget === 'map' && hit.kind === 'contact') {
+      selection = { kind: 'none' };
+      contextInspector.hidden = true;
+      kernel.inspect('map', hit.shipId);
+      forceRefreshPanels();
+      return;
+    }
+    selection = hit;
     refreshInspector(latestView);
   },
   onThrustDrag: (x, y) => {
@@ -970,6 +1132,7 @@ canvas.addEventListener('contextmenu', (e) => {
   briefingOpen = false;
   selection = hit;
   refreshInspector(latestView);
+  if (kernel?.inspectTarget !== null) return;
   if (hit.kind === 'star') {
     const st = latestView.stars.find((item) => item.id === hit.starId);
     if (st) {
@@ -1020,6 +1183,7 @@ canvas.addEventListener(
 // Keyboard flight, camera, and dock window shortcuts (1-6, Esc)
 const heldKeys = new Set<string>();
 function updateKeyboardThrust(): void {
+  if (kernel?.inspectTarget !== null) return;
   let tx = 0;
   let ty = 0;
   if (heldKeys.has('ArrowLeft') || heldKeys.has('KeyA')) tx -= 1;
@@ -1146,10 +1310,23 @@ function frame(now: number): void {
   const dt = Math.min(0.08, Math.max(0.001, (now - lastFrameMs) / 1000));
   lastFrameMs = now;
   const activeSpeed = currentGameSpeed();
-  const isPaused = latestView?.match_state.phase === 'paused';
+  const isPaused = replay ? !replay.playing : finished || latestView?.match_state.phase === 'paused';
 
   if (kernel && kernel.mode === 'wasm') {
-    if (isPaused) {
+    if (replay && replay.seeking !== null) {
+      // A long first seek must not monopolize the UI. Repurpose the same cursor
+      // on the next frame if the user moves the slider again.
+      const target = replay.seeking;
+      kernel.seekToward(target, 360);
+      if (latestView) {
+        const history = kernel.getHistory();
+        if (history) chart.hydrateHistory(latestView, history, kernel.inspectTarget === 'map');
+      }
+      if (latestView?.tick === target || (finished && latestView && latestView.tick < target)) {
+        replay.seeking = null;
+        if (latestView) updateHud(latestView);
+      }
+    } else if (isPaused) {
       simAccum = 0;
     } else {
       // Game speed directly sets the simulation tick rate (60Hz * speed);
@@ -1172,8 +1349,9 @@ function frame(now: number): void {
       hover: hoverSelection,
       showWeaponRanges: winMgr.isOpen('combat'),
       showTraces,
+      revealMap: kernel?.inspectTarget === 'map',
     });
-    if (kernel?.mode !== 'remote' || latestView !== lastHudView) updateHud(latestView);
+    if (latestView !== lastHudView) updateHud(latestView);
     if (now - lastPanelRenderAt >= PANEL_REFRESH_MS) {
       alertTray.update(latestView, catalog);
       if (!activePanelPointer) {

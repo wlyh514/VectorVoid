@@ -4,7 +4,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut config = prost_build::Config::new();
     config
         .protoc_executable(protoc_bin_vendored::protoc_bin_path()?)
-        .type_attribute(".", "#[derive(serde::Serialize)]");
+        .type_attribute(".", "#[derive(serde::Serialize)]")
+        .bytes([".vv.Snapshot.recording"])
+        .field_attribute(".vv.Snapshot.recording", "#[serde(skip)]");
 
     // The benchmark's JSON patch should omit unchanged fields, but preserve
     // present default values, empty events, and a present (even empty) order.

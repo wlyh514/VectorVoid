@@ -1,17 +1,33 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
 import { t } from '../i18n/index.ts';
-import { REMOTE_HOST_SHIP_ID } from '../kernel/types.ts';
 import type { ChartSelection } from '../protocol.ts';
 import { createAlertTray } from '../ui/alerts.ts';
 import { ti } from '../ui/icons.ts';
-import { formatSigned, renderContextInspector, renderGuideResourcesHtml, renderMissionBriefing } from '../ui/panels.ts';
-import { createGateApproach, createMockPlayerView, createSupplyRun, MOCK_CATALOG, MOCK_REMOTE_SESSION } from './fixtures.ts';
+import { createInspectionControls } from '../ui/inspectionControls.ts';
+import {
+  formatSigned,
+  renderContextInspector,
+  renderGuideResourcesHtml,
+  renderMissionBriefing,
+  setPanelReadOnly,
+} from '../ui/panels.ts';
+import {
+  createFinalStandings,
+  createGateApproach,
+  createMockPlayerView,
+  createSupplyRun,
+  MOCK_CATALOG,
+  MOCK_REMOTE_SESSION,
+} from './fixtures.ts';
 
 const meta: Meta = {
   title: 'UI/HUD & Overlays',
 };
 
 export default meta;
+
+/** Multiplayer hosts fly ship 0; any other remote ship id is a guest (host-only controls disabled). */
+const REMOTE_HOST_SHIP_ID = 0;
 
 export const TopRibbonStates: StoryObj = {
   render: () => {
@@ -231,6 +247,19 @@ export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'r
             <span>${t('kernel.server_url')}</span>
             <input type="text" value="${MOCK_REMOTE_SESSION.url}" />
           </label>
+          <div class="form-section-head">${t('kernel.section_role')}</div>
+          <label class="field field-check">
+            <input type="checkbox" />
+            <span class="check-copy">
+              <span class="check-title">${t('kernel.spectator')}</span>
+              <small>${t('kernel.spectator_hint')}</small>
+            </span>
+          </label>
+          <label class="field">
+            <span>${t('kernel.open_recording')}</span>
+            <input type="file" accept=".vvrec,.json,application/json" />
+            <small class="field-hint">${t('kernel.recording_hint')}</small>
+          </label>
           <label class="field">
             <span>${t('kernel.civ_name')}</span>
             <input type="text" value="Vanguard" />
@@ -355,17 +384,136 @@ export const MatchEndModals: StoryObj = {
     stage.style.gap = '20px';
     stage.style.justifyContent = 'center';
     stage.innerHTML = `
-      <div class="modal-card">
+      <div class="modal-card end-card">
         <h2>${t('end.victory_title')}</h2>
         <p>${t('end.victory_detail', { name: 'Vanguard', time: '374.0 yr' })}</p>
-        <button class="btn-primary" type="button">${t('end.play_again')}</button>
+        <div class="modal-actions end-actions">
+          <button class="btn-secondary" type="button">${t('end.play_again')}</button>
+        </div>
       </div>
-      <div class="modal-card" style="border-top-color: var(--danger)">
+      <div class="modal-card end-card" style="border-top-color: var(--danger)">
         <h2>${t('end.defeat_title')}</h2>
         <p>${t('end.defeat_wall')}</p>
-        <button class="btn-primary" type="button" disabled title="${t('kernel.host_only')}">${t('end.play_again')}</button>
+        <div class="modal-actions end-actions">
+          <button class="btn-secondary" type="button" disabled title="${t('kernel.host_only')}">${t('end.play_again')}</button>
+        </div>
+      </div>
+      <div class="modal-card end-card" style="border-top-color: var(--danger)">
+        <h2>${t('end.defeat_title')}</h2>
+        <p>${t('end.defeat_hull')}</p>
+        <div class="modal-actions end-actions">
+          <button class="btn-secondary" type="button">${t('end.spectate')}</button>
+          <button class="btn-secondary" type="button">${t('end.play_again')}</button>
+        </div>
+      </div>
+      <div class="modal-card end-card" style="border-top-color: var(--brass)">
+        <h2>${t('end.match_finished')}</h2>
+        <p>${t('end.match_finished_detail')}</p>
+        <div class="modal-actions end-actions">
+          <button class="btn-secondary btn-quiet" type="button">${t('end.save_recording')}</button>
+          <button class="btn-secondary" type="button">${t('end.play_again')}</button>
+          <button class="btn-primary" type="button">${t('end.watch_replay')}</button>
+        </div>
       </div>
     `;
+    return stage;
+  },
+};
+
+type StripMode = 'liveCiv' | 'liveMap' | 'replayPaused' | 'replayPlaying' | 'replaySeeking';
+
+export const InspectionStrip: StoryObj<{ mode: StripMode }> = {
+  args: { mode: 'replayPaused' },
+  argTypes: {
+    mode: { control: 'select', options: ['liveCiv', 'liveMap', 'replayPaused', 'replayPlaying', 'replaySeeking'] },
+  },
+  render: ({ mode }) => {
+    const stage = document.createElement('div');
+    stage.className = 'sb-stage';
+
+    const frame = document.createElement('div');
+    frame.className = 'viewport';
+    frame.style.height = '300px';
+    frame.style.width = '100%';
+    frame.style.border = '1px solid var(--line)';
+    frame.style.borderRadius = '8px';
+
+    const mount = document.createElement('div');
+    mount.hidden = true;
+    frame.appendChild(mount);
+    stage.appendChild(frame);
+
+    const log = document.createElement('p');
+    log.className = 'inspect-desc';
+    log.textContent = 'Interact with the strip — callbacks log here.';
+    stage.appendChild(log);
+
+    const controls = createInspectionControls(
+      (target) => {
+        log.textContent = `onTarget(${typeof target === 'number' ? target : `'${target}'`})`;
+      },
+      (tick) => {
+        log.textContent = `onSeek(${tick})`;
+      },
+      () => {
+        log.textContent = 'onToggle()';
+      },
+      mount,
+    );
+
+    const live = createMockPlayerView();
+    const finished = createFinalStandings();
+    switch (mode) {
+      case 'liveCiv':
+        controls.update(live, 1, null);
+        break;
+      case 'liveMap':
+        controls.update(live, 'map', null);
+        break;
+      case 'replayPaused':
+        controls.update(finished, 'map', { end: finished.tick, playing: false });
+        break;
+      case 'replayPlaying':
+        controls.update(finished, 'map', { end: finished.tick, playing: true });
+        break;
+      case 'replaySeeking':
+        // Thumb parked at the requested tick while the elapsed readout lags behind
+        controls.update(
+          { ...finished, tick: 11280, time: 188, time_years: 188 },
+          'map',
+          { end: finished.tick, playing: false, seeking: 20000 },
+        );
+        break;
+    }
+    return stage;
+  },
+};
+
+export const ReadOnlyContextInspector: StoryObj = {
+  render: () => {
+    const view = createSupplyRun();
+    const stage = document.createElement('div');
+    stage.className = 'sb-stage';
+
+    const grid = document.createElement('div');
+    grid.className = 'sb-grid';
+    for (const readOnly of [false, true]) {
+      const wrap = document.createElement('div');
+      wrap.className = 'sb-inspector-wrap';
+      const el = document.createElement('aside');
+      el.className = 'context-inspector';
+      renderContextInspector(el, { kind: 'contact', shipId: 1 }, view, MOCK_CATALOG);
+      setPanelReadOnly(el, readOnly);
+      const caption = document.createElement('p');
+      caption.className = 'inspect-desc';
+      caption.textContent = readOnly
+        ? `${t('window.readonly_badge')} — ${t('kernel.spectator')}`
+        : t('kernel.mode_local');
+      wrap.append(el, caption);
+      grid.appendChild(wrap);
+    }
+
+    stage.appendChild(grid);
     return stage;
   },
 };

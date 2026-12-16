@@ -254,7 +254,7 @@ fn guide_orbit_frame(
         false
     };
 
-    let mag = radial_burn.hypot(tangent_burn).max(ENGINE_ACCELERATION);
+    let mag = crate::math::hypot(radial_burn, tangent_burn).max(ENGINE_ACCELERATION);
     let thrust = Vec2::new(
         (radial_burn * u.x - tangent_burn * u.y) / mag,
         (radial_burn * u.y + tangent_burn * u.x) / mag,

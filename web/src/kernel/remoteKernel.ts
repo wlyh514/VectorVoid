@@ -1,8 +1,8 @@
 import { create, fromBinary, toBinary, type MessageInitShape } from '@bufbuild/protobuf';
-import type { Command, MatchConfig, PlayerView, StaticCatalog } from '../protocol.ts';
+import type { Command, MatchConfig, PlayerView, StaticCatalog, ViewHistory } from '../protocol.ts';
 import { RenderInterpolator } from '../render/interpolation.ts';
-import { REMOTE_HOST_SHIP_ID, type GameKernel } from './types.ts';
-import { applyViewPatch, fromCatalog, fromPlayerView, toCommand, toMatchConfig } from './remoteProtocol.ts';
+import type { GameKernel, InspectTarget } from './types.ts';
+import { applyViewPatch, fromCatalog, fromInspectTarget, fromPlayerView, fromViewHistory, toCommand, toInspectTarget, toMatchConfig } from './remoteProtocol.ts';
 import { ClientFrameSchema, ServerFrameSchema, type Delta, type Snapshot } from './wire_pb.ts';
 
 const CONNECTION_TIMEOUT_MS = 6000;
@@ -11,6 +11,8 @@ interface Baseline {
   readonly epoch: number;
   readonly seq: number;
   readonly view: PlayerView;
+  readonly inspectTarget: InspectTarget | null;
+  readonly host: boolean;
 }
 
 interface Connection {
@@ -19,6 +21,7 @@ interface Connection {
   readonly dispose: () => void;
   readonly onDisconnect: (() => void) | undefined;
   shipId: number | null;
+  host: boolean;
   lastPublicationAt: number;
   baseline: Baseline | null;
   resyncPending: boolean;
@@ -39,18 +42,31 @@ function send(socket: WebSocket, frame: MessageInitShape<typeof ClientFrameSchem
 export class RemoteWsKernel implements GameKernel {
   readonly mode = 'remote' as const;
   private readonly url: string;
+  private readonly spectator: boolean;
   private connection: Connection | null = null;
+  private retained: Baseline | null = null;
+  private recording: Uint8Array<ArrayBuffer> | null = null;
+  private snapshotHistory: ViewHistory | null = null;
   private readonly interpolation = new RenderInterpolator();
   private readonly listeners = new Set<(view: PlayerView) => void>();
 
-  constructor(url: string) {
+  constructor(url: string, spectator = false) {
     this.url = url;
+    this.spectator = spectator;
+  }
+
+  get isHost(): boolean {
+    return this.connection?.baseline?.host ?? this.connection?.host ?? false;
+  }
+
+  get inspectTarget(): InspectTarget | null {
+    return (this.connection?.baseline ?? this.retained)?.inspectTarget ?? null;
   }
 
   connect(config: MatchConfig, onDisconnect?: () => void): Promise<{ shipId: number; catalog: StaticCatalog }> {
     this.disconnect();
     return new Promise((resolve, reject) => {
-      const socket = new WebSocket(this.url, 'vv.protobuf.v2');
+      const socket = new WebSocket(this.url, 'vv.protobuf.v3');
       socket.binaryType = 'arraybuffer';
       const page = typeof document === 'undefined' ? null : document;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -72,6 +88,7 @@ export class RemoteWsKernel implements GameKernel {
         socket,
         onDisconnect,
         shipId: null,
+        host: false,
         baseline: null,
         resyncPending: false,
         lastPublicationAt: performance.now(),
@@ -87,7 +104,7 @@ export class RemoteWsKernel implements GameKernel {
 
       socket.addEventListener('open', () => {
         if (this.connection !== connection) return;
-        send(socket, { body: { case: 'join', value: { name: config.player_name, color: config.player_color } } });
+        send(socket, { body: { case: 'join', value: { config: toMatchConfig(config), spectator: this.spectator } } });
       });
       socket.addEventListener('message', (event) => {
         if (this.connection !== connection || !(event.data instanceof ArrayBuffer)) return;
@@ -106,6 +123,7 @@ export class RemoteWsKernel implements GameKernel {
               const catalog = fromCatalog(body.value.catalog);
               connection.lastPublicationAt = performance.now();
               connection.shipId = body.value.shipId;
+              connection.host = body.value.host;
               resolve({ shipId: body.value.shipId, catalog });
             } catch (error) {
               this.close(connection, error instanceof Error ? error : new Error(String(error)));
@@ -126,10 +144,14 @@ export class RemoteWsKernel implements GameKernel {
     if (this.connection !== connection) return;
     this.connection = null;
     connection.dispose();
-    this.interpolation.reset();
+    if (!intentional && this.recording && connection.baseline) {
+      this.retained = connection.baseline;
+    } else {
+      this.interpolation.reset();
+    }
     if (connection.shipId === null) connection.fail(error);
     connection.socket.close();
-    if (connection.shipId !== null && !intentional) connection.onDisconnect?.();
+    if (connection.shipId !== null && !intentional && !this.recording) connection.onDisconnect?.();
   }
 
   private resync(connection: Connection): void {
@@ -139,7 +161,7 @@ export class RemoteWsKernel implements GameKernel {
     send(connection.socket, { body: { case: 'resync', value: true } });
   }
 
-  private receiveSnapshot(connection: Connection, { epoch, seq, view }: Snapshot): void {
+  private receiveSnapshot(connection: Connection, { epoch, seq, view, viewer, recording, history }: Snapshot): void {
     const previous = connection.baseline;
     if (previous) {
       if (epoch === previous.epoch) {
@@ -148,19 +170,28 @@ export class RemoteWsKernel implements GameKernel {
       } else if (!isNewer(epoch, previous.epoch)) return;
     }
     let mapped: PlayerView;
+    let inspectTarget: InspectTarget | null;
+    let mappedHistory: ViewHistory | null;
     try {
       if (!view) throw new Error('Snapshot did not include a view');
+      if (!viewer) throw new Error('Snapshot did not include viewer state');
+      inspectTarget = fromInspectTarget(viewer.inspect);
       mapped = fromPlayerView(view);
+      mappedHistory = history ? fromViewHistory(history) : null;
     } catch {
       this.resync(connection);
       return;
     }
-    if (connection.resyncPending || (previous &&
-        (epoch !== previous.epoch || seq !== ((previous.seq + 1) >>> 0)))) {
+    if (recording.byteLength > 0 && recording.buffer instanceof ArrayBuffer) {
+      this.recording = new Uint8Array(recording.buffer, recording.byteOffset, recording.byteLength);
+      this.interpolation.reset();
+    } else if (connection.resyncPending || (previous &&
+        (epoch !== previous.epoch || seq !== ((previous.seq + 1) >>> 0) || inspectTarget !== previous.inspectTarget))) {
       this.interpolation.reset();
     }
     connection.resyncPending = false;
-    this.publish(connection, { epoch, seq, view: mapped });
+    this.snapshotHistory = mappedHistory;
+    this.publish(connection, { epoch, seq, view: mapped, inspectTarget, host: viewer.host });
   }
 
   private receiveDelta(connection: Connection, { epoch, baseSeq, seq, patch }: Delta): void {
@@ -180,7 +211,8 @@ export class RemoteWsKernel implements GameKernel {
       this.resync(connection);
       return;
     }
-    this.publish(connection, { epoch, seq, view });
+    this.snapshotHistory = null;
+    this.publish(connection, { ...previous, seq, view });
   }
 
   private publish(connection: Connection, baseline: Baseline): void {
@@ -200,24 +232,39 @@ export class RemoteWsKernel implements GameKernel {
   sendCommand(cmd: Command): void {
     const connection = this.connection;
     const hostOnly = cmd.type === 'set_paused' || cmd.type === 'set_game_speed';
-    if (connection && connection.shipId !== null && (!hostOnly || connection.shipId === REMOTE_HOST_SHIP_ID)) {
+    if (connection && connection.shipId !== null && !this.recording &&
+        (hostOnly ? this.isHost : (!this.spectator && this.inspectTarget === null))) {
       send(connection.socket, { body: { case: 'command', value: toCommand(cmd) } });
     }
   }
 
   resetMatch(config: MatchConfig): void {
     const connection = this.connection;
-    if (connection?.shipId === REMOTE_HOST_SHIP_ID) {
+    if (connection && this.isHost && !this.recording) {
       send(connection.socket, { body: { case: 'resetMatch', value: toMatchConfig(config) } });
     }
   }
 
+  inspect(target: InspectTarget, mapFocus?: number): void {
+    if (this.connection && this.inspectTarget !== null) {
+      send(this.connection.socket, { body: { case: 'inspect', value: toInspectTarget(target, mapFocus) } });
+    }
+  }
+
+  getHistory(): ViewHistory | null {
+    return this.snapshotHistory;
+  }
+
+  getRecording(): Uint8Array<ArrayBuffer> | null {
+    return this.recording;
+  }
+
   getLatestView(): PlayerView | null {
-    return this.connection?.baseline?.view ?? null;
+    return (this.connection?.baseline ?? this.retained)?.view ?? null;
   }
 
   sampleChartView(now: number): PlayerView | null {
-    return this.interpolation.sample(now);
+    return this.interpolation.sample(now) ?? this.retained?.view ?? null;
   }
 
   onSnapshot(listener: (view: PlayerView) => void): () => void {
@@ -227,6 +274,10 @@ export class RemoteWsKernel implements GameKernel {
 
   disconnect(): void {
     if (this.connection) this.close(this.connection, new Error('Disconnected'), true);
+    this.retained = null;
+    this.recording = null;
+    this.snapshotHistory = null;
+    this.interpolation.reset();
     this.listeners.clear();
   }
 }

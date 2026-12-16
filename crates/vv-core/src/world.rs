@@ -106,19 +106,19 @@ pub struct Planet {
 impl Planet {
     #[inline]
     pub fn position_at(&self, star_pos: Vec2, time: f64) -> Vec2 {
-        let angle = self.orbit_phase + self.orbit_rate * time;
+        let dir = Vec2::from_angle(self.orbit_phase + self.orbit_rate * time);
         Vec2::new(
-            star_pos.x + self.orbit_range * angle.cos(),
-            star_pos.y + self.orbit_range * angle.sin(),
+            star_pos.x + self.orbit_range * dir.x,
+            star_pos.y + self.orbit_range * dir.y,
         )
     }
 
     #[inline]
     pub fn velocity_at(&self, time: f64) -> Vec2 {
-        let angle = self.orbit_phase + self.orbit_rate * time;
+        let dir = Vec2::from_angle(self.orbit_phase + self.orbit_rate * time);
         Vec2::new(
-            -self.orbit_speed * angle.sin(),
-            self.orbit_speed * angle.cos(),
+            -self.orbit_speed * dir.y,
+            self.orbit_speed * dir.x,
         )
     }
 
@@ -209,6 +209,7 @@ impl DeathWalls {
     }
 }
 
+#[derive(Clone)]
 pub struct Galaxy {
     pub seed: u64,
     pub map_half_size: f64,

@@ -2,7 +2,10 @@ use crate::wire;
 use vv_core::{
     catalog::{BlueprintSpec, TechCategory, TechSpec, WeaponStats},
     combat::{CombatTracer, ProjectileKind},
-    protocol::{CivSummary, ContactShipView, DebrisView, MineView, OwnShipView, PlanetView, StarView, WarpGateView},
+    protocol::{
+        CivSummary, CivTraceView, ContactShipView, DebrisView, FogStampView, MineView, OwnShipView,
+        PlanetView, StarView, TracePointView, TraceSegmentView, ViewHistory, WarpGateView,
+    },
     ship::{EconomyRates, ResourceFlows},
     BlueprintId, Command, DeathReason, DeathWalls, FacilityKind, FacilitySlot, GameEvent,
     GateStatus, MatchConfig, MatchState, ModuleItem, NavMode, PlanetKind, PlayerView,
@@ -84,6 +87,56 @@ impl From<PlayerView> for wire::PlayerView {
 impl From<Vec2> for wire::Vec2 {
     fn from(v: Vec2) -> Self {
         Self { x: v.x, y: v.y }
+    }
+}
+
+impl From<FogStampView> for wire::FogStamp {
+    fn from(v: FogStampView) -> Self {
+        Self {
+            x: v.x,
+            y: v.y,
+            radius: v.radius,
+        }
+    }
+}
+
+impl From<TracePointView> for wire::TracePoint {
+    fn from(v: TracePointView) -> Self {
+        Self {
+            x: v.x,
+            y: v.y,
+            time: v.time,
+        }
+    }
+}
+
+impl From<TraceSegmentView> for wire::TraceSegment {
+    fn from(v: TraceSegmentView) -> Self {
+        Self {
+            points: v.points.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<CivTraceView> for wire::CivTrace {
+    fn from(v: CivTraceView) -> Self {
+        Self {
+            id: v.id.into(),
+            is_self: v.is_self,
+            segments: v.segments.into_iter().map(Into::into).collect(),
+            last_observed_tick: v.last_observed_tick,
+            last_observed_time: v.last_observed_time,
+        }
+    }
+}
+
+impl From<ViewHistory> for wire::ViewHistory {
+    fn from(v: ViewHistory) -> Self {
+        Self {
+            tick: v.tick,
+            fog_stamps: v.fog_stamps.into_iter().map(Into::into).collect(),
+            traces: v.traces.into_iter().map(Into::into).collect(),
+        }
     }
 }
 

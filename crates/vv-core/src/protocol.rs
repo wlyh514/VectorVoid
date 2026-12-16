@@ -341,3 +341,38 @@ pub struct PlayerView {
     pub events: Vec<GameEvent>,
     pub civs: Vec<CivSummary>,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FogStampView {
+    pub x: f32,
+    pub y: f32,
+    pub radius: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct TracePointView {
+    pub x: f32,
+    pub y: f32,
+    pub time: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TraceSegmentView {
+    pub points: Vec<TracePointView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CivTraceView {
+    pub id: ShipId,
+    pub is_self: bool,
+    pub segments: Vec<TraceSegmentView>,
+    pub last_observed_tick: u64,
+    pub last_observed_time: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ViewHistory {
+    pub tick: u64,
+    pub fog_stamps: Vec<FogStampView>,
+    pub traces: Vec<CivTraceView>,
+}

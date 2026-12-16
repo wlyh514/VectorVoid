@@ -1,5 +1,5 @@
 import { TAU } from './art.ts';
-import type { PlayerView, Vec2 } from '../protocol.ts';
+import type { CivTraceView, PlayerView, Vec2 } from '../protocol.ts';
 
 export interface TracePoint {
   readonly x: number;
@@ -53,6 +53,7 @@ export class MovementTraceMemory {
   private lastTick = -1;
   private lastMapHalf = -1;
   private lastLayoutKey = '';
+  private lastRevealMap = false;
 
   reset(): void {
     this.traces.clear();
@@ -62,6 +63,7 @@ export class MovementTraceMemory {
     this.lastTick = -1;
     this.lastMapHalf = -1;
     this.lastLayoutKey = '';
+    this.lastRevealMap = false;
   }
 
   getTraces(): readonly CivTrace[] {
@@ -104,12 +106,63 @@ export class MovementTraceMemory {
     });
   }
 
-  sync(view: PlayerView): boolean {
+  /**
+   * Reconstruct movement traces directly from authoritative simulation history
+   * (used on POV switches, replay timeline seeks, and mid-match snapshots).
+   */
+  hydrate(view: PlayerView, historyTraces: readonly CivTraceView[], revealMap = false): void {
+    this.reset();
+    this.initialized = true;
+    this.lastShipId = view.self_ship.id;
+    this.lastTick = view.tick;
+    this.lastMapHalf = view.map_half_size;
+    this.lastLayoutKey = computeLayoutFingerprint(view);
+    this.lastRevealMap = revealMap;
+
+    const civMeta = new Map<number, { name: string; color: string }>();
+    for (const civ of view.civs) {
+      civMeta.set(civ.id, { name: civ.name, color: civ.color });
+    }
+    civMeta.set(view.self_ship.id, { name: view.self_ship.name, color: view.self_ship.color });
+    for (const c of view.contacts) {
+      civMeta.set(c.id, { name: c.name, color: c.color });
+    }
+
+    for (const tr of historyTraces) {
+      const meta = civMeta.get(tr.id);
+      const segments: TraceSegment[] = [];
+      let totalPoints = 0;
+      for (const seg of tr.segments) {
+        if (seg.points.length === 0) continue;
+        const pts = seg.points.map((p) => ({ x: p.x, y: p.y, time: p.time }));
+        segments.push({ points: pts });
+        totalPoints += pts.length;
+      }
+      if (segments.length === 0) continue;
+      this.traces.set(tr.id, {
+        id: tr.id,
+        name: meta?.name ?? `Civ ${tr.id}`,
+        color: meta?.color ?? '#74e2f2',
+        isSelf: tr.is_self,
+        segments,
+        lastObservedTick: tr.last_observed_tick,
+        lastObservedTime: tr.last_observed_time,
+        totalPoints,
+      });
+    }
+
+    for (const c of view.contacts) {
+      this.prevObservedContacts.add(c.id);
+    }
+  }
+
+  sync(view: PlayerView, revealMap = false): boolean {
     const ship = view.self_ship;
     const layoutKey = computeLayoutFingerprint(view);
     const needsReset =
       !this.initialized ||
-      ship.id !== this.lastShipId ||
+      (!revealMap && ship.id !== this.lastShipId) ||
+      revealMap !== this.lastRevealMap ||
       view.tick < this.lastTick ||
       view.map_half_size !== this.lastMapHalf ||
       layoutKey !== this.lastLayoutKey;
@@ -120,8 +173,22 @@ export class MovementTraceMemory {
       this.lastShipId = ship.id;
       this.lastMapHalf = view.map_half_size;
       this.lastLayoutKey = layoutKey;
-    } else if (view.tick === this.lastTick) {
-      return false;
+      this.lastRevealMap = revealMap;
+    } else {
+      if (revealMap && ship.id !== this.lastShipId) {
+        // Switching focused channel civ in Full Galaxy mode keeps all paths intact.
+        this.lastShipId = ship.id;
+        for (const tr of this.traces.values()) {
+          tr.isSelf = tr.id === ship.id;
+        }
+        this.prevObservedContacts.clear();
+        for (const c of view.contacts) {
+          this.prevObservedContacts.add(c.id);
+        }
+      }
+      if (view.tick === this.lastTick) {
+        return false;
+      }
     }
 
     this.lastTick = view.tick;

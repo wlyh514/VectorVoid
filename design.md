@@ -69,6 +69,8 @@ Types of weapons:
 
 When a ship is down (hp <=0), it becomes a floating debries without power. Ships near it can loot resources from it. Looting takes time
 
+An observer has no ship controls. From session setup, or after their civilization dies or extracts, a player may observe the whole galaxy without fog or switch to one civilization's sensor view and inspect its ship systems. An individual result does not end the simulation: the match finishes when every civilization has died or extracted. Its recording can be replayed locally from any viewpoint, including after the multiplayer server releases the match.
+
 ## Player AI
 
 AI Civs take control of ships that are homogenious to player owned ones, without significant resource advantage. They come in different 'personalities' - the blood thirsty, the researcher, the pacifist, the warp gate guardian that activates and guard warp gates etc. be creative here. 

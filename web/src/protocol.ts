@@ -363,6 +363,36 @@ export interface PlayerView {
   readonly civs: readonly CivSummary[];
 }
 
+export interface FogStampView {
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+}
+
+export interface TracePointView {
+  readonly x: number;
+  readonly y: number;
+  readonly time: number;
+}
+
+export interface TraceSegmentView {
+  readonly points: readonly TracePointView[];
+}
+
+export interface CivTraceView {
+  readonly id: number;
+  readonly is_self: boolean;
+  readonly segments: readonly TraceSegmentView[];
+  readonly last_observed_tick: number;
+  readonly last_observed_time: number;
+}
+
+export interface ViewHistory {
+  readonly tick: number;
+  readonly fog_stamps: readonly FogStampView[];
+  readonly traces: readonly CivTraceView[];
+}
+
 export interface MatchConfig {
   readonly seed: number;
   readonly player_name: string;

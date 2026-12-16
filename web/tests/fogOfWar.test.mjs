@@ -157,3 +157,24 @@ test('computeMaskClipRect clips accurately at wide overview and close zoom', () 
   const offWorld = computeMaskClipRect(7560, 512, 50000, 50000, 1.0, 800, 600);
   assert.equal(offWorld, null);
 });
+
+test('FogMemory.hydrate reconstructs exact explored sweeps and continues incrementally', () => {
+  const mem = new FogMemory();
+  const v = makeView({ pos: { x: 2400, y: 0 }, sensor_range: 1200, tick: 600 });
+  const res = mem.hydrate(v, [
+    { x: -1600, y: -1200, radius: 1200 },
+    { x: 0, y: -600, radius: 1200 },
+    { x: 2400, y: 0, radius: 1200 },
+  ]);
+  assert.equal(res.reset, true);
+  assert.equal(mem.classifyPoint(-1600, -1200, v), 'explored');
+  assert.equal(mem.classifyPoint(0, -600, v), 'explored');
+  assert.equal(mem.classifyPoint(2400, 0, v), 'fov');
+  assert.equal(mem.classifyPoint(3800, 2600, v), 'unexplored');
+
+  // Subsequent forward tick keeps hydrated memory without resetting.
+  const vNext = makeView({ pos: { x: 2500, y: 0 }, sensor_range: 1200, tick: 610 });
+  const next = mem.sync(vNext);
+  assert.equal(next.reset, false);
+  assert.equal(mem.classifyPoint(-1600, -1200, vNext), 'explored');
+});
