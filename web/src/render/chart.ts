@@ -20,7 +20,11 @@ import {
   MIN_ZOOM,
   stepZoomLevel,
 } from './chartGestures.ts';
-import { createFogOfWarRenderer, type FogState } from './fogOfWar.ts';
+import {
+  circleIntersectsViewport,
+  createFogOfWarRenderer,
+  type FogState,
+} from './fogOfWar.ts';
 import { MovementTraceMemory, paintMovementTraces } from './movementTrace.ts';
 import { t } from '../i18n/index.ts';
 import type {
@@ -102,7 +106,7 @@ export interface ChartController {
 }
 
 export function createStarChart(canvas: HTMLCanvasElement): ChartController {
-  const context = canvas.getContext('2d');
+  const context = canvas.getContext('2d', { alpha: false });
   if (!context) throw new Error('Canvas 2D context unavailable');
   const ctx = context;
 
@@ -114,10 +118,57 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     [0.65, 0.05],
     [1, 0],
   ]);
+  const gateGlow = makeGlow('116,226,242', [
+    [0, 0.55],
+    [0.55, 0.18],
+    [1, 0],
+  ]);
+  const pulsarBeam = (() => {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 8;
+    const gctx = c.getContext('2d');
+    if (gctx) {
+      const grad = gctx.createLinearGradient(0, 0, 256, 0);
+      grad.addColorStop(0, 'rgba(183,148,255,0)');
+      grad.addColorStop(0.5, 'rgba(225,204,255,0.85)');
+      grad.addColorStop(1, 'rgba(183,148,255,0)');
+      gctx.fillStyle = grad;
+      gctx.fillRect(0, 0, 256, 8);
+    }
+    return c;
+  })();
+  const backdropCanvas = document.createElement('canvas');
+  const backdropCtx = backdropCanvas.getContext('2d');
   const starSprites = new Map<string, HTMLCanvasElement>();
   const coronas = new Map<StarStyle, HTMLCanvasElement>();
   const iconPaths = new Map<TablerIconName, readonly Path2D[]>();
+  const badgeSprites = new Map<
+    string,
+    { canvas: HTMLCanvasElement; w: number; h: number; pad: number }
+  >();
   const skyStars: SkyStar[] = makeSkyStars(90210);
+  // Pre-group background stars by (ink, quantizedAlpha) to minimize Canvas 2D state switches.
+  interface StarBatch {
+    readonly ink: string;
+    readonly alpha: number;
+    readonly stars: SkyStar[];
+  }
+  const skyStarBatches: StarBatch[] = (() => {
+    const map = new Map<string, StarBatch>();
+    for (const st of skyStars) {
+      const qAlpha = Math.round(st.alpha * 10) / 10;
+      const key = `${st.ink}|${qAlpha}`;
+      let batch = map.get(key);
+      if (!batch) {
+        batch = { ink: st.ink, alpha: qAlpha, stars: [] };
+        map.set(key, batch);
+      }
+      batch.stars.push(st);
+    }
+    return Array.from(map.values());
+  })();
+  const skyFlareStars: SkyStar[] = skyStars.filter((st) => st.flare);
   const fog = createFogOfWarRenderer();
   const traceMemory = new MovementTraceMemory();
 
@@ -130,18 +181,41 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     return cached;
   }
 
-  function tracePillPath(px: number, py: number, w: number, h: number): void {
+  function fillTextShadowed(
+    text: string,
+    x: number,
+    y: number,
+    fillStyle: string,
+    shadowColor = '#050a14',
+  ): void {
+    ctx.fillStyle = shadowColor;
+    ctx.fillText(text, x + 1, y + 1);
+    ctx.fillStyle = fillStyle;
+    ctx.fillText(text, x, y);
+  }
+
+  function tracePillPathOn(
+    target: CanvasRenderingContext2D,
+    px: number,
+    py: number,
+    w: number,
+    h: number,
+  ): void {
     const rad = h * 0.5;
     if (w <= h + 0.5) {
-      ctx.beginPath();
-      ctx.arc(px, py, rad, 0, TAU);
+      target.beginPath();
+      target.arc(px, py, rad, 0, TAU);
       return;
     }
     const halfStraight = (w - h) * 0.5;
-    ctx.beginPath();
-    ctx.arc(px - halfStraight, py, rad, Math.PI * 0.5, Math.PI * 1.5);
-    ctx.arc(px + halfStraight, py, rad, -Math.PI * 0.5, Math.PI * 0.5);
-    ctx.closePath();
+    target.beginPath();
+    target.arc(px - halfStraight, py, rad, Math.PI * 0.5, Math.PI * 1.5);
+    target.arc(px + halfStraight, py, rad, -Math.PI * 0.5, Math.PI * 0.5);
+    target.closePath();
+  }
+
+  function tracePillPath(px: number, py: number, w: number, h: number): void {
+    tracePillPathOn(ctx, px, py, w, h);
   }
 
   function resourceBadgeSize(count: number, iconSize: number): { w: number; h: number } {
@@ -150,6 +224,68 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     const h = iconSize + pad * 2;
     const w = count <= 1 ? h : count * iconSize + (count - 1) * gap + pad * 2 + 2;
     return { w, h };
+  }
+
+  function getBadgeSprite(
+    icons: readonly MapResourceIcon[],
+    iconSize: number,
+    selected: boolean,
+    borderColor: string | undefined,
+  ): { canvas: HTMLCanvasElement; w: number; h: number; pad: number } {
+    const qSize = Math.round(iconSize * 2) / 2;
+    const iconKey = icons.length === 1 ? icons[0]!.icon : icons.map((e) => e.icon).join('+');
+    const stroke = selected
+      ? '#ffcc9c'
+      : borderColor ?? (icons.length === 1 ? `${icons[0]!.color}99` : 'rgba(226, 178, 122, 0.65)');
+    const key = `${iconKey}|${qSize}|${selected ? 1 : 0}|${stroke}`;
+    const existing = badgeSprites.get(key);
+    if (existing) return existing;
+
+    if (badgeSprites.size >= 64) {
+      badgeSprites.clear();
+    }
+
+    const { w, h } = resourceBadgeSize(icons.length, qSize);
+    const pad = 3;
+    const sprScale = 2;
+    const off = document.createElement('canvas');
+    off.width = Math.ceil((w + pad * 2) * sprScale);
+    off.height = Math.ceil((h + pad * 2) * sprScale);
+    const bctx = off.getContext('2d');
+    if (bctx) {
+      bctx.scale(sprScale, sprScale);
+      const bx = w * 0.5 + pad;
+      const by = h * 0.5 + pad;
+      tracePillPathOn(bctx, bx, by, w, h);
+      bctx.fillStyle = 'rgba(7, 15, 27, 0.88)';
+      bctx.fill();
+      bctx.strokeStyle = stroke;
+      bctx.lineWidth = selected ? 1.8 : 1.1;
+      bctx.stroke();
+
+      const gap = Math.max(2, qSize * 0.22);
+      const totalIconsW = icons.length * qSize + (icons.length - 1) * gap;
+      const startX = bx - totalIconsW * 0.5;
+      const iconScale = qSize / 24;
+
+      for (let i = 0; i < icons.length; i++) {
+        const entry = icons[i]!;
+        const ix = startX + i * (qSize + gap);
+        const iy = by - qSize * 0.5;
+        bctx.save();
+        bctx.translate(ix, iy);
+        bctx.scale(iconScale, iconScale);
+        bctx.fillStyle = entry.color;
+        for (const path of getCanvasIconPaths(entry.icon)) {
+          bctx.fill(path);
+        }
+        bctx.restore();
+      }
+    }
+
+    const entry = { canvas: off, w, h, pad };
+    badgeSprites.set(key, entry);
+    return entry;
   }
 
   function paintResourceBadge(
@@ -164,40 +300,14 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     },
   ): { w: number; h: number } {
     const { iconSize, alpha = 1, selected = false, borderColor } = opts;
-    const { w, h } = resourceBadgeSize(icons.length, iconSize);
-    const gap = Math.max(2, iconSize * 0.22);
-
-    ctx.save();
-    ctx.globalAlpha = alpha;
-    tracePillPath(px, py, w, h);
-    ctx.fillStyle = 'rgba(7, 15, 27, 0.88)';
-    ctx.fill();
-    ctx.strokeStyle = selected
-      ? '#ffcc9c'
-      : borderColor ?? (icons.length === 1 ? `${icons[0]!.color}99` : 'rgba(226, 178, 122, 0.65)');
-    ctx.lineWidth = selected ? 1.8 : 1.1;
-    ctx.stroke();
-
-    const totalIconsW = icons.length * iconSize + (icons.length - 1) * gap;
-    const startX = px - totalIconsW * 0.5;
-    const scale = iconSize / 24;
-
-    for (let i = 0; i < icons.length; i++) {
-      const entry = icons[i]!;
-      const ix = startX + i * (iconSize + gap);
-      const iy = py - iconSize * 0.5;
-      ctx.save();
-      ctx.translate(ix, iy);
-      ctx.scale(scale, scale);
-      ctx.fillStyle = entry.color;
-      for (const path of getCanvasIconPaths(entry.icon)) {
-        ctx.fill(path);
-      }
-      ctx.restore();
-    }
-
-    ctx.restore();
-    return { w, h };
+    const spr = getBadgeSprite(icons, iconSize, selected, borderColor);
+    const prevAlpha = ctx.globalAlpha;
+    if (alpha !== prevAlpha) ctx.globalAlpha = alpha;
+    const drawW = spr.w + spr.pad * 2;
+    const drawH = spr.h + spr.pad * 2;
+    ctx.drawImage(spr.canvas, px - drawW * 0.5, py - drawH * 0.5, drawW, drawH);
+    if (alpha !== prevAlpha) ctx.globalAlpha = prevAlpha;
+    return { w: spr.w, h: spr.h };
   }
 
   let width = 800;
@@ -210,7 +320,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   let cameraY = 0;
   let followShip = true;
   let exhaustTime = 0;
-  let vignette: CanvasGradient;
+  let dangerVignette: CanvasGradient;
 
   let lastShipId = -1;
   let lastTick = -1;
@@ -277,11 +387,31 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     canvas.width = Math.round(width * dpr);
     canvas.height = Math.round(height * dpr);
     ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
+
+    // Bake static sky + vignette into a compact aspect-matched backdrop canvas.
+    const maxDim = Math.max(width, height);
+    const scale = maxDim > 960 ? 960 / maxDim : 1;
+    const bw = Math.max(1, Math.round(width * scale));
+    const bh = Math.max(1, Math.round(height * scale));
+    backdropCanvas.width = bw;
+    backdropCanvas.height = bh;
+    if (backdropCtx) {
+      backdropCtx.drawImage(sky, 0, 0, bw, bh);
+      const bcx = bw * 0.5;
+      const bcy = bh * 0.5;
+      const bSpread = Math.hypot(bcx, bcy);
+      const vig = backdropCtx.createRadialGradient(bcx, bcy, bSpread * 0.24, bcx, bcy, bSpread);
+      vig.addColorStop(0, '#070c1600');
+      vig.addColorStop(0.7, '#070c161e');
+      vig.addColorStop(1, '#070c1678');
+      backdropCtx.fillStyle = vig;
+      backdropCtx.fillRect(0, 0, bw, bh);
+    }
+
     const spread = Math.hypot(cx, cy);
-    vignette = ctx.createRadialGradient(cx, cy, spread * 0.24, cx, cy, spread);
-    vignette.addColorStop(0, '#070c1600');
-    vignette.addColorStop(0.7, '#070c161e');
-    vignette.addColorStop(1, '#070c1678');
+    dangerVignette = ctx.createRadialGradient(cx, cy, spread * 0.48, cx, cy, spread);
+    dangerVignette.addColorStop(0, 'rgba(239, 68, 88, 0)');
+    dangerVignette.addColorStop(1, 'rgba(239, 68, 88, 1)');
   }
 
   resize();
@@ -451,22 +581,31 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   }
 
   function paintBackground(): void {
-    ctx.drawImage(sky, 0, 0, width, height);
-    for (const st of skyStars) {
-      const x = wrap(st.x * width - cameraX * st.depth * Math.max(0.18, zoom), width);
-      const y = wrap(st.y * height - cameraY * st.depth * Math.max(0.18, zoom), height);
-      ctx.fillStyle = st.ink;
-      if (st.flare) {
-        ctx.globalAlpha = 0.24;
+    ctx.drawImage(backdropCanvas, 0, 0, width, height);
+
+    const parallaxZoom = Math.max(0.18, zoom);
+    const camX = cameraX * parallaxZoom;
+    const camY = cameraY * parallaxZoom;
+    for (const batch of skyStarBatches) {
+      ctx.fillStyle = batch.ink;
+      ctx.globalAlpha = batch.alpha;
+      for (const st of batch.stars) {
+        const x = wrap(st.x * width - camX * st.depth, width);
+        const y = wrap(st.y * height - camY * st.depth, height);
+        ctx.fillRect(x - st.size * 0.5, y - st.size * 0.5, st.size, st.size);
+      }
+    }
+    if (skyFlareStars.length > 0) {
+      ctx.globalAlpha = 0.24;
+      for (const st of skyFlareStars) {
+        const x = wrap(st.x * width - camX * st.depth, width);
+        const y = wrap(st.y * height - camY * st.depth, height);
+        ctx.fillStyle = st.ink;
         ctx.fillRect(x - 0.5, y - 4, 1, 8);
         ctx.fillRect(x - 4, y - 0.5, 8, 1);
       }
-      ctx.globalAlpha = st.alpha;
-      ctx.fillRect(x - st.size * 0.5, y - st.size * 0.5, st.size, st.size);
     }
     ctx.globalAlpha = 1;
-    ctx.fillStyle = vignette;
-    ctx.fillRect(0, 0, width, height);
 
     // Dynamic coordinate grid
     const worldStep = zoom < 0.14 ? 1000 : zoom < 0.35 ? 500 : 200;
@@ -496,42 +635,104 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     const y0 = sy(min_y);
     const y1 = sy(max_y);
 
+    const pad = 10;
+    const topVis = y0 >= -pad && y0 <= height + pad && x1 >= -pad && x0 <= width + pad;
+    const botVis = y1 >= -pad && y1 <= height + pad && x1 >= -pad && x0 <= width + pad;
+    const leftVis = x0 >= -pad && x0 <= width + pad && y1 >= -pad && y0 <= height + pad;
+    const rightVis = x1 >= -pad && x1 <= width + pad && y1 >= -pad && y0 <= height + pad;
+    const outsideVis = y0 > 0 || y1 < height || x0 > 0 || x1 < width;
+    if (!outsideVis && !topVis && !botVis && !leftVis && !rightVis) return;
+
     // Subtle danger tint outside the 4 walls of death.
     ctx.save();
-    ctx.fillStyle = active ? 'rgba(244, 72, 92, 0.14)' : 'rgba(244, 114, 114, 0.06)';
-    // Top
-    if (y0 > 0) ctx.fillRect(0, 0, width, Math.min(height, y0));
-    // Bottom
-    if (y1 < height) ctx.fillRect(0, Math.max(0, y1), width, height - Math.max(0, y1));
-    // Left
-    const midTop = Math.max(0, y0);
-    const midBot = Math.min(height, y1);
-    if (midBot > midTop) {
-      if (x0 > 0) ctx.fillRect(0, midTop, Math.min(width, x0), midBot - midTop);
-      if (x1 < width) ctx.fillRect(Math.max(0, x1), midTop, width - Math.max(0, x1), midBot - midTop);
+    if (outsideVis) {
+      ctx.fillStyle = active ? 'rgba(244, 72, 92, 0.14)' : 'rgba(244, 114, 114, 0.06)';
+      if (y0 > 0) ctx.fillRect(0, 0, width, Math.min(height, y0));
+      if (y1 < height) ctx.fillRect(0, Math.max(0, y1), width, height - Math.max(0, y1));
+      const midTop = Math.max(0, y0);
+      const midBot = Math.min(height, y1);
+      if (midBot > midTop) {
+        if (x0 > 0) ctx.fillRect(0, midTop, Math.min(width, x0), midBot - midTop);
+        if (x1 < width) ctx.fillRect(Math.max(0, x1), midTop, width - Math.max(0, x1), midBot - midTop);
+      }
     }
 
-    // High-contrast Void Wall hazard border with animated dash flow when active
-    if (active) {
-      ctx.save();
-      ctx.strokeStyle = 'rgba(244, 72, 92, 0.32)';
-      ctx.lineWidth = 7;
-      ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-      ctx.restore();
+    if (topVis || botVis || leftVis || rightVis) {
+      const cx0 = Math.max(-pad, Math.min(width + pad, x0));
+      const cx1 = Math.max(-pad, Math.min(width + pad, x1));
+      const cy0 = Math.max(-pad, Math.min(height + pad, y0));
+      const cy1 = Math.max(-pad, Math.min(height + pad, y1));
+
+      const traceVisibleEdges = () => {
+        ctx.beginPath();
+        if (topVis && cx1 > cx0) {
+          ctx.moveTo(cx0, y0);
+          ctx.lineTo(cx1, y0);
+        }
+        if (botVis && cx1 > cx0) {
+          ctx.moveTo(cx0, y1);
+          ctx.lineTo(cx1, y1);
+        }
+        if (leftVis && cy1 > cy0) {
+          ctx.moveTo(x0, cy0);
+          ctx.lineTo(x0, cy1);
+        }
+        if (rightVis && cy1 > cy0) {
+          ctx.moveTo(x1, cy0);
+          ctx.lineTo(x1, cy1);
+        }
+      };
+
+      // High-contrast Void Wall hazard border with viewport-clipped animated dashes
+      if (active) {
+        ctx.strokeStyle = 'rgba(244, 72, 92, 0.32)';
+        ctx.lineWidth = 7;
+        traceVisibleEdges();
+        ctx.stroke();
+      }
+      const dashPeriod = 18;
+      const animOffset = active ? -((exhaustTime * 28) % dashPeriod) : 0;
+      ctx.strokeStyle = active ? '#ff6474ee' : '#f4727280';
+      ctx.lineWidth = active ? 2.4 : 1.4;
+      ctx.setLineDash([12, 6]);
+      if (topVis && cx1 > cx0) {
+        ctx.lineDashOffset = animOffset + ((cx0 - x0) % dashPeriod);
+        ctx.beginPath();
+        ctx.moveTo(cx0, y0);
+        ctx.lineTo(cx1, y0);
+        ctx.stroke();
+      }
+      if (botVis && cx1 > cx0) {
+        ctx.lineDashOffset = animOffset + ((cx0 - x0) % dashPeriod);
+        ctx.beginPath();
+        ctx.moveTo(cx0, y1);
+        ctx.lineTo(cx1, y1);
+        ctx.stroke();
+      }
+      if (leftVis && cy1 > cy0) {
+        ctx.lineDashOffset = animOffset + ((cy0 - y0) % dashPeriod);
+        ctx.beginPath();
+        ctx.moveTo(x0, cy0);
+        ctx.lineTo(x0, cy1);
+        ctx.stroke();
+      }
+      if (rightVis && cy1 > cy0) {
+        ctx.lineDashOffset = animOffset + ((cy0 - y0) % dashPeriod);
+        ctx.beginPath();
+        ctx.moveTo(x1, cy0);
+        ctx.lineTo(x1, cy1);
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      ctx.lineDashOffset = 0;
     }
-    ctx.strokeStyle = active ? '#ff6474ee' : '#f4727280';
-    ctx.lineWidth = active ? 2.4 : 1.4;
-    ctx.setLineDash([12, 6]);
-    ctx.lineDashOffset = active ? -exhaustTime * 28 : 0;
-    ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-    ctx.setLineDash([]);
-    ctx.lineDashOffset = 0;
     ctx.restore();
   }
 
   function resetFog(): void {
     fog.reset();
     traceMemory.reset();
+    starSprites.clear();
     lastShipId = -1;
   }
 
@@ -605,10 +806,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
           : '600 11px "Space Grotesk", sans-serif';
         ctx.textAlign = 'center';
         ctx.globalAlpha = selected ? 1 : state === 'fov' ? 1 : state === 'explored' ? 0.8 : 0.56;
-        ctx.fillStyle = selected ? '#ffcc9c' : state === 'unexplored' ? '#8ea4c2' : lookInk;
-        ctx.shadowColor = '#040812';
-        ctx.shadowBlur = 4;
-        ctx.fillText(star.name, x, y + r + 15);
+        const labelColor = selected ? '#ffcc9c' : state === 'unexplored' ? '#8ea4c2' : lookInk;
+        fillTextShadowed(star.name, x, y + r + 15, labelColor, '#040812');
         ctx.restore();
       }
     }
@@ -708,10 +907,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       const x = sx(g.pos.x);
       const y = sy(g.pos.y);
       const r = Math.max(11, 44 * zoom);
-      if (x < -80 || x > width + 80 || y < -80 || y > height + 80) continue;
+      const status = g.status;
+      const dockR = (status?.state === 'active' ? catalog.gate_extract_radius : catalog.gate_dock_radius) * zoom;
+      const bodyVisible = x >= -80 && x <= width + 80 && y >= -80 && y <= height + 80;
+      const dockVisible = zoom > 0.16 && circleIntersectsViewport(x, y, dockR, width, height, 4);
+      if (!bodyVisible && !dockVisible) continue;
 
       const selected = selection.kind === 'gate' && selection.gateId === g.id;
-      const status = g.status;
       let ink = '#94a8c4'; // Unknown (hidden behind fog of war)
       if (status?.state === 'dormant') ink = '#cbd5e1';
       else if (status?.state === 'activating') ink = status.by_ship === view.self_ship.id ? '#74e2f2' : '#f7be7c';
@@ -720,81 +922,78 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       ctx.save();
       ctx.translate(x, y);
 
-      // Active portal energy vortex
-      if (status?.state === 'active') {
+      // Active portal energy vortex (pre-baked glow sprite)
+      if (bodyVisible && status?.state === 'active') {
         const pulse = 0.78 + 0.22 * Math.sin(exhaustTime * 5.2);
-        const grad = ctx.createRadialGradient(0, 0, 2, 0, 0, r * 1.45);
-        grad.addColorStop(0, `rgba(116,226,242,${0.55 * pulse})`);
-        grad.addColorStop(0.55, `rgba(116,226,242,${0.18 * pulse})`);
-        grad.addColorStop(1, 'rgba(116,226,242,0)');
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.arc(0, 0, r * 1.45, 0, TAU);
-        ctx.fill();
+        const vr = r * 1.45;
+        ctx.globalAlpha = pulse;
+        ctx.drawImage(gateGlow, -vr, -vr, vr * 2, vr * 2);
+        ctx.globalAlpha = 1;
       }
 
-      // Dock zone ring when zoomed in
-      if (zoom > 0.16) {
+      // Dock zone ring when zoomed in and intersecting viewport
+      if (dockVisible) {
         ctx.strokeStyle = `${ink}44`;
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 5]);
         ctx.beginPath();
-        ctx.arc(0, 0, (status?.state === 'active' ? catalog.gate_extract_radius : catalog.gate_dock_radius) * zoom, 0, TAU);
+        ctx.arc(0, 0, dockR, 0, TAU);
         ctx.stroke();
         ctx.setLineDash([]);
       }
 
-      // Octagonal elder gate frame
-      ctx.rotate(status?.state === 'active' ? exhaustTime * 0.45 : Math.PI / 8);
-      ctx.strokeStyle = selected ? '#ffcc9c' : ink;
-      ctx.lineWidth = selected ? 2.4 : 1.75;
-      if (!status) ctx.setLineDash([3, 3]);
-      ctx.beginPath();
-      for (let i = 0; i < 8; i++) {
-        const a = (i * TAU) / 8;
-        const px = Math.cos(a) * r;
-        const py = Math.sin(a) * r;
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      }
-      ctx.closePath();
-      ctx.stroke();
-      ctx.setLineDash([]);
+      if (bodyVisible) {
+        // Octagonal elder gate frame
+        ctx.rotate(status?.state === 'active' ? exhaustTime * 0.45 : Math.PI / 8);
+        ctx.strokeStyle = selected ? '#ffcc9c' : ink;
+        ctx.lineWidth = selected ? 2.4 : 1.75;
+        if (!status) ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        for (let i = 0; i < 8; i++) {
+          const a = (i * TAU) / 8;
+          const px = Math.cos(a) * r;
+          const py = Math.sin(a) * r;
+          if (i === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+        ctx.stroke();
+        ctx.setLineDash([]);
 
-      // Activation progress arc
-      if (status?.state === 'activating') {
-        ctx.rotate(-Math.PI / 8);
-        const frac = Math.min(1, status.progress / catalog.gate_activate_time);
-        ctx.strokeStyle = `${ink}55`;
-        ctx.lineWidth = 3;
-        ctx.beginPath();
-        ctx.arc(0, 0, r + 6, 0, TAU);
-        ctx.stroke();
-        ctx.strokeStyle = ink;
-        ctx.beginPath();
-        ctx.arc(0, 0, r + 6, -Math.PI / 2, -Math.PI / 2 + frac * TAU);
-        ctx.stroke();
+        // Activation progress arc
+        if (status?.state === 'activating') {
+          ctx.rotate(-Math.PI / 8);
+          const frac = Math.min(1, status.progress / catalog.gate_activate_time);
+          ctx.strokeStyle = `${ink}55`;
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.arc(0, 0, r + 6, 0, TAU);
+          ctx.stroke();
+          ctx.strokeStyle = ink;
+          ctx.beginPath();
+          ctx.arc(0, 0, r + 6, -Math.PI / 2, -Math.PI / 2 + frac * TAU);
+          ctx.stroke();
+        }
       }
 
       ctx.restore();
 
-      // Label
-      ctx.save();
-      ctx.font = '600 11px "Space Grotesk", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = selected ? '#ffcc9c' : ink;
-      ctx.shadowColor = '#060c18';
-      ctx.shadowBlur = 4;
-      const badge =
-        status === null
-          ? `${g.name} [?]`
-          : status.state === 'active'
-            ? `${g.name} ★`
-            : status.state === 'activating'
-              ? `${g.name} ${gateActivationPercent(status, catalog)}%`
-              : g.name;
-      ctx.fillText(badge, x, y - r - 8);
-      ctx.restore();
+      if (bodyVisible) {
+        // Label
+        ctx.save();
+        ctx.font = '600 11px "Space Grotesk", sans-serif';
+        ctx.textAlign = 'center';
+        const badge =
+          status === null
+            ? `${g.name} [?]`
+            : status.state === 'active'
+              ? `${g.name} ★`
+              : status.state === 'activating'
+                ? `${g.name} ${gateActivationPercent(status, catalog)}%`
+                : g.name;
+        fillTextShadowed(badge, x, y - r - 8, selected ? '#ffcc9c' : ink, '#060c18');
+        ctx.restore();
+      }
     }
   }
 
@@ -806,6 +1005,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     if (pts.length >= 4) {
       ctx.save();
       ctx.lineWidth = 1.4;
+      ctx.lineJoin = 'round';
       ctx.setLineDash([5, 6]);
       ctx.strokeStyle = preview.impact_hazard
         ? '#f47272cc'
@@ -1175,7 +1375,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       ctx.strokeStyle = color;
       ctx.lineWidth = widthPx;
       ctx.setLineDash(dash);
-      ctx.lineDashOffset = -exhaustTime * 32;
+      const dashPeriod = (dash[0] ?? 6) + (dash[1] ?? 5);
+      ctx.lineDashOffset = -((exhaustTime * 32) % dashPeriod);
       ctx.beginPath();
       ctx.moveTo(tx, ty);
       ctx.lineTo(shipX, shipY);
@@ -1241,21 +1442,27 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
     const shipX = sx(s.pos.x);
     const shipY = sy(s.pos.y);
+    const artR = maxArtillery * zoom;
+    const droneR = maxDrones * zoom;
+    const showArt = maxArtillery > 0 && circleIntersectsViewport(shipX, shipY, artR, width, height, 4);
+    const showDrones = maxDrones > 0 && circleIntersectsViewport(shipX, shipY, droneR, width, height, 4);
+    if (!showArt && !showDrones) return;
+
     ctx.save();
-    if (maxArtillery > 0) {
+    if (showArt) {
       ctx.strokeStyle = 'rgba(239, 108, 114, 0.34)';
       ctx.lineWidth = 1.2;
       ctx.setLineDash([7, 6]);
       ctx.beginPath();
-      ctx.arc(shipX, shipY, maxArtillery * zoom, 0, TAU);
+      ctx.arc(shipX, shipY, artR, 0, TAU);
       ctx.stroke();
     }
-    if (maxDrones > 0) {
+    if (showDrones) {
       ctx.strokeStyle = 'rgba(79, 209, 197, 0.34)';
       ctx.lineWidth = 1.1;
       ctx.setLineDash([4, 5]);
       ctx.beginPath();
-      ctx.arc(shipX, shipY, maxDrones * zoom, 0, TAU);
+      ctx.arc(shipX, shipY, droneR, 0, TAU);
       ctx.stroke();
     }
     ctx.setLineDash([]);
@@ -1299,11 +1506,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       ctx.font = '700 10px "Space Grotesk", sans-serif';
       ctx.textAlign = ex > cx ? 'right' : 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = color;
-      ctx.shadowColor = '#050a14';
-      ctx.shadowBlur = 4;
       const lx = ex + (ex > cx ? -13 : 13);
-      ctx.fillText(label, lx, ey);
+      fillTextShadowed(label, lx, ey, color, '#050a14');
       ctx.restore();
     };
 
@@ -1416,10 +1620,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
     ctx.font = '600 11px "Space Grotesk", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillStyle = c.color;
-    ctx.shadowColor = '#060c18';
-    ctx.shadowBlur = 4;
-    ctx.fillText(c.name, x, y - 15);
+    fillTextShadowed(c.name, x, y - 15, c.color, '#060c18');
     ctx.restore();
   }
 
@@ -1501,17 +1702,25 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
       // Gravity contour rings when zoomed in (skip for unexplored stars behind shroud)
       if (zoom > 0.14 && state !== 'unexplored') {
-        ctx.save();
-        ctx.strokeStyle = star.is_pulsar ? '#b794ff44' : '#819ac636';
-        ctx.lineWidth = 1;
-        ctx.setLineDash([2, 6]);
+        let savedRings = false;
         for (const mult of [2.1, 3.3, 4.6]) {
+          const ringR = r * mult;
+          if (!circleIntersectsViewport(x, y, ringR, width, height, 3)) continue;
+          if (!savedRings) {
+            ctx.save();
+            ctx.strokeStyle = star.is_pulsar ? '#b794ff44' : '#819ac636';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([2, 6]);
+            savedRings = true;
+          }
           ctx.beginPath();
-          ctx.arc(x, y, r * mult, 0, TAU);
+          ctx.arc(x, y, ringR, 0, TAU);
           ctx.stroke();
         }
-        ctx.setLineDash([]);
-        ctx.restore();
+        if (savedRings) {
+          ctx.setLineDash([]);
+          ctx.restore();
+        }
       }
 
       // Corona
@@ -1523,27 +1732,25 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       const glowR = r * (star.is_pulsar ? 3.8 : 2.9);
       ctx.drawImage(corona, x - glowR, y - glowR, glowR * 2, glowR * 2);
 
-      // Rare Pulse Star rotating twin relativistic beams (high visibility at every zoom!)
+      // Rare Pulse Star rotating twin relativistic beams (pre-baked beam sprite)
       if (star.is_pulsar) {
         ctx.save();
         ctx.translate(x, y);
         ctx.rotate(exhaustTime * 1.45 + star.id);
         const beamLen = Math.max(36, r * 4.4);
-        const grad = ctx.createLinearGradient(-beamLen, 0, beamLen, 0);
-        grad.addColorStop(0, 'rgba(183,148,255,0)');
-        grad.addColorStop(0.5, 'rgba(225,204,255,0.85)');
-        grad.addColorStop(1, 'rgba(183,148,255,0)');
-        ctx.strokeStyle = grad;
-        ctx.lineWidth = Math.max(2, r * 0.22);
-        ctx.beginPath();
-        ctx.moveTo(-beamLen, 0);
-        ctx.lineTo(beamLen, 0);
-        ctx.stroke();
+        const beamThickness = Math.max(2, r * 0.22);
+        ctx.drawImage(pulsarBeam, -beamLen, -beamThickness * 0.5, beamLen * 2, beamThickness);
         ctx.restore();
       }
 
       // Star sphere sprite
-      const sprite = getSprite(`star-${star.id}`, star.style, true, star.radius, star.seed);
+      const sprite = getSprite(
+        `star-${star.id}-${star.style}-${star.seed}-${Math.round(star.radius)}`,
+        star.style,
+        true,
+        star.radius,
+        star.seed,
+      );
       ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2);
 
       // Star resource icon badge (shown for explored/FOV stars; hidden until uncharted star is explored)
@@ -1574,11 +1781,16 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
       // Faint orbit ring around parent star
       if (star && zoom > 0.14) {
-        ctx.strokeStyle = p.currently_visible ? '#7c96b82c' : '#7c96b822';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(sx(star.pos.x), sy(star.pos.y), p.orbit_range * zoom, 0, TAU);
-        ctx.stroke();
+        const starX = sx(star.pos.x);
+        const starY = sy(star.pos.y);
+        const orbitR = p.orbit_range * zoom;
+        if (circleIntersectsViewport(starX, starY, orbitR, width, height, 2)) {
+          ctx.strokeStyle = p.currently_visible ? '#7c96b82c' : '#7c96b822';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.arc(starX, starY, orbitR, 0, TAU);
+          ctx.stroke();
+        }
       }
 
       if (compactPlanets) {
@@ -1594,17 +1806,20 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
           ctx.save();
           ctx.font = '500 10px "Space Grotesk", sans-serif';
           ctx.textAlign = 'left';
-          ctx.fillStyle = '#ffcc9c';
-          ctx.shadowColor = '#060c18';
-          ctx.shadowBlur = 4;
-          ctx.fillText(p.name, x + badge.w * 0.5 + 6, y + 3);
+          fillTextShadowed(p.name, x + badge.w * 0.5 + 6, y + 3, '#ffcc9c', '#060c18');
           ctx.restore();
         }
       } else {
         ctx.save();
         if (!p.currently_visible) ctx.globalAlpha = 0.85;
         if (p.kind === 'ringed') paintRings(ctx, x, y, r, -0.34, false);
-        const sprite = getSprite(`planet-${p.id}`, p.kind, false, p.radius, p.seed);
+        const sprite = getSprite(
+          `planet-${p.id}-${p.kind}-${p.seed}-${Math.round(p.radius)}`,
+          p.kind,
+          false,
+          p.radius,
+          p.seed,
+        );
         ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2);
         if (p.kind === 'ringed') paintRings(ctx, x, y, r, -0.34, true);
         ctx.restore();
@@ -1629,10 +1844,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
           ctx.save();
           ctx.font = '500 10px "Space Grotesk", sans-serif';
           ctx.textAlign = 'left';
-          ctx.fillStyle = selected ? '#ffcc9c' : BODY_LOOKS[p.kind].ink;
-          ctx.shadowColor = '#060c18';
-          ctx.shadowBlur = 4;
-          ctx.fillText(p.name, x + r + 7, y + 3);
+          fillTextShadowed(
+            p.name,
+            x + r + 7,
+            y + 3,
+            selected ? '#ffcc9c' : BODY_LOOKS[p.kind].ink,
+            '#060c18',
+          );
           ctx.restore();
         }
       }
@@ -1660,10 +1878,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.stroke();
         ctx.font = '500 10px "Space Grotesk", sans-serif';
         ctx.textAlign = 'left';
-        ctx.fillStyle = '#ffcc9c';
-        ctx.shadowColor = '#060c18';
-        ctx.shadowBlur = 4;
-        ctx.fillText(sp.name, px + (compactPlanets ? 18 : pr + 8), py + 3);
+        fillTextShadowed(sp.name, px + (compactPlanets ? 18 : pr + 8), py + 3, '#ffcc9c', '#060c18');
         ctx.restore();
       }
     }
@@ -1737,10 +1952,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.save();
         ctx.font = '600 11px "Space Grotesk", sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillStyle = ship.color;
-        ctx.shadowColor = '#060c18';
-        ctx.shadowBlur = 4;
-        ctx.fillText(ship.name, shipX, shipY - 17);
+        fillTextShadowed(ship.name, shipX, shipY - 17, ship.color, '#060c18');
         ctx.restore();
       }
 
@@ -1765,10 +1977,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.font = '600 9.5px "Space Grotesk", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'top';
-        ctx.fillStyle = hpFrac <= 0.35 ? '#ff9ea4' : '#d5e4f5';
-        ctx.shadowColor = '#050a14';
-        ctx.shadowBlur = 4;
-        ctx.fillText(`${Math.ceil(ship.hp)}/${Math.round(ship.max_hp)}`, shipX, by + bh + 3);
+        fillTextShadowed(
+          `${Math.ceil(ship.hp)}/${Math.round(ship.max_hp)}`,
+          shipX,
+          by + bh + 3,
+          hpFrac <= 0.35 ? '#ff9ea4' : '#d5e4f5',
+          '#050a14',
+        );
         ctx.restore();
       }
 
@@ -1786,11 +2001,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       : selfHitFlash * 0.22;
     if (!opts.revealMap && dangerAlpha > 0.01) {
       ctx.save();
-      const spread = Math.hypot(cx, cy);
-      const redVig = ctx.createRadialGradient(cx, cy, spread * 0.48, cx, cy, spread);
-      redVig.addColorStop(0, 'rgba(239, 68, 88, 0)');
-      redVig.addColorStop(1, `rgba(239, 68, 88, ${dangerAlpha.toFixed(3)})`);
-      ctx.fillStyle = redVig;
+      ctx.globalAlpha = dangerAlpha;
+      ctx.fillStyle = dangerVignette;
       ctx.fillRect(0, 0, width, height);
       ctx.restore();
     }

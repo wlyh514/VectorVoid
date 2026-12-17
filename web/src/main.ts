@@ -52,6 +52,7 @@ import { createWindowManager, DESKTOP_HOTKEY_ORDER } from './ui/windowManager.ts
 
 const SIM_HZ = 60;
 const SIM_DT = 1 / SIM_HZ;
+const HUD_REFRESH_MS = 50;
 const PANEL_REFRESH_MS = 180;
 
 const $ = <T extends HTMLElement>(id: string): T => {
@@ -137,9 +138,30 @@ let showVectors = false;
 let showTraces = false;
 let activePanelPointer = false;
 let refreshOnNextSnapshot = false;
+let chartDirty = true;
+let lastHudRenderAt = 0;
 let lastPanelRenderAt = 0;
+let lastPanelView: PlayerView | null = null;
 const SIM_SPEEDS = [0.25, 0.5, 1, 2, 4] as const;
 const WALL_GRACE_SEC = 20;
+
+function sameSelection(a: ChartSelection, b: ChartSelection): boolean {
+  if (a.kind !== b.kind) return false;
+  switch (a.kind) {
+    case 'none':
+      return true;
+    case 'star':
+      return a.starId === (b as typeof a).starId;
+    case 'planet':
+      return a.planetId === (b as typeof a).planetId;
+    case 'gate':
+      return a.gateId === (b as typeof a).gateId;
+    case 'contact':
+      return a.shipId === (b as typeof a).shipId;
+    case 'debris':
+      return a.debrisId === (b as typeof a).debrisId;
+  }
+}
 
 const initialStored = loadStoredSessionSettings();
 let lastConfig: MatchConfig = initialStored.config;
@@ -221,6 +243,7 @@ const panelCallbacks = {
     briefingOpen = false;
     selection = { kind: 'none' };
     contextInspector.hidden = true;
+    chartDirty = true;
   },
   focusWorldPoint(x: number, y: number) {
     chart.focusWorldPoint(x, y);
@@ -389,6 +412,7 @@ function cycleSimSpeed(step: 1 | -1): void {
 }
 
 function updateZoomButtons(): void {
+  chartDirty = true;
   const mapHalf = latestView?.map_half_size ?? catalog?.map_half_size ?? lastConfig.map_half_size;
   zoomInButton.disabled = !chart.canStepZoom(1, mapHalf);
   zoomOutButton.disabled = !chart.canStepZoom(-1, mapHalf);
@@ -429,17 +453,21 @@ function refreshInspector(view: PlayerView): void {
 }
 
 function forceRefreshPanels(): void {
+  chartDirty = true;
   if (!latestView || !catalog) return;
   winMgr.renderOpenWindows(latestView, catalog, getUiState());
   winMgr.syncDockBadges(latestView);
   alertTray.update(latestView, catalog);
   refreshInspector(latestView);
   updateHud(latestView);
-  lastPanelRenderAt = performance.now();
+  const now = performance.now();
+  lastPanelRenderAt = now;
+  lastPanelView = latestView;
 }
 
 function updateHud(view: PlayerView): void {
   lastHudView = view;
+  lastHudRenderAt = performance.now();
   const s = view.self_ship;
 
   const yps = currentGameSpeed();
@@ -725,6 +753,8 @@ function clearSession(): void {
   catalog = null;
   latestView = null;
   lastHudView = null;
+  lastPanelView = null;
+  chartDirty = true;
   selection = { kind: 'none' };
   briefingOpen = true;
   alertTray.resetDismissed();
@@ -748,6 +778,7 @@ function openSessionModal(returnTo: 'none' | 'game' = latestView ? 'game' : 'non
 }
 
 function publishView(view: PlayerView): void {
+  chartDirty = true;
   const target = kernel?.inspectTarget ?? null;
   const revealMap = target === 'map';
   const perspectiveChanged = target !== displayedTarget;
@@ -891,6 +922,7 @@ contextInspector.addEventListener('click', (event) => {
   if (!button || !latestView) return;
   briefingOpen = false;
   selection = { kind: 'planet', planetId: Number(button.dataset['inspectPlanet']) };
+  chartDirty = true;
   refreshInspector(latestView);
 });
 
@@ -1050,10 +1082,12 @@ $('vectors-btn').addEventListener('click', () => {
   showVectors = !showVectors;
   $('vectors-btn').setAttribute('aria-pressed', String(showVectors));
   vectorLegend.hidden = !showVectors;
+  chartDirty = true;
 });
 tracesButton.addEventListener('click', () => {
   showTraces = !showTraces;
   tracesButton.setAttribute('aria-pressed', String(showTraces));
+  chartDirty = true;
 });
 $('snap-btn').addEventListener('click', () => {
   chart.centerOnShip();
@@ -1080,14 +1114,21 @@ const chartGestures = bindChartPointerGestures(canvas, {
   isFollowingShip: () => chart.isFollowingShip(),
   onHover: (x, y) => {
     if (!latestView) return;
-    hoverSelection = chart.hitTest(x, y, latestView);
+    const nextHover = chart.hitTest(x, y, latestView);
+    if (!sameSelection(hoverSelection, nextHover)) {
+      hoverSelection = nextHover;
+      chartDirty = true;
+    }
     canvas.style.cursor =
       hoverSelection.kind !== 'none' || chart.isNearOwnShip(x, y, latestView)
         ? 'pointer'
         : 'grab';
   },
   onHoverLeave: () => {
-    hoverSelection = { kind: 'none' };
+    if (hoverSelection.kind !== 'none') {
+      hoverSelection = { kind: 'none' };
+      chartDirty = true;
+    }
   },
   onWaypointClick: (x, y) => {
     const worldPt = chart.screenToWorld(x, y);
@@ -1103,11 +1144,13 @@ const chartGestures = bindChartPointerGestures(canvas, {
     if (kernel?.inspectTarget === 'map' && hit.kind === 'contact') {
       selection = { kind: 'none' };
       contextInspector.hidden = true;
+      chartDirty = true;
       kernel.inspect('map', hit.shipId);
       forceRefreshPanels();
       return;
     }
     selection = hit;
+    chartDirty = true;
     refreshInspector(latestView);
   },
   onThrustDrag: (x, y) => {
@@ -1117,6 +1160,7 @@ const chartGestures = bindChartPointerGestures(canvas, {
   },
   onPanBy: (dx, dy) => {
     chart.panBy(dx, dy);
+    chartDirty = true;
   },
   onPinchZoom: (factor, anchorX, anchorY) => {
     chart.zoomBy(factor, anchorX, anchorY);
@@ -1131,6 +1175,7 @@ canvas.addEventListener('contextmenu', (e) => {
   const hit = chart.hitTest(e.clientX, e.clientY, latestView);
   briefingOpen = false;
   selection = hit;
+  chartDirty = true;
   refreshInspector(latestView);
   if (kernel?.inspectTarget !== null) return;
   if (hit.kind === 'star') {
@@ -1342,17 +1387,31 @@ function frame(now: number): void {
   }
 
   if (latestView && catalog) {
-    const chartView = kernel?.mode === 'remote' ? kernel.sampleChartView(now) ?? latestView : latestView;
-    const visualDt = isPaused ? 0 : dt * activeSpeed;
-    chart.draw(chartView, selection, showVectors, visualDt, {
-      catalog,
-      hover: hoverSelection,
-      showWeaponRanges: winMgr.isOpen('combat'),
-      showTraces,
-      revealMap: kernel?.inspectTarget === 'map',
-    });
-    if (latestView !== lastHudView) updateHud(latestView);
-    if (now - lastPanelRenderAt >= PANEL_REFRESH_MS) {
+    const shouldDraw = !isPaused || chartDirty;
+    if (shouldDraw) {
+      const chartView = kernel?.mode === 'remote' ? kernel.sampleChartView(now) ?? latestView : latestView;
+      const visualDt = isPaused ? 0 : dt * activeSpeed;
+      chart.draw(chartView, selection, showVectors, visualDt, {
+        catalog,
+        hover: hoverSelection,
+        showWeaponRanges: winMgr.isOpen('combat'),
+        showTraces,
+        revealMap: kernel?.inspectTarget === 'map',
+      });
+      chartDirty = false;
+    }
+    if (
+      latestView !== lastHudView &&
+      (isPaused ||
+        latestView.match_state.phase !== lastHudView?.match_state.phase ||
+        now - lastHudRenderAt >= HUD_REFRESH_MS)
+    ) {
+      updateHud(latestView);
+    }
+    if (
+      now - lastPanelRenderAt >= PANEL_REFRESH_MS &&
+      (!isPaused || latestView !== lastPanelView)
+    ) {
       alertTray.update(latestView, catalog);
       if (!activePanelPointer) {
         winMgr.renderOpenWindows(latestView, catalog, getUiState());
@@ -1360,6 +1419,7 @@ function frame(now: number): void {
         if (briefingOpen || selection.kind !== 'none') refreshInspector(latestView);
       }
       lastPanelRenderAt = now;
+      lastPanelView = latestView;
     }
   }
 

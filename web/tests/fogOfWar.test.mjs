@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { computeMaskClipRect, FogMemory } from '../src/render/fogOfWar.ts';
+import {
+  circleIntersectsViewport,
+  computeMaskClipRect,
+  FogMemory,
+  isViewportInsideCircle,
+} from '../src/render/fogOfWar.ts';
 
 function makeView(overrides = {}) {
   return {
@@ -177,4 +182,23 @@ test('FogMemory.hydrate reconstructs exact explored sweeps and continues increme
   const next = mem.sync(vNext);
   assert.equal(next.reset, false);
   assert.equal(mem.classifyPoint(-1600, -1200, vNext), 'explored');
+});
+
+test('circleIntersectsViewport and isViewportInsideCircle cull off-screen and enclosing rings', () => {
+  // Circle centered on viewport with radius smaller than viewport -> intersects
+  assert.equal(circleIntersectsViewport(500, 400, 300, 1000, 800, 4), true);
+  assert.equal(isViewportInsideCircle(500, 400, 300, 1000, 800), false);
+
+  // Circle completely enclosing the viewport (half-diagonal = hypot(500, 400) ≈ 640.3) -> perimeter off-screen
+  assert.equal(isViewportInsideCircle(500, 400, 700, 1000, 800), true);
+  assert.equal(circleIntersectsViewport(500, 400, 700, 1000, 800, 4), false);
+
+  // Margin keeps ring visible when perimeter is within stroke margin of a corner
+  assert.equal(circleIntersectsViewport(500, 400, 642, 1000, 800, 6), true);
+
+  // Circle far outside viewport -> rejected
+  assert.equal(circleIntersectsViewport(2000, 400, 300, 1000, 800, 4), false);
+
+  // Off-center circle whose arc crosses into viewport -> intersects
+  assert.equal(circleIntersectsViewport(-200, 400, 300, 1000, 800, 4), true);
 });

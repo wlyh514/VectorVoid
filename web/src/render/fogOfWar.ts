@@ -1,4 +1,4 @@
-import { TAU } from './art.ts';
+import { makeGlow, TAU } from './art.ts';
 import type { PlayerView } from '../protocol.ts';
 
 export type FogState = 'unexplored' | 'explored' | 'fov';
@@ -27,8 +27,50 @@ export interface MaskClipRect {
 
 const GRID_SIZE = 128;
 const MASK_SIZE = 512;
+const FOG_RESOLUTION_SCALE = 0.5;
 const WORLD_EXTENT_FACTOR = 1.35;
 const MAX_SEGMENT_STEPS = 24;
+
+/**
+ * Returns true if the rectangle [0, width] x [0, height] lies strictly inside
+ * the circle centered at (cx, cy) with radius `r`.
+ */
+export function isViewportInsideCircle(
+  cx: number,
+  cy: number,
+  r: number,
+  width: number,
+  height: number,
+): boolean {
+  if (r <= 0 || width <= 0 || height <= 0) return false;
+  const maxDx = Math.max(Math.abs(cx), Math.abs(width - cx));
+  const maxDy = Math.max(Math.abs(cy), Math.abs(height - cy));
+  return maxDx * maxDx + maxDy * maxDy < r * r;
+}
+
+/**
+ * Returns true if the stroked perimeter of a circle intersects the viewport
+ * (accounting for stroke `margin`). Rejects circles both outside the viewport
+ * and circles so large that they completely enclose the viewport.
+ */
+export function circleIntersectsViewport(
+  cx: number,
+  cy: number,
+  r: number,
+  width: number,
+  height: number,
+  margin = 0,
+): boolean {
+  if (r <= 0 || width <= 0 || height <= 0) return false;
+  if (cx + r < -margin || cx - r > width + margin || cy + r < -margin || cy - r > height + margin) {
+    return false;
+  }
+  const innerR = r - margin;
+  if (innerR > 0 && isViewportInsideCircle(cx, cy, innerR, width, height)) {
+    return false;
+  }
+  return true;
+}
 
 function computeLayoutFingerprint(view: PlayerView): string {
   const stars = view.stars;
@@ -366,6 +408,36 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
   const explored = makeOffscreen(MASK_SIZE, MASK_SIZE);
   const fog = makeOffscreen(1, 1);
   const hatchPattern = createUnexploredHatchPattern(fog.ctx);
+  const softCarveSprite = makeGlow('255,255,255', [
+    [0, 1],
+    [0.92, 1],
+    [1, 0],
+  ]);
+  const shipFovGlow = makeGlow('116,226,242', [
+    [0, 0.045],
+    [0.15, 0.045],
+    [0.84, 0.068],
+    [1, 0],
+  ]);
+  const pulsarFovGlow = makeGlow('183,148,255', [
+    [0, 0.09],
+    [0.12, 0.09],
+    [0.84, 0.05],
+    [1, 0],
+  ]);
+
+  let exploredVersion = 0;
+  let cachedFogValid = false;
+  let cachedVersion = -1;
+  let cachedFw = 0;
+  let cachedFh = 0;
+  let cachedCamX = NaN;
+  let cachedCamY = NaN;
+  let cachedZoom = NaN;
+  let cachedShipAlive = false;
+  let cachedShipX = NaN;
+  let cachedShipY = NaN;
+  let cachedShipR = NaN;
 
   function stampExploredCircle(stamp: FogStamp): void {
     const ext = memory.getWorldExtent();
@@ -393,19 +465,14 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
   ): void {
     if (r <= 1) return;
     if (x + r < 0 || x - r > w || y + r < 0 || y - r > h) return;
-    const inner = Math.max(0, r * 0.92);
-    const g = target.createRadialGradient(x, y, inner, x, y, r);
-    g.addColorStop(0, 'rgba(255, 255, 255, 1)');
-    g.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    target.fillStyle = g;
-    target.beginPath();
-    target.arc(x, y, r, 0, TAU);
-    target.fill();
+    target.drawImage(softCarveSprite, x - r, y - r, r * 2, r * 2);
   }
 
   function reset(): void {
     memory.reset();
     explored.ctx.clearRect(0, 0, MASK_SIZE, MASK_SIZE);
+    exploredVersion += 1;
+    cachedFogValid = false;
   }
 
   function hydrate(view: PlayerView, stamps: readonly FogStamp[]): void {
@@ -414,6 +481,8 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     for (const stamp of res.stamps) {
       stampExploredCircle(stamp);
     }
+    exploredVersion += 1;
+    cachedFogValid = false;
   }
 
   function sync(view: PlayerView): void {
@@ -423,6 +492,10 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     }
     for (const stamp of res.stamps) {
       stampExploredCircle(stamp);
+    }
+    if (res.reset || res.stamps.length > 0) {
+      exploredVersion += 1;
+      cachedFogValid = false;
     }
   }
 
@@ -435,21 +508,13 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     width: number,
     height: number,
   ): void {
-    ctx.save();
     const ship = view.self_ship;
     if (ship.alive && ship.sensor_range > 0) {
       const x = sx(ship.pos.x);
       const y = sy(ship.pos.y);
       const r = ship.sensor_range * zoom;
       if (x + r >= 0 && x - r <= width && y + r >= 0 && y - r <= height && r > 1) {
-        const g = ctx.createRadialGradient(x, y, r * 0.15, x, y, r);
-        g.addColorStop(0, 'rgba(116, 226, 242, 0.045)');
-        g.addColorStop(0.84, 'rgba(116, 226, 242, 0.068)');
-        g.addColorStop(1, 'rgba(116, 226, 242, 0)');
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, TAU);
-        ctx.fill();
+        ctx.drawImage(shipFovGlow, x - r, y - r, r * 2, r * 2);
       }
     }
 
@@ -459,16 +524,8 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
       const y = sy(star.pos.y);
       const er = star.exposure_radius * zoom;
       if (x + er < 0 || x - er > width || y + er < 0 || y - er > height || er <= 1) continue;
-      const g = ctx.createRadialGradient(x, y, er * 0.12, x, y, er);
-      g.addColorStop(0, 'rgba(183, 148, 255, 0.09)');
-      g.addColorStop(0.84, 'rgba(183, 148, 255, 0.05)');
-      g.addColorStop(1, 'rgba(183, 148, 255, 0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(x, y, er, 0, TAU);
-      ctx.fill();
+      ctx.drawImage(pulsarFovGlow, x - er, y - er, er * 2, er * 2);
     }
-    ctx.restore();
   }
 
   function paintOverlay(
@@ -480,85 +537,134 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     width: number,
     height: number,
   ): void {
-    const fw = Math.max(1, Math.round(width));
-    const fh = Math.max(1, Math.round(height));
-    if (fog.canvas.width !== fw || fog.canvas.height !== fh) {
-      fog.canvas.width = fw;
-      fog.canvas.height = fh;
-    }
-
-    const fctx = fog.ctx;
-    fctx.save();
-    fctx.globalCompositeOperation = 'source-over';
-    fctx.globalAlpha = 1;
-    fctx.clearRect(0, 0, fw, fh);
-
-    // 1. Unexplored shroud base + subtle tactical uncharted hatch
-    fctx.fillStyle = 'rgba(2, 5, 11, 0.84)';
-    fctx.fillRect(0, 0, fw, fh);
-    if (hatchPattern) {
-      fctx.fillStyle = hatchPattern;
-      fctx.fillRect(0, 0, fw, fh);
-    }
-
-    // 2. Carve explored areas cleanly out of the unexplored shroud
-    const clip = computeMaskClipRect(
-      memory.getWorldExtent(),
-      MASK_SIZE,
-      cameraX,
-      cameraY,
-      zoom,
-      fw,
-      fh,
-    );
-    if (clip) {
-      fctx.globalCompositeOperation = 'destination-out';
-      fctx.drawImage(
-        explored.canvas,
-        clip.srcX,
-        clip.srcY,
-        clip.srcW,
-        clip.srcH,
-        clip.dstX,
-        clip.dstY,
-        clip.dstW,
-        clip.dstH,
-      );
-    }
-
-    // 3. Fill explored fog veil behind remaining unexplored shroud (leaves unexplored dark+hatched,
-    //    explored smoothly veiled with no hatch)
-    fctx.globalCompositeOperation = 'destination-over';
-    fctx.fillStyle = 'rgba(5, 11, 22, 0.42)';
-    fctx.fillRect(0, 0, fw, fh);
-
-    // 4. Carve live Current FOV (ship sensors + Rare Pulse Star exposure zones) completely clear
-    fctx.globalCompositeOperation = 'destination-out';
-    const cx = fw * 0.5;
-    const cy = fh * 0.5;
+    const cx = width * 0.5;
+    const cy = height * 0.5;
     const ship = view.self_ship;
-    if (ship.alive && ship.sensor_range > 0) {
-      carveSoftCircle(
-        fctx,
-        cx + (ship.pos.x - cameraX) * zoom,
-        cy + (ship.pos.y - cameraY) * zoom,
-        ship.sensor_range * zoom,
-        fw,
-        fh,
-      );
+    const shipAlive = ship.alive && ship.sensor_range > 0;
+    const shipSx = shipAlive ? cx + (ship.pos.x - cameraX) * zoom : 0;
+    const shipSy = shipAlive ? cy + (ship.pos.y - cameraY) * zoom : 0;
+    const shipSr = shipAlive ? ship.sensor_range * zoom : 0;
+
+    // Fast path: if the entire viewport sits strictly inside the opaque carve core of
+    // any live FOV circle (ship sensors or pulsar), the fog layer is 100% transparent.
+    if (shipAlive && isViewportInsideCircle(shipSx, shipSy, shipSr * 0.92, width, height)) {
+      return;
     }
     for (const star of view.stars) {
       if (!star.is_pulsar || star.exposure_radius <= 0) continue;
-      carveSoftCircle(
-        fctx,
-        cx + (star.pos.x - cameraX) * zoom,
-        cy + (star.pos.y - cameraY) * zoom,
-        star.exposure_radius * zoom,
-        fw,
-        fh,
-      );
+      const er = star.exposure_radius * zoom;
+      if (
+        isViewportInsideCircle(
+          cx + (star.pos.x - cameraX) * zoom,
+          cy + (star.pos.y - cameraY) * zoom,
+          er * 0.92,
+          width,
+          height,
+        )
+      ) {
+        return;
+      }
     }
-    fctx.restore();
+
+    const fw = Math.max(1, Math.round(width * FOG_RESOLUTION_SCALE));
+    const fh = Math.max(1, Math.round(height * FOG_RESOLUTION_SCALE));
+    if (fog.canvas.width !== fw || fog.canvas.height !== fh) {
+      fog.canvas.width = fw;
+      fog.canvas.height = fh;
+      cachedFogValid = false;
+    }
+
+    const needsRedraw =
+      !cachedFogValid ||
+      cachedVersion !== exploredVersion ||
+      cachedFw !== fw ||
+      cachedFh !== fh ||
+      cachedCamX !== cameraX ||
+      cachedCamY !== cameraY ||
+      cachedZoom !== zoom ||
+      cachedShipAlive !== shipAlive ||
+      (shipAlive &&
+        (cachedShipX !== ship.pos.x ||
+          cachedShipY !== ship.pos.y ||
+          cachedShipR !== ship.sensor_range));
+
+    if (needsRedraw) {
+      const fctx = fog.ctx;
+      fctx.save();
+      fctx.setTransform(fw / Math.max(1, width), 0, 0, fh / Math.max(1, height), 0, 0);
+      fctx.globalCompositeOperation = 'source-over';
+      fctx.globalAlpha = 1;
+      fctx.clearRect(0, 0, width, height);
+
+      // 1. Unexplored shroud base + subtle tactical uncharted hatch
+      fctx.fillStyle = 'rgba(2, 5, 11, 0.84)';
+      fctx.fillRect(0, 0, width, height);
+      if (hatchPattern) {
+        fctx.fillStyle = hatchPattern;
+        fctx.fillRect(0, 0, width, height);
+      }
+
+      // 2. Carve explored areas cleanly out of the unexplored shroud
+      const clip = computeMaskClipRect(
+        memory.getWorldExtent(),
+        MASK_SIZE,
+        cameraX,
+        cameraY,
+        zoom,
+        width,
+        height,
+      );
+      if (clip) {
+        fctx.globalCompositeOperation = 'destination-out';
+        fctx.drawImage(
+          explored.canvas,
+          clip.srcX,
+          clip.srcY,
+          clip.srcW,
+          clip.srcH,
+          clip.dstX,
+          clip.dstY,
+          clip.dstW,
+          clip.dstH,
+        );
+      }
+
+      // 3. Fill explored fog veil behind remaining unexplored shroud (leaves unexplored dark+hatched,
+      //    explored smoothly veiled with no hatch)
+      fctx.globalCompositeOperation = 'destination-over';
+      fctx.fillStyle = 'rgba(5, 11, 22, 0.42)';
+      fctx.fillRect(0, 0, width, height);
+
+      // 4. Carve live Current FOV (ship sensors + Rare Pulse Star exposure zones) completely clear
+      fctx.globalCompositeOperation = 'destination-out';
+      if (shipAlive) {
+        carveSoftCircle(fctx, shipSx, shipSy, shipSr, width, height);
+      }
+      for (const star of view.stars) {
+        if (!star.is_pulsar || star.exposure_radius <= 0) continue;
+        carveSoftCircle(
+          fctx,
+          cx + (star.pos.x - cameraX) * zoom,
+          cy + (star.pos.y - cameraY) * zoom,
+          star.exposure_radius * zoom,
+          width,
+          height,
+        );
+      }
+      fctx.restore();
+
+      cachedFogValid = true;
+      cachedVersion = exploredVersion;
+      cachedFw = fw;
+      cachedFh = fh;
+      cachedCamX = cameraX;
+      cachedCamY = cameraY;
+      cachedZoom = zoom;
+      cachedShipAlive = shipAlive;
+      cachedShipX = ship.pos.x;
+      cachedShipY = ship.pos.y;
+      cachedShipR = ship.sensor_range;
+    }
 
     ctx.drawImage(fog.canvas, 0, 0, width, height);
   }
@@ -572,13 +678,21 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     width: number,
     height: number,
   ): void {
-    ctx.save();
     const ship = view.self_ship;
+    let saved = false;
+    const ensureSaved = () => {
+      if (!saved) {
+        ctx.save();
+        saved = true;
+      }
+    };
+
     if (ship.alive && ship.sensor_range > 0) {
       const shipX = sx(ship.pos.x);
       const shipY = sy(ship.pos.y);
       const sensorR = ship.sensor_range * zoom;
-      if (shipX + sensorR >= -4 && shipX - sensorR <= width + 4 && shipY + sensorR >= -4 && shipY - sensorR <= height + 4) {
+      if (circleIntersectsViewport(shipX, shipY, sensorR, width, height, 6)) {
+        ensureSaved();
         // Subtle luminous outer halo on the live FOV edge
         ctx.strokeStyle = 'rgba(116, 226, 242, 0.14)';
         ctx.lineWidth = 4;
@@ -602,8 +716,9 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
       const x = sx(star.pos.x);
       const y = sy(star.pos.y);
       const er = star.exposure_radius * zoom;
-      if (x + er < -4 || x - er > width + 4 || y + er < -4 || y - er > height + 4) continue;
+      if (!circleIntersectsViewport(x, y, er, width, height, 6)) continue;
 
+      ensureSaved();
       ctx.strokeStyle = 'rgba(183, 148, 255, 0.16)';
       ctx.lineWidth = 3.5;
       ctx.beginPath();
@@ -618,7 +733,7 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
     }
-    ctx.restore();
+    if (saved) ctx.restore();
   }
 
   return {

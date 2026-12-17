@@ -429,11 +429,10 @@ export function paintMovementTraces(
           if (zoom > 0.08) {
             ctx.font = '600 10px "Space Grotesk", sans-serif';
             ctx.textAlign = 'center';
+            ctx.fillStyle = '#060c18';
+            ctx.fillText(trace.name, lx + 1, ly - 8);
             ctx.fillStyle = trace.color;
-            ctx.shadowColor = '#060c18';
-            ctx.shadowBlur = 4;
             ctx.fillText(trace.name, lx, ly - 9);
-            ctx.shadowBlur = 0;
           }
         }
       }
