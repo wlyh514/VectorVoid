@@ -5,13 +5,44 @@ import type {
   StaticCatalog,
   TechSpec,
 } from '../protocol.ts';
+import type { LobbyRoom, LobbyState } from '../kernel/lobbyClient.ts';
 
 export const MENU_STATES = ['title', 'paused', 'online', 'finished', 'leave'] as const;
 
 export const MOCK_REMOTE_SESSION = {
-  url: 'ws://localhost:8787/ws',
   guestShipId: 1,
 };
+
+const MOCK_ROOMS = [
+  { id: 'outer-reach', name: 'Outer Reach', players: 2, capacity: 4, started: false },
+  { id: 'umbra', name: 'Umbra Run', players: 5, capacity: 6, started: true },
+  { id: 'nocturne', name: 'Nocturne', players: 2, capacity: 2, started: false },
+] as const;
+
+const MOCK_ROOM: LobbyRoom = {
+  id: MOCK_ROOMS[0].id,
+  name: MOCK_ROOMS[0].name,
+  self: 'host',
+  host: 'host',
+  members: [
+    { id: 'host', name: 'Vanguard', ready: true, spectator: false },
+    { id: 'pilot', name: 'Nightjar', ready: false, spectator: false },
+    { id: 'spectator', name: 'Meridian', ready: false, spectator: true },
+  ],
+};
+
+const MOCK_BROWSE: LobbyState = {
+  connection: 'online', rooms: MOCK_ROOMS, room: null, error: null, pending: false,
+};
+
+export const LOBBY_STATES = {
+  browse: MOCK_BROWSE,
+  empty: { ...MOCK_BROWSE, rooms: [] },
+  offline: { ...MOCK_BROWSE, connection: 'offline', error: { kind: 'disconnected' } },
+  host: { ...MOCK_BROWSE, room: MOCK_ROOM },
+  pilot: { ...MOCK_BROWSE, room: { ...MOCK_ROOM, self: 'pilot' } },
+  spectator: { ...MOCK_BROWSE, room: { ...MOCK_ROOM, self: 'spectator' } },
+} satisfies Record<string, LobbyState>;
 
 export const MOCK_BLUEPRINTS: readonly BlueprintSpec[] = [
   {

@@ -1,8 +1,10 @@
 import { gateActivationPercent } from './gateActivation.ts';
 import { gameMenuHtml } from './ui/gameMenu.ts';
+import { createLobbyPanel } from './ui/lobbyPanel.ts';
 import { deployMine, mineStatus, updateMineButton } from './mine.ts';
 import {
   DEFAULT_MATCH_CONFIG,
+  DEFAULT_SESSION_SETTINGS,
   generateRandomSeed,
   loadStoredSessionSettings,
   sanitizeMatchConfig,
@@ -16,6 +18,7 @@ import {
   tDeathReason,
   type MessageKey,
 } from './i18n/index.ts';
+import { LobbyClient } from './kernel/lobbyClient.ts';
 import { RemoteWsKernel } from './kernel/remoteKernel.ts';
 import type { InspectTarget, KernelMode } from './kernel/types.ts';
 import { WasmKernel } from './kernel/wasmKernel.ts';
@@ -75,13 +78,13 @@ const endOverlay = $<HTMLElement>('end-overlay');
 const guideModal = $<HTMLElement>('guide-modal');
 const sessionModal = $<HTMLDialogElement>('session-modal');
 const gameMenu = $('game-menu');
-const gameConfig = $('game-config');
+const gameLobby = $('game-lobby');
+const gameConfig = $<HTMLFormElement>('game-config');
 const speedButton = $<HTMLButtonElement>('speed-btn');
 const objectivePill = $<HTMLButtonElement>('objective-pill');
 
-let cfgMode: KernelMode = 'wasm';
-const cfgUrlRow = $<HTMLElement>('cfg-url-row');
-const cfgUrl = $<HTMLInputElement>('cfg-url');
+let cfgMode: 'local' | 'create' = 'local';
+const cfgRoomName = $<HTMLInputElement>('cfg-room-name');
 const cfgName = $<HTMLInputElement>('cfg-name');
 const cfgColor = $<HTMLInputElement>('cfg-color');
 const cfgAi = $<HTMLInputElement>('cfg-ai');
@@ -127,7 +130,7 @@ let sessionState:
   | { kind: 'local-failed'; message: string } = { kind: 'idle' };
 
 type ClientScreen =
-  | { readonly phase: 'menu' | 'leave' | 'config' }
+  | { readonly phase: 'menu' | 'leave' | 'config' | 'lobby' }
   | { readonly phase: 'help'; readonly fromLaunch: boolean }
   | { readonly phase: 'game' };
 
@@ -172,6 +175,33 @@ const initialStored = loadStoredSessionSettings();
 let lastConfig: MatchConfig = initialStored.config;
 let lastKernelMode: KernelMode = initialStored.mode;
 let lastRemoteUrl = initialStored.remoteUrl;
+
+const lobby = new LobbyClient(
+  () => renderLobby(),
+  ({ config, spectator, gameplayUrl }) => void startSession(config, spectator, gameplayUrl),
+);
+const lobbyPanel = createLobbyPanel({
+  connect(address) {
+    lastRemoteUrl = address || DEFAULT_SESSION_SETTINGS.remoteUrl;
+    lobbyPanel.address.value = lastRemoteUrl;
+    sessionState = { kind: 'idle' };
+    lobby.connect(lastRemoteUrl);
+  },
+  create(player) {
+    cfgRoomName.value = '';
+    cfgRoomName.setCustomValidity('');
+    openConfig('create', player);
+  },
+  join(id, player, spectator) {
+    sessionState = { kind: 'idle' };
+    lobby.join(id, { ...lastConfig, player_name: player }, spectator);
+  },
+  ready: (ready) => lobby.ready(ready),
+  start: () => lobby.start(),
+  leave: () => lobby.leave(),
+  back: menuBack,
+});
+gameLobby.append(lobbyPanel.element);
 
 function getUiState(): PanelUiState {
   return {
@@ -281,10 +311,13 @@ function syncClientScreen(): void {
   heldKeys.clear();
   chartGestures.reset();
   const config = clientScreen.phase === 'config';
+  const browsing = clientScreen.phase === 'lobby';
   gameConfig.hidden = !config;
-  gameMenu.hidden = config;
-  sessionModal.setAttribute('aria-labelledby', config ? 'config-heading' : 'menu-heading');
-  if (!config) {
+  gameLobby.hidden = !browsing;
+  gameMenu.hidden = config || browsing;
+  sessionModal.setAttribute('aria-labelledby', config ? 'config-heading' : browsing ? 'lobby-heading' : 'menu-heading');
+  if (browsing) renderLobby();
+  else if (!config) {
     const state = clientScreen.phase === 'leave' ? 'leave' : !latestView ? 'title'
       : finished && !replay ? 'finished'
       : kernel?.mode === 'remote' && latestView.match_state.phase !== 'paused' ? 'online' : 'paused';
@@ -294,7 +327,9 @@ function syncClientScreen(): void {
   if (config) {
     gameConfig.scrollTop = 0;
     gameConfig.querySelector('.form-grid')!.scrollTop = 0;
-    (cfgMode === 'remote' ? cfgUrl : cfgName).focus({ preventScroll: true });
+    (cfgMode === 'create' ? cfgRoomName : cfgName).focus({ preventScroll: true });
+  } else if (browsing) {
+    lobbyPanel.heading.focus({ preventScroll: true });
   } else {
     gameMenu.querySelector('button')?.focus();
   }
@@ -445,28 +480,31 @@ function updateZoomButtons(): void {
   zoomOutButton.disabled = !chart.canStepZoom(-1, mapHalf);
 }
 
+function renderLobby(): void {
+  if (clientScreen.phase !== 'lobby') return;
+  const message = sessionState.kind === 'disconnected' ? t('kernel.disconnected')
+    : sessionState.kind === 'remote-failed' ? t('kernel.remote_error') : '';
+  lobbyPanel.render(lobby.state, sessionState.kind === 'connecting', message);
+}
+
 function renderSessionState(): void {
   updateSpeedButton();
-  const retry = sessionState.kind === 'disconnected' || sessionState.kind === 'remote-failed';
   $('kernel-btn').title = `${t('menu.label')} (Esc)`;
   $('kernel-btn').setAttribute('aria-label', t('menu.label'));
-  $('config-heading').textContent = t(cfgMode === 'remote' ? 'kernel.mode_remote' : 'kernel.mode_local');
+  $('config-heading').textContent = t(cfgMode === 'create' ? 'lobby.create' : 'kernel.mode_local');
+  $('cfg-ai-label').textContent = t(cfgMode === 'create' ? 'lobby.capacity' : 'kernel.ai_count');
   cfgLaunch.disabled = sessionState.kind === 'connecting';
   cfgRecording.disabled = cfgLaunch.disabled;
   cfgCancel.disabled = cfgLaunch.disabled;
   gameConfig.querySelector<HTMLElement>('.form-grid')!.inert = cfgLaunch.disabled;
   $('cfg-reset').inert = cfgLaunch.disabled;
   gameMenu.inert = cfgLaunch.disabled;
-  cfgLaunch.textContent =
-    sessionState.kind === 'connecting' ? t('kernel.connecting')
-      : cfgMode !== 'remote' ? t('kernel.launch')
-      : retry ? t('kernel.retry_join') : t('kernel.join');
-  const message = sessionState.kind === 'disconnected' ? t('kernel.disconnected')
-    : sessionState.kind === 'remote-failed' ? t('kernel.remote_error')
-    : sessionState.kind === 'local-failed' ? t('kernel.error', { msg: sessionState.message })
-    : '';
+  cfgLaunch.textContent = t(sessionState.kind === 'connecting' ? 'kernel.connecting'
+    : cfgMode === 'create' ? 'lobby.create' : 'kernel.launch');
+  const message = sessionState.kind === 'local-failed' ? t('kernel.error', { msg: sessionState.message }) : '';
   cfgError.hidden = !message;
-  cfgError.textContent = retry ? `${message} ${t('kernel.rejoin_note')}` : message;
+  cfgError.textContent = message;
+  renderLobby();
   if (!latestView) {
     pauseButton.disabled = true;
     playAgainButton.disabled = true;
@@ -749,14 +787,16 @@ function updateConfigReadouts(): void {
   cfgYpsVal.textContent = t('time.scale_badge', { rate: yps.toFixed(1) });
 }
 
-function populateConfigForm(mode: KernelMode, remoteUrl: string, cfg: MatchConfig): void {
-  cfgMode = mode;
-  $('host-note').hidden = mode !== 'remote';
-  cfgUrlRow.hidden = mode !== 'remote';
-  cfgUrl.value = remoteUrl;
+function populateConfigForm(cfg: MatchConfig): void {
+  const creating = cfgMode === 'create';
+  $('cfg-room-title').hidden = !creating;
+  $('cfg-spectator-row').hidden = creating;
+  $('cfg-capacity-hint').hidden = !creating;
   cfgName.value = cfg.player_name;
   cfgColor.value = cfg.player_color;
-  cfgAi.value = String(cfg.ai_count);
+  cfgAi.min = creating ? '2' : '1';
+  cfgAi.max = creating ? '31' : '30';
+  cfgAi.value = String(cfg.ai_count + Number(creating));
   cfgSeed.value = String(cfg.seed);
   cfgMapSize.value = String(cfg.map_half_size);
   cfgStarDensity.value = String(cfg.star_density);
@@ -797,13 +837,22 @@ function clearSession(): void {
   endOverlay.hidden = true;
 }
 
-function openSessionModal(mode: KernelMode): void {
+function openConfig(mode: 'local' | 'create', player = lastConfig.player_name): void {
+  sessionState = { kind: 'idle' };
+  cfgMode = mode;
   // Always propose a fresh random seed instead of remembering previous seeds.
-  populateConfigForm(mode, lastRemoteUrl, {
-    ...lastConfig,
-    seed: generateRandomSeed(),
-  });
+  populateConfigForm({ ...lastConfig, seed: generateRandomSeed(), player_name: player });
   clientScreen = { phase: 'config' };
+  syncClientScreen();
+}
+
+function openLobby(failure?: 'disconnected' | 'remote-failed'): void {
+  clientScreen = { phase: 'lobby' };
+  sessionState = { kind: failure ?? 'idle' };
+  lobbyPanel.address.value = lastRemoteUrl;
+  lobbyPanel.player.value = lastConfig.player_name;
+  lobbyPanel.player.setCustomValidity('');
+  lobby.connect(lastRemoteUrl);
   syncClientScreen();
 }
 
@@ -876,34 +925,34 @@ function attachSession(next: WasmKernel | RemoteWsKernel, nextCatalog: StaticCat
   renderSessionState();
 }
 
-async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: string): Promise<void> {
+async function startSession(config: MatchConfig, spectator: boolean, gameplayUrl?: string): Promise<void> {
   if (sessionState.kind === 'connecting') return;
   clearSession();
-  lastKernelMode = mode;
+  lastKernelMode = gameplayUrl ? 'remote' : 'wasm';
   lastConfig = config;
-  lastRemoteUrl = remoteUrl;
   sessionState = { kind: 'connecting' };
   renderSessionState();
 
-  const nextKernel = mode === 'wasm' ? new WasmKernel(undefined, cfgSpectator.checked)
-    : new RemoteWsKernel(remoteUrl, cfgSpectator.checked);
+  const nextKernel = gameplayUrl ? new RemoteWsKernel(gameplayUrl, spectator)
+    : new WasmKernel(undefined, spectator);
   let res;
   try {
     res = nextKernel.mode === 'wasm' ? await nextKernel.connect(config)
       : await nextKernel.connect(config, () => {
         clearSession();
-        sessionState = { kind: 'disconnected' };
-        openSessionModal('remote');
+        openLobby('disconnected');
       });
   } catch (err) {
-    sessionState = mode === 'remote' ? { kind: 'remote-failed' }
-      : { kind: 'local-failed', message: err instanceof Error ? err.message : String(err) };
-    renderSessionState();
+    if (gameplayUrl) openLobby('remote-failed');
+    else {
+      sessionState = { kind: 'local-failed', message: err instanceof Error ? err.message : String(err) };
+      renderSessionState();
+    }
     return;
   }
 
   attachSession(nextKernel, res.catalog);
-  saveStoredSessionSettings({ mode, remoteUrl, config });
+  saveStoredSessionSettings({ mode: lastKernelMode, remoteUrl: lastRemoteUrl, config });
   enterHelpFromLaunch();
 }
 
@@ -924,8 +973,13 @@ async function openRecording(source: File | Uint8Array): Promise<void> {
     next.disconnect();
     sessionState = { kind: 'local-failed', message: t('replay.invalid_file') };
     renderSessionState();
-    if (latestView) openSessionModal(lastKernelMode);
-    else {
+    if (latestView && kernel?.mode === 'remote') {
+      $('end-detail').textContent = t('replay.invalid_file');
+    } else if (latestView) {
+      openConfig('local');
+      sessionState = { kind: 'local-failed', message: t('replay.invalid_file') };
+      renderSessionState();
+    } else {
       $('recording-error').hidden = false;
       $('recording-error').textContent = t('replay.invalid_file');
     }
@@ -1054,7 +1108,16 @@ function showMenu(): void {
 
 function menuBack(): void {
   if (sessionState.kind === 'connecting') return;
-  if (clientScreen.phase === 'config' || clientScreen.phase === 'leave') showMenu();
+  if (clientScreen.phase === 'lobby') {
+    if (lobby.state.room) lobby.leave();
+    else {
+      lobby.disconnect();
+      showMenu();
+    }
+  } else if (clientScreen.phase === 'config' && cfgMode === 'create') {
+    clientScreen = { phase: 'lobby' };
+    syncClientScreen();
+  } else if (clientScreen.phase === 'config' || clientScreen.phase === 'leave') showMenu();
   else if (latestView) {
     clientScreen = { phase: 'game' };
     syncClientScreen();
@@ -1070,10 +1133,8 @@ gameMenu.addEventListener('click', (event) => {
   if (!(event.target instanceof Element)) return;
   const action = event.target.closest('button')?.dataset['menu'];
   switch (action) {
-    case 'wasm':
-    case 'remote':
-      openSessionModal(action);
-      break;
+    case 'wasm': openConfig('local'); break;
+    case 'remote': openLobby(); break;
     case 'recording': cfgRecording.click(); break;
     case 'language': $('locale-btn').click(); break;
     case 'return':
@@ -1095,26 +1156,30 @@ for (const input of [cfgMapSize, cfgStarDensity, cfgPlanetRarity, cfgYps]) {
 }
 
 $('cfg-reset').addEventListener('click', () => {
-  populateConfigForm(
-    cfgMode,
-    cfgUrl.value.trim() || 'ws://localhost:8787/ws',
-    {
-      ...DEFAULT_MATCH_CONFIG,
-      seed: generateRandomSeed(),
-      player_name: cfgName.value.trim() || DEFAULT_MATCH_CONFIG.player_name,
-      player_color: cfgColor.value || DEFAULT_MATCH_CONFIG.player_color,
-    },
-  );
+  populateConfigForm({
+    ...DEFAULT_MATCH_CONFIG,
+    seed: generateRandomSeed(),
+    player_name: cfgName.value.trim() || DEFAULT_MATCH_CONFIG.player_name,
+    player_color: cfgColor.value || DEFAULT_MATCH_CONFIG.player_color,
+  });
 });
 
 cfgCancel.addEventListener('click', menuBack);
+cfgRoomName.addEventListener('input', () => cfgRoomName.setCustomValidity(''));
 
-cfgLaunch.addEventListener('click', () => {
+gameConfig.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const creating = cfgMode === 'create';
+  const name = cfgRoomName.value.trim();
+  if (creating) {
+    cfgRoomName.setCustomValidity(name ? '' : t('lobby.enter_room_name'));
+    if (!gameConfig.reportValidity()) return;
+  }
   const cfg = sanitizeMatchConfig({
     seed: Number(cfgSeed.value),
     player_name: cfgName.value,
     player_color: cfgColor.value,
-    ai_count: Number(cfgAi.value),
+    ai_count: Number(cfgAi.value) - Number(creating),
     map_half_size: Number(cfgMapSize.value),
     star_density: Number(cfgStarDensity.value),
     planet_rarity: Number(cfgPlanetRarity.value),
@@ -1123,13 +1188,22 @@ cfgLaunch.addEventListener('click', () => {
     wall_close_speed: Number(cfgWallSpeed.value),
     years_per_second: Number(cfgYps.value),
   });
-  const remoteUrl = cfgUrl.value.trim() || 'ws://localhost:8787/ws';
-  void startSession(cfgMode, cfg, remoteUrl);
+  if (creating) {
+    clientScreen = { phase: 'lobby' };
+    lobbyPanel.player.value = cfg.player_name;
+    lobby.create(name, cfg);
+    syncClientScreen();
+  } else {
+    void startSession(cfg, cfgSpectator.checked);
+  }
 });
 
 playAgainButton.addEventListener('click', () => {
   if (finished) {
-    openSessionModal(lastKernelMode);
+    if (lastKernelMode === 'remote') {
+      clearSession();
+      openLobby();
+    } else openConfig('local');
     return;
   }
   if (!kernel || !latestView || !canControlMatch()) return;

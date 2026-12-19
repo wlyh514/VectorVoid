@@ -2723,6 +2723,10 @@ button.tech-option-card.is-selectable:hover {
   width: 100%;
 }
 
+#game-lobby {
+  width: min(650px, 94vw);
+}
+
 #game-config {
   width: min(520px, 94vw);
   display: flex;
@@ -2855,6 +2859,107 @@ button.tech-option-card.is-selectable:hover {
 
 .modal-card.session-card {
   width: min(520px, 100%);
+}
+
+.modal-card.lobby-card {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.lobby-controls {
+  display: grid;
+  gap: 10px;
+}
+
+.lobby-field-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.lobby-field-row input {
+  min-width: 0;
+}
+
+.lobby-field-row button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.lobby-manifest h3 {
+  font-size: 14px;
+  margin: 4px 0 8px;
+}
+
+.lobby-entries {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.lobby-entry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  text-align: left;
+}
+
+.lobby-entry strong {
+  font-size: 14px;
+}
+
+.lobby-entry span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.lobby-entry-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.lobby-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: end;
+}
+
+.lobby-badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  flex: none;
+}
+
+.lobby-badge[data-ready='true'] {
+  color: var(--bio);
+}
+
+.lobby-badge[data-ready='true']::before {
+  background: currentColor;
+}
+
+@media (max-width: 460px) {
+  .lobby-entry:has(.lobby-entry-actions) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 6px;
+  }
+
+  .lobby-entry-actions {
+    grid-column: 1 / -1;
+  }
 }
 
 .modal-card h2 {

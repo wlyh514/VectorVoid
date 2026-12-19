@@ -2,6 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::protocol::MAX_IDENTITY_BYTES;
 use crate::world::{
     DEFAULT_YEARS_PER_SECOND, MAP_HALF_SIZE, MAX_AI_COUNT, MAX_GATE_COUNT, MAX_MAP_HALF_SIZE,
     MAX_PLANET_RARITY, MAX_PULSAR_COUNT, MAX_STAR_DENSITY, MAX_WALL_CLOSE_SPEED,
@@ -13,7 +14,6 @@ use crate::{Command, GameWorld, MatchConfig, RouteStop, ShipId};
 const FORMAT_VERSION: u32 = 1;
 // Playback ticks cross the WASM/JavaScript boundary as exact integers.
 const MAX_SAFE_TICK: u64 = (1 << 53) - 1;
-const MAX_IDENTITY_BYTES: usize = 1024;
 const MAX_COMMAND_ITEMS: usize = 256;
 const MAX_CONTROL_VALUE: f64 = 1e9;
 const MAX_CHECKPOINT_INTERVALS: u64 = 64;
@@ -195,7 +195,7 @@ impl Playback {
         if recording.version != FORMAT_VERSION {
             return Err(RecordingError::UnsupportedVersion(recording.version));
         }
-        if !valid_config(&recording.config) {
+        if !recording.config.is_valid() {
             return Err(RecordingError::InvalidConfig);
         }
         if recording.end_tick == 0 || recording.end_tick > MAX_SAFE_TICK {
@@ -327,18 +327,6 @@ fn normalize_config(mut config: MatchConfig) -> MatchConfig {
     truncate_identity(&mut config.player_name);
     truncate_identity(&mut config.player_color);
     config
-}
-
-fn valid_config(config: &MatchConfig) -> bool {
-    (MIN_AI_COUNT..=MAX_AI_COUNT).contains(&config.ai_count)
-        && (MIN_MAP_HALF_SIZE..=MAX_MAP_HALF_SIZE).contains(&config.map_half_size)
-        && (MIN_STAR_DENSITY..=MAX_STAR_DENSITY).contains(&config.star_density)
-        && (MIN_PLANET_RARITY..=MAX_PLANET_RARITY).contains(&config.planet_rarity)
-        && config.pulsar_count <= MAX_PULSAR_COUNT
-        && (MIN_GATE_COUNT..=MAX_GATE_COUNT).contains(&config.gate_count)
-        && (0.0..=MAX_WALL_CLOSE_SPEED).contains(&config.wall_close_speed)
-        && (MIN_YEARS_PER_SECOND..=MAX_YEARS_PER_SECOND).contains(&config.years_per_second)
-        && valid_identity(&config.player_name, &config.player_color)
 }
 
 fn valid_command(world: &GameWorld, command: &Command) -> bool {

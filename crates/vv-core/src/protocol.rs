@@ -7,9 +7,14 @@ use crate::ship::{
 };
 use crate::world::{
     DeathWalls, GalaxyConfig, GateStatus, PlanetKind, StarStyle, DEFAULT_YEARS_PER_SECOND,
-    MAP_HALF_SIZE, WALL_CLOSE_SPEED,
+    MAP_HALF_SIZE, MAX_AI_COUNT, MAX_GATE_COUNT, MAX_MAP_HALF_SIZE, MAX_PLANET_RARITY,
+    MAX_PULSAR_COUNT, MAX_STAR_DENSITY, MAX_WALL_CLOSE_SPEED, MAX_YEARS_PER_SECOND, MIN_AI_COUNT,
+    MIN_GATE_COUNT, MIN_MAP_HALF_SIZE, MIN_PLANET_RARITY, MIN_STAR_DENSITY, MIN_YEARS_PER_SECOND,
+    WALL_CLOSE_SPEED,
 };
 use serde::{Deserialize, Serialize};
+
+pub(crate) const MAX_IDENTITY_BYTES: usize = 1024;
 
 fn default_map_half_size() -> f64 {
     MAP_HALF_SIZE
@@ -53,6 +58,20 @@ pub struct MatchConfig {
 }
 
 impl MatchConfig {
+    /// Whether the setup can be used without clamping settings or truncating identities.
+    pub fn is_valid(&self) -> bool {
+        (MIN_AI_COUNT..=MAX_AI_COUNT).contains(&self.ai_count)
+            && (MIN_MAP_HALF_SIZE..=MAX_MAP_HALF_SIZE).contains(&self.map_half_size)
+            && (MIN_STAR_DENSITY..=MAX_STAR_DENSITY).contains(&self.star_density)
+            && (MIN_PLANET_RARITY..=MAX_PLANET_RARITY).contains(&self.planet_rarity)
+            && self.pulsar_count <= MAX_PULSAR_COUNT
+            && (MIN_GATE_COUNT..=MAX_GATE_COUNT).contains(&self.gate_count)
+            && (0.0..=MAX_WALL_CLOSE_SPEED).contains(&self.wall_close_speed)
+            && (MIN_YEARS_PER_SECOND..=MAX_YEARS_PER_SECOND).contains(&self.years_per_second)
+            && self.player_name.len() <= MAX_IDENTITY_BYTES
+            && self.player_color.len() <= MAX_IDENTITY_BYTES
+    }
+
     pub fn galaxy_config(&self) -> GalaxyConfig {
         GalaxyConfig {
             map_half_size: self.map_half_size,

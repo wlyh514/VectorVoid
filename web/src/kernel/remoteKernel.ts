@@ -135,7 +135,7 @@ export class RemoteWsKernel implements GameKernel {
           this.receiveDelta(connection, body.value);
         }
       });
-      socket.addEventListener('error', () => this.close(connection, new Error(`Unable to reach ${this.url}`)));
+      socket.addEventListener('error', () => this.close(connection, new Error('Unable to reach gameplay server')));
       socket.addEventListener('close', () => this.close(connection, new Error('Server closed connection')));
     });
   }

@@ -9,9 +9,14 @@ use vv_server::{
 };
 
 const FINISHED_GRACE: Duration = Duration::from_secs(15);
-const MAX_SPECTATORS: usize = 16;
+pub(crate) const MAX_SPECTATORS: usize = 16;
 
-type PeerId = u64;
+pub(crate) type PeerId = u64;
+
+enum Host {
+    FirstPeer,
+    Room(Option<PeerId>),
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
@@ -47,8 +52,10 @@ pub struct Terminal {
 pub struct Match {
     pub id: PeerId,
     pub epoch: u32,
+    pub clock_revision: u64,
     pub game: RecordedMatch,
     pub terminal: Option<Terminal>,
+    host: Host,
     peers: BTreeMap<PeerId, Peer>,
 }
 
@@ -59,10 +66,22 @@ impl Match {
         Self {
             id,
             epoch: 1,
+            clock_revision: 0,
             game,
             terminal: None,
+            host: Host::FirstPeer,
             peers: BTreeMap::new(),
         }
+    }
+
+    pub fn new_room(id: PeerId, config: MatchConfig, host: PeerId) -> Self {
+        let mut game = Self::new(id, config);
+        game.set_room_host(Some(host));
+        game
+    }
+
+    pub fn set_room_host(&mut self, host: Option<PeerId>) {
+        self.host = Host::Room(host);
     }
 
     pub fn client_count(&self) -> usize {
@@ -71,7 +90,10 @@ impl Match {
 
     fn is_host(&self, id: PeerId) -> bool {
         self.terminal.is_none()
-            && self.peers.first_key_value().is_some_and(|(&host, _)| id == host)
+            && match self.host {
+                Host::FirstPeer => self.peers.keys().next().copied() == Some(id),
+                Host::Room(host) => host == Some(id),
+            }
     }
 
     fn is_active(&self, id: ShipId) -> bool {
@@ -95,14 +117,36 @@ impl Match {
             let ship = self.game.world().metas.iter().map(|meta| meta.id).find(|&ship| {
                 self.is_active(ship) && !self.peers.values().any(|peer| peer.role == Role::Pilot(ship))
             }).ok_or("Match full")?;
-            self.game.set_ship_controller(ship, true);
-            if let Some((name, color)) = identity {
-                self.game.set_ship_identity(ship, name, color);
-            }
             Role::Pilot(ship)
         };
+        Ok(self.attach(id, role, identity))
+    }
+
+    pub fn join_room(
+        &mut self,
+        id: PeerId,
+        seat: Option<ShipId>,
+        identity: Option<(String, String)>,
+    ) -> (ShipId, bool) {
+        self.attach(id, seat.map_or(Role::Spectator, Role::Pilot), identity)
+    }
+
+    fn attach(
+        &mut self,
+        id: PeerId,
+        role: Role,
+        identity: Option<(String, String)>,
+    ) -> (ShipId, bool) {
+        if let Role::Pilot(ship) = role {
+            if self.terminal.is_none() {
+                self.game.set_ship_controller(ship, true);
+                if let Some((name, color)) = identity {
+                    self.game.set_ship_identity(ship, name, color);
+                }
+            }
+        }
         self.peers.insert(id, Peer { role, inspection: Inspection::Map(0) });
-        Ok((role.anchor(), self.is_host(id)))
+        (role.anchor(), self.is_host(id))
     }
 
     pub fn leave(&mut self, id: PeerId) {
@@ -117,10 +161,14 @@ impl Match {
         if !self.is_host(id) || self.terminal.is_some() {
             return false;
         }
-        // A reset keeps occupied pilot seats, even if the new configuration asks for fewer slots.
-        for peer in self.peers.values() {
-            if let Role::Pilot(ship) = peer.role {
-                config.ai_count = config.ai_count.max(ship as usize);
+        // Room capacity also reserves seats for pilots whose tickets have not been redeemed yet.
+        if matches!(self.host, Host::Room(_)) {
+            config.ai_count = self.game.world().metas.len() - 1;
+        } else {
+            for peer in self.peers.values() {
+                if let Role::Pilot(ship) = peer.role {
+                    config.ai_count = config.ai_count.max(ship as usize);
+                }
             }
         }
         let mut next = RecordedMatch::new(config);
@@ -183,6 +231,9 @@ impl Match {
             return false;
         }
         self.game.apply_command(peer.role.anchor(), command);
+        if clock {
+            self.clock_revision = self.clock_revision.wrapping_add(1);
+        }
         clock
     }
 

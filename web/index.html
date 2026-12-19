@@ -224,17 +224,16 @@
 
     <dialog id="session-modal">
       <div id="game-menu"></div>
-      <div class="modal-card session-card" id="game-config" hidden>
+      <div id="game-lobby" hidden></div>
+      <form class="modal-card session-card" id="game-config" novalidate hidden>
         <h2 id="config-heading"></h2>
         <div class="form-grid">
-          <label class="field" id="cfg-url-row" hidden>
-            <span data-i18n="kernel.server_url">Server WebSocket URL</span>
-            <input id="cfg-url" type="text" value="ws://localhost:8787/ws" />
+          <label class="field" id="cfg-room-title" hidden>
+            <span data-i18n="lobby.room_name">Room name</span>
+            <input id="cfg-room-name" type="text" maxlength="80" required />
           </label>
 
-          <p id="host-note" data-i18n="menu.host"></p>
-
-          <label class="field field-check">
+          <label class="field field-check" id="cfg-spectator-row">
             <input id="cfg-spectator" type="checkbox" />
             <span class="check-copy">
               <span class="check-title" data-i18n="kernel.spectator">Spectate (no ship)</span>
@@ -253,8 +252,8 @@
               <input id="cfg-color" type="color" value="#74e2f2" />
             </label>
             <label class="field">
-              <span data-i18n="kernel.ai_count">AI civilizations</span>
-              <input id="cfg-ai" type="number" min="1" max="30" value="12" />
+              <span id="cfg-ai-label">AI civilizations</span>
+              <input id="cfg-ai" type="number" min="1" max="30" value="12" required />
             </label>
             <label class="field">
               <span data-i18n="kernel.seed">Galaxy seed</span>
@@ -262,6 +261,7 @@
             </label>
           </div>
 
+          <p id="cfg-capacity-hint" data-i18n="lobby.capacity_hint" hidden>AI flies any unclaimed pilot slots.</p>
           <div class="form-section-head" data-i18n="kernel.section_galaxy">Galaxy &amp; time rules</div>
 
           <div class="field-row-2">
@@ -277,7 +277,7 @@
                 <span data-i18n="kernel.years_per_sec">Game speed (yr/s)</span>
                 <strong class="mono-val" id="cfg-yps-val">0.5 yr/s</strong>
               </span>
-              <input id="cfg-yps" type="number" min="0.1" max="8" step="0.1" value="0.5" />
+              <input id="cfg-yps" type="number" min="0.1" max="8" step="0.01" value="0.5" />
             </label>
           </div>
 
@@ -319,10 +319,10 @@
           <button class="btn-secondary" id="cfg-reset" type="button" data-i18n="kernel.reset_defaults">Defaults</button>
           <div class="modal-actions-right">
             <button class="btn-secondary" id="cfg-cancel" type="button" data-i18n="kernel.cancel">Close</button>
-            <button class="btn-primary" id="cfg-launch" type="button">Launch match</button>
+            <button class="btn-primary" id="cfg-launch" type="submit">Launch match</button>
           </div>
         </div>
-      </div>
+      </form>
       <input id="cfg-recording" type="file" accept=".vvrec,.json,application/json" hidden />
     </dialog>
 

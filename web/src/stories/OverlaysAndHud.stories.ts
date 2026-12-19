@@ -1,10 +1,13 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
+import { DEFAULT_SESSION_SETTINGS } from '../configStorage.ts';
 import { t } from '../i18n/index.ts';
+import type { LobbyState } from '../kernel/lobbyClient.ts';
 import type { ChartSelection } from '../protocol.ts';
 import { createAlertTray } from '../ui/alerts.ts';
 import { ti } from '../ui/icons.ts';
 import { gameMenuHtml, type MenuState } from '../ui/gameMenu.ts';
 import { createInspectionControls } from '../ui/inspectionControls.ts';
+import { createLobbyPanel } from '../ui/lobbyPanel.ts';
 import {
   formatSigned,
   renderContextInspector,
@@ -19,6 +22,7 @@ import {
   createSupplyRun,
   MOCK_CATALOG,
   MOCK_REMOTE_SESSION,
+  LOBBY_STATES,
   MENU_STATES,
 } from './fixtures.ts';
 
@@ -233,29 +237,86 @@ export const GameMenu: StoryObj<{ state: MenuState }> = {
   render: ({ state }) => gameMenuHtml(state),
 };
 
-export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'retryFailed' }> = {
-  args: { status: 'ready' },
-  argTypes: { status: { control: 'radio', options: ['ready', 'disconnected', 'retryFailed'] } },
-  render: ({ status }) => {
-    const retry = status !== 'ready';
+export const MultiplayerLobby: StoryObj<{ screen: keyof typeof LOBBY_STATES }> = {
+  args: { screen: 'browse' },
+  argTypes: { screen: { control: 'radio', options: Object.keys(LOBBY_STATES) } },
+  render: ({ screen }) => {
+    const stage = document.createElement('div');
+    stage.className = 'sb-modal-stage';
+    const container = document.createElement('div');
+    container.id = 'game-lobby';
+    let state: LobbyState = LOBBY_STATES[screen];
+    const panel = createLobbyPanel({
+      connect() {
+        state = LOBBY_STATES.browse;
+        panel.render(state);
+      },
+      create(player) {
+        const { room } = LOBBY_STATES.host;
+        state = { ...LOBBY_STATES.host, room: { ...room, members: [{ id: room.host, name: player, ready: true, spectator: false }] } };
+        panel.render(state);
+      },
+      join(id, player, spectator) {
+        const summary = state.rooms.find((room) => room.id === id);
+        if (!summary) return;
+        const { room } = spectator ? LOBBY_STATES.spectator : LOBBY_STATES.pilot;
+        state = { ...state, room: {
+          ...room,
+          id,
+          name: summary.name,
+          members: room.members.map((member) => member.id === room.self ? { ...member, name: player } : member),
+        } };
+        panel.render(state, summary.started);
+      },
+      ready(ready) {
+        const room = state.room;
+        if (!room) return;
+        state = { ...state, room: { ...room, members: room.members.map((member) =>
+          member.id === room.self ? { ...member, ready } : member) } };
+        panel.render(state);
+      },
+      start() {
+        panel.render(LOBBY_STATES.empty, true);
+      },
+      leave() {
+        state = LOBBY_STATES.browse;
+        panel.render(state);
+      },
+      back() {
+        state = LOBBY_STATES.offline;
+        panel.render({ ...state, error: null });
+      },
+    });
+    panel.address.value = DEFAULT_SESSION_SETTINGS.remoteUrl;
+    panel.player.value = 'Vanguard';
+    panel.render(state);
+    container.append(panel.element);
+    stage.append(container);
+    return stage;
+  },
+};
+
+export const SessionSetupModal: StoryObj<{ mode: 'local' | 'create' }> = {
+  args: { mode: 'local' },
+  argTypes: { mode: { control: 'radio', options: ['local', 'create'] } },
+  render: ({ mode }) => {
+    const creating = mode === 'create';
     const stage = document.createElement('div');
     stage.className = 'sb-modal-stage';
     stage.innerHTML = `
       <div class="modal-card session-card">
-        <h2>${t('kernel.mode_remote')}</h2>
+        <h2>${t(creating ? 'lobby.create' : 'kernel.mode_local')}</h2>
         <div class="form-grid">
-          <label class="field">
-            <span>${t('kernel.server_url')}</span>
-            <input type="text" value="${MOCK_REMOTE_SESSION.url}" />
-          </label>
-          <p>${t('menu.host')}</p>
-          <label class="field field-check">
+          ${creating ? `<label class="field">
+            <span>${t('lobby.room_name')}</span>
+            <input type="text" value="Outer Reach" maxlength="80" />
+          </label>` : `<label class="field field-check">
             <input type="checkbox" />
             <span class="check-copy">
               <span class="check-title">${t('kernel.spectator')}</span>
               <small>${t('kernel.spectator_hint')}</small>
             </span>
-          </label>
+          </label>`}
           <label class="field">
             <span>${t('kernel.civ_name')}</span>
             <input type="text" value="Vanguard" />
@@ -266,14 +327,15 @@ export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'r
               <input type="color" value="#74e2f2" />
             </label>
             <label class="field">
-              <span>${t('kernel.ai_count')}</span>
-              <input type="number" min="1" max="30" value="12" />
+              <span>${t(creating ? 'lobby.capacity' : 'kernel.ai_count')}</span>
+              <input type="number" min="${creating ? 2 : 1}" max="${creating ? 31 : 30}" value="${creating ? 13 : 12}" />
             </label>
             <label class="field">
               <span>${t('kernel.seed')}</span>
               <input type="number" min="1" max="9999999" value="42071" />
             </label>
           </div>
+          ${creating ? `<p>${t('lobby.capacity_hint')}</p>` : ''}
           <div class="form-section-head">${t('kernel.section_galaxy')}</div>
           <div class="field-row-2">
             <label class="field">
@@ -288,7 +350,7 @@ export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'r
                 <span>${t('kernel.years_per_sec')}</span>
                 <strong class="mono-val">0.5 yr/s</strong>
               </span>
-              <input type="number" min="0.1" max="8" step="0.1" value="0.5" />
+              <input type="number" min="0.1" max="8" step="0.01" value="0.5" />
             </label>
           </div>
           <div class="field-row-2">
@@ -321,13 +383,12 @@ export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'r
               <input type="number" min="0" max="30" step="0.5" value="8.5" />
             </label>
           </div>
-          ${retry ? `<p class="form-error" role="alert">${t(status === 'disconnected' ? 'kernel.disconnected' : 'kernel.remote_error')} ${t('kernel.rejoin_note')}</p>` : ''}
         </div>
         <div class="modal-actions modal-actions-split">
           <button class="btn-secondary" type="button">${t('kernel.reset_defaults')}</button>
           <div class="modal-actions-right">
             <button class="btn-secondary" type="button">${t('kernel.cancel')}</button>
-            <button class="btn-primary" type="button">${t(retry ? 'kernel.retry_join' : 'kernel.join')}</button>
+            <button class="btn-primary" type="button">${t(creating ? 'lobby.create' : 'kernel.launch')}</button>
           </div>
         </div>
       </div>

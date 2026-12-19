@@ -1,7 +1,7 @@
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        State,
+        Query, State,
     },
     response::IntoResponse,
     routing::get,
@@ -9,6 +9,7 @@ use axum::{
 };
 use futures_util::{SinkExt, StreamExt};
 use prost::Message as _;
+use serde::Deserialize;
 use std::{
     net::SocketAddr,
     sync::{
@@ -18,13 +19,17 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::{
-    sync::{Mutex, Notify},
+    sync::Mutex,
     time::{interval, timeout, MissedTickBehavior},
 };
 
+mod game_session;
+mod lobby;
 mod session;
 
-use session::Match;
+use game_session::GameSession;
+use lobby::{Lobby, Membership, RoomId};
+use session::{Match, PeerId};
 use vv_core::{GameWorld, MatchConfig, ShipId};
 use vv_server::{
     wire::{client_frame, server_frame, ClientFrame, ServerFrame, Welcome},
@@ -32,169 +37,85 @@ use vv_server::{
 };
 
 #[derive(Default)]
-struct Session {
-    game: Option<Match>,
-    next_peer: u64,
-    ticks: u64,
-    tick_ns: u64,
-    tick_overruns: u64,
-    views: u64,
-    view_ns: u64,
-}
-
-struct Server {
-    session: Mutex<Session>,
-    speed_notify: Notify,
-    started: Instant,
+struct Metrics {
+    ticks: AtomicU64,
+    tick_ns: AtomicU64,
+    overruns: AtomicU64,
+    views: AtomicU64,
+    view_ns: AtomicU64,
     frames: AtomicU64,
     bytes: AtomicU64,
     resyncs: AtomicU64,
 }
 
+struct Server {
+    direct: Arc<GameSession>,
+    lobby: Mutex<Lobby>,
+    next_id: AtomicU64,
+    started: Instant,
+    metrics: Metrics,
+}
+
+impl Server {
+    fn allocate_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
 type Shared = Arc<Server>;
 
+struct Admission {
+    id: PeerId,
+    room: Option<RoomId>,
+    game: Arc<GameSession>,
+    ship: ShipId,
+    host: bool,
+}
+
 async fn metrics(State(state): State<Shared>) -> axum::Json<serde_json::Value> {
-    let session = state.session.lock().await;
-    let clients = session.game.as_ref().map_or(0, Match::client_count);
-    let (ticks, tick_ns, overruns) = (session.ticks, session.tick_ns, session.tick_overruns);
-    let (views, view_ns) = (session.views, session.view_ns);
-    drop(session);
+    let direct = state.direct.game.lock().await.as_ref().map_or(0, Match::client_count);
+    let clients = direct + state.lobby.lock().await.client_count();
+    let metrics = &state.metrics;
     axum::Json(serde_json::json!({
         "uptime_seconds": state.started.elapsed().as_secs_f64(),
         "clients": clients,
-        "simulation_steps_total": ticks,
-        "simulation_step_ns_total": tick_ns,
-        "simulation_overruns_total": overruns,
-        "views_total": views,
-        "view_build_ns_total": view_ns,
-        "state_frames_total": state.frames.load(Ordering::Relaxed),
-        "state_payload_bytes_total": state.bytes.load(Ordering::Relaxed),
-        "resync_requests_total": state.resyncs.load(Ordering::Relaxed),
+        "simulation_steps_total": metrics.ticks.load(Ordering::Relaxed),
+        "simulation_step_ns_total": metrics.tick_ns.load(Ordering::Relaxed),
+        "simulation_overruns_total": metrics.overruns.load(Ordering::Relaxed),
+        "views_total": metrics.views.load(Ordering::Relaxed),
+        "view_build_ns_total": metrics.view_ns.load(Ordering::Relaxed),
+        "state_frames_total": metrics.frames.load(Ordering::Relaxed),
+        "state_payload_bytes_total": metrics.bytes.load(Ordering::Relaxed),
+        "resync_requests_total": metrics.resyncs.load(Ordering::Relaxed),
     }))
-}
-
-impl Session {
-    fn expire(&mut self) {
-        if self.game.as_ref().and_then(|game| game.terminal.as_ref())
-            .is_some_and(|terminal| tokio::time::Instant::now() >= terminal.expires_at)
-        {
-            self.game = None;
-        }
-    }
-
-    fn join(
-        &mut self,
-        config: MatchConfig,
-        spectator: bool,
-    ) -> Result<(u64, ShipId, bool, bool), &'static str> {
-        self.expire();
-        let id = self.next_peer;
-        let (game, identity) = match &mut self.game {
-            Some(game) => (game, Some((config.player_name, config.player_color))),
-            empty => (empty.insert(Match::new(id, config)), None),
-        };
-        let (ship, host) = game.join(id, spectator, identity)?;
-        self.next_peer += 1;
-        Ok((id, ship, host, game.id == id))
-    }
-
-    fn leave(&mut self, id: u64) {
-        if let Some(game) = &mut self.game {
-            game.leave(id);
-            if game.terminal.is_none() && game.client_count() == 0 {
-                self.game = None;
-            }
-        }
-    }
 }
 
 #[tokio::main]
 async fn main() {
-    let session = Mutex::new(Session::default());
     let state = Arc::new(Server {
-        speed_notify: Notify::new(),
+        direct: Arc::new(GameSession::new(None)),
+        lobby: Mutex::new(Lobby::default()),
+        next_id: AtomicU64::new(0),
         started: Instant::now(),
-        frames: AtomicU64::new(0),
-        bytes: AtomicU64::new(0),
-        resyncs: AtomicU64::new(0),
-        session,
+        metrics: Metrics::default(),
     });
     let sim_state = Arc::clone(&state);
     tokio::spawn(async move {
-        let mut accum = 0.0_f64;
-        let mut last = Instant::now();
-        let mut next_deadline = last;
+        sim_state.direct.run_clock(&sim_state.metrics, true).await;
+    });
+    let lobby_state = Arc::clone(&state);
+    tokio::spawn(async move {
+        let mut timer = interval(Duration::from_secs(1));
+        timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
-            let clock = {
-                let mut session = sim_state.session.lock().await;
-                session.expire();
-                session.game.as_ref().map(|game| {
-                    let world = game.game.world();
-                    (game.id, game.epoch, world.years_per_second, world.paused, game.terminal.as_ref().map(|terminal| terminal.expires_at))
-                })
-            };
-            let (id, epoch, yps) = match clock {
-                Some((id, epoch, yps, false, None)) => (id, epoch, yps),
-                sleeping => {
-                    if let Some((_, _, _, _, Some(expires))) = sleeping {
-                        tokio::select! {
-                            _ = tokio::time::sleep_until(expires) => {}
-                            _ = sim_state.speed_notify.notified() => {}
-                        }
-                    } else {
-                        sim_state.speed_notify.notified().await;
-                    }
-                    last = Instant::now();
-                    next_deadline = last;
-                    accum = 0.0;
-                    continue;
-                }
-            };
-            // Game speed directly paces the tick clock: slower speeds stretch the
-            // wakeup interval (SIM_DT / yps) to reduce CPU load, while speeds > 1x
-            // wake at 60Hz and step the accumulated ticks per budget.
-            let wake_period = Duration::from_secs_f64(vv_core::SIM_DT / yps.clamp(0.1, 1.0));
-            let now_before = Instant::now();
-            next_deadline += wake_period;
-            if next_deadline + Duration::from_millis(250) < now_before {
-                next_deadline = now_before;
-            }
-            tokio::select! {
-                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(next_deadline)) => {}
-                _ = sim_state.speed_notify.notified() => {
-                    last = Instant::now();
-                    next_deadline = last;
-                    accum = 0.0;
-                    continue;
-                }
-            }
-            let now = Instant::now();
-            let elapsed_wall = (now - last).as_secs_f64().min(0.25);
-            last = now;
-            let start = Instant::now();
-            let mut session = sim_state.session.lock().await;
-            let Some(game) = &mut session.game else { continue };
-            if (game.id, game.epoch) != (id, epoch) || game.game.world().paused {
-                accum = 0.0;
-                continue;
-            }
-            let speed = game.game.world().years_per_second;
-            accum += elapsed_wall * speed;
-            let max_steps = (5.0 * speed).ceil().max(1.0) as u32;
-            let steps = (((accum + 1e-5) / vv_core::SIM_DT).floor().max(0.0) as u32).min(max_steps);
-            if steps > 0 {
-                accum -= f64::from(steps) * vv_core::SIM_DT;
-                let actual_steps = game.step(steps);
-                let elapsed = start.elapsed();
-                session.ticks += actual_steps;
-                session.tick_ns += elapsed.as_nanos() as u64;
-                session.tick_overruns += u64::from(elapsed > wake_period);
-            }
+            timer.tick().await;
+            lobby_state.lobby.lock().await.expire_reservations().await;
         }
     });
     let app = Router::new()
         .route("/health", get(|| async { "ok" }))
         .route("/metrics", get(metrics))
+        .route("/lobby", get(lobby::handler))
         .route("/ws", get(ws_handler))
         .with_state(state);
     let port = std::env::var("PORT")
@@ -202,7 +123,7 @@ async fn main() {
         .and_then(|s| s.parse().ok())
         .unwrap_or(8787);
     let addr = SocketAddr::from(([0, 0, 0, 0], port));
-    println!("Vector Void authoritative server listening on ws://{addr}/ws");
+    println!("Vector Void authoritative server listening on ws://{addr}/ws and /lobby");
     let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
     axum::serve(listener, app).await.unwrap();
 }
@@ -210,16 +131,25 @@ async fn main() {
 const PROTOCOL: &str = "vv.protobuf.v3";
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
 
-async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Shared>) -> impl IntoResponse {
+#[derive(Deserialize)]
+struct GameQuery {
+    ticket: Option<String>,
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<Shared>,
+    Query(query): Query<GameQuery>,
+) -> impl IntoResponse {
     ws.protocols([PROTOCOL]).max_message_size(64 * 1024).on_upgrade(move |socket| async move {
         if socket.protocol().is_some() {
-            handle_socket(socket, state).await;
+            handle_socket(socket, state, query.ticket).await;
         }
     })
 }
 
-async fn handle_socket(mut socket: WebSocket, state: Shared) {
-    let Ok(Some(config)) = timeout(SOCKET_TIMEOUT, async {
+async fn handle_socket(mut socket: WebSocket, state: Shared, ticket: Option<String>) {
+    let Ok(Some(join)) = timeout(SOCKET_TIMEOUT, async {
         while let Some(Ok(message)) = socket.recv().await {
             match message {
                 Message::Binary(bytes) => {
@@ -232,33 +162,44 @@ async fn handle_socket(mut socket: WebSocket, state: Shared) {
         }
         None
     }).await else { return };
-    let assigned = match config.config.and_then(|config| config.try_into().ok()) {
-        Some(settings) => state.session.lock().await.join(settings, config.spectator),
+    let assigned = match join.config.and_then(|config| MatchConfig::try_from(config).ok()) {
+        Some(config) => match ticket {
+            Some(ticket) => state.lobby.lock().await.admit(&ticket, config.player_color).await,
+            None => state.direct
+                .join_direct(|| state.allocate_id(), config, join.spectator)
+                .await
+                .map(|(id, ship, host)| Admission {
+                    id,
+                    room: None,
+                    game: Arc::clone(&state.direct),
+                    ship,
+                    host,
+                }),
+        },
         None => Err("Invalid match configuration"),
     };
-    let body = match assigned {
-        Ok((_, ship, host, starting)) => {
-            if starting {
-                state.speed_notify.notify_one();
-            }
-            server_frame::Body::Welcome(Welcome {
-                ship_id: ship.into(),
-                catalog: Some(GameWorld::static_catalog().into()),
-                host,
-            })
-        }
-        Err(error) => server_frame::Body::Error(error.into()),
+    let body = match &assigned {
+        Ok(admission) => server_frame::Body::Welcome(Welcome {
+            ship_id: admission.ship.into(),
+            catalog: Some(GameWorld::static_catalog().into()),
+            host: admission.host,
+        }),
+        Err(error) => server_frame::Body::Error((*error).into()),
     };
     let bytes = ServerFrame { body: Some(body) }.encode_to_vec();
     let sent = timeout(SOCKET_TIMEOUT, socket.send(Message::Binary(bytes.into()))).await;
-    let Ok((id, _, _, _)) = assigned else { return };
+    let Ok(admission) = assigned else { return };
     if matches!(sent, Ok(Ok(()))) {
-        serve_peer(socket, &state, id).await;
+        serve_peer(socket, &admission.game, &state.metrics, admission.id).await;
     }
-    state.session.lock().await.leave(id);
+    if let Some(room) = admission.room {
+        state.lobby.lock().await.leave(Membership { room, member: admission.id }).await;
+    } else {
+        admission.game.leave_direct(admission.id).await;
+    }
 }
 
-async fn serve_peer(socket: WebSocket, state: &Shared, id: u64) {
+async fn serve_peer(socket: WebSocket, session: &GameSession, metrics: &Metrics, id: PeerId) {
     let (mut sender, mut receiver) = socket.split();
     let resync = AtomicBool::new(false);
     let outgoing = async {
@@ -270,16 +211,16 @@ async fn serve_peer(socket: WebSocket, state: &Shared, id: u64) {
         loop {
             timer.tick().await;
             let force = resync.swap(false, Ordering::Relaxed);
-            let sample = {
-                let mut session = state.session.lock().await;
+            let (sample, elapsed) = {
+                let slot = session.game.lock().await;
                 let start = Instant::now();
-                let sample = session.game.as_ref().and_then(|game| {
+                let sample = slot.as_ref().and_then(|game| {
                     game.sample(id, &mut sampler, &stream, !sent_recording || force, force)
                 });
-                session.view_ns += start.elapsed().as_nanos() as u64;
-                session.views += u64::from(sample.is_some());
-                sample
+                (sample, start.elapsed())
             };
+            metrics.view_ns.fetch_add(elapsed.as_nanos() as u64, Ordering::Relaxed);
+            metrics.views.fetch_add(u64::from(sample.is_some()), Ordering::Relaxed);
             let Some((epoch, view, viewer, recording, history)) = sample else {
                 let _ = timeout(SOCKET_TIMEOUT, sender.send(Message::Close(None))).await;
                 break;
@@ -299,8 +240,8 @@ async fn serve_peer(socket: WebSocket, state: &Shared, id: u64) {
             if !matches!(timeout(SOCKET_TIMEOUT, send).await, Ok(Ok(()))) {
                 break;
             }
-            state.frames.fetch_add(1, Ordering::Relaxed);
-            state.bytes.fetch_add(size, Ordering::Relaxed);
+            metrics.frames.fetch_add(1, Ordering::Relaxed);
+            metrics.bytes.fetch_add(size, Ordering::Relaxed);
         }
     };
     let incoming = async {
@@ -318,23 +259,23 @@ async fn serve_peer(socket: WebSocket, state: &Shared, id: u64) {
                 Body::Join(_) => {} // A connection cannot change roles after admission.
                 Body::ResetMatch(config) => {
                     let Ok(config) = config.try_into() else { break };
-                    if state.session.lock().await.game.as_mut().is_some_and(|game| game.reset(id, config)) {
-                        state.speed_notify.notify_one();
+                    if session.game.lock().await.as_mut().is_some_and(|game| game.reset(id, config)) {
+                        session.changed.notify_one();
                     }
                 }
                 Body::Command(command) => {
                     let Ok(command) = command.try_into() else { break };
-                    if state.session.lock().await.game.as_mut().is_some_and(|game| game.command(id, command)) {
-                        state.speed_notify.notify_one();
+                    if session.game.lock().await.as_mut().is_some_and(|game| game.command(id, command)) {
+                        session.changed.notify_one();
                     }
                 }
                 Body::Inspect(target) => {
-                    if let Some(game) = &mut state.session.lock().await.game {
+                    if let Some(game) = session.game.lock().await.as_mut() {
                         game.inspect(id, target);
                     }
                 }
                 Body::Resync(_) => {
-                    state.resyncs.fetch_add(1, Ordering::Relaxed);
+                    metrics.resyncs.fetch_add(1, Ordering::Relaxed);
                     resync.store(true, Ordering::Relaxed);
                 }
             }
