@@ -27,6 +27,12 @@ cd web
 pnpm build
 ```
 
+### GitHub Pages
+
+Push the revision you want to deploy to `publish`. Pushes to `main` do not deploy. To run the workflow manually, select `publish` in Actions.
+
+Keep the Pages source set to **GitHub Actions**. If the `github-pages` environment restricts deployment branches, allow `publish` there.
+
 ### Multiplayer Server (Optional)
 
 ```bash
