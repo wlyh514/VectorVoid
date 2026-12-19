@@ -17,6 +17,7 @@ import {
 import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
 import { createWindowManager } from '../ui/windowManager.ts';
 import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
+import { updateMineButton } from '../mine.ts';
 
 interface ConsoleStoryArgs {
   initialWindow: WindowId | 'none';
@@ -25,6 +26,7 @@ interface ConsoleStoryArgs {
   showVectors: boolean;
   showTraces: boolean;
   lowFuel: boolean;
+  mineCooldown: number;
   readOnly: boolean;
 }
 
@@ -52,10 +54,11 @@ const meta: Meta<ConsoleStoryArgs> = {
     showVectors: false,
     showTraces: false,
     lowFuel: false,
+    mineCooldown: 0,
     readOnly: false,
   },
   render: (args) => {
-    const view = createMockPlayerView({ lowFuel: args.lowFuel, incomingAttack: true });
+    const view = createMockPlayerView({ lowFuel: args.lowFuel, incomingAttack: true, mineCooldown: args.mineCooldown });
     const s = view.self_ship;
     let uiState: PanelUiState = {
       resourceFocus: args.lowFuel ? 'fuel' : 'all',
@@ -159,6 +162,7 @@ const meta: Meta<ConsoleStoryArgs> = {
               </div>
             </div>
             <div class="chart-tools">
+              <button class="icon-button" type="button" data-role="mine" aria-keyshortcuts="M">${ti('bomb', { size: 16 })}</button>
               <button class="icon-button" type="button" aria-pressed="${args.showVectors}" data-role="vectors">${ti('direction-arrows', { size: 16 })}</button>
               <button class="icon-button" type="button" aria-pressed="${args.showTraces}" data-role="traces">${ti('arrow-guide', { size: 16 })}</button>
               <button class="icon-button" type="button" data-role="snap">${ti('navigation', { size: 16 })}</button>
@@ -291,6 +295,7 @@ const meta: Meta<ConsoleStoryArgs> = {
       );
       controls.update(view, 'map', null);
     }
+    updateMineButton(root.querySelector<HTMLButtonElement>('[data-role="mine"]')!, s, MOCK_CATALOG, args.readOnly);
     refresh();
     renderContextInspector(inspector, selection, view, MOCK_CATALOG);
 

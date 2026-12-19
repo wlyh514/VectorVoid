@@ -1,4 +1,5 @@
 import { GATE_MIN_ACTIVE_CREW, gateActivationPercent } from '../gateActivation.ts';
+import { deployMine, mineStatus } from '../mine.ts';
 import {
   t,
   tBlueprint,
@@ -1094,8 +1095,8 @@ export function renderDrawerPanel(
   if (tab === 'combat') {
     const lockedContact = view.contacts.find((c) => c.id === ship.target_ship);
     const weaponRows: string[] = [];
-    let hasReadyMine = false;
-    let hasMineLauncher = false;
+    const launcher = mineStatus(ship, catalog);
+    const hasReadyMine = launcher === 'ready';
     let maxWeaponRange = 0;
 
     ship.slots.forEach((slot, i) => {
@@ -1106,12 +1107,6 @@ export function renderDrawerPanel(
       const pct = cd <= 0 ? 100 : Math.max(0, Math.round((1 - cd / spec.weapon.cooldown) * 100));
       if (slot.enabled && spec.kind !== 'mine_launcher' && spec.weapon.range > maxWeaponRange) {
         maxWeaponRange = spec.weapon.range;
-      }
-      if (spec.kind === 'mine_launcher') {
-        hasMineLauncher = true;
-        if (slot.enabled && cd <= 0 && ship.resources.fuel >= spec.weapon.fuel_per_shot) {
-          hasReadyMine = true;
-        }
       }
       const accent = FACILITY_ACCENTS[spec.kind];
 
@@ -1177,8 +1172,8 @@ export function renderDrawerPanel(
 
     const jamPct = Math.round(ship.drone_jamming * 100);
     const mineTitle = hasReadyMine
-      ? t('combat.deploy_mine')
-      : hasMineLauncher
+      ? t('action.deploy_mine')
+      : launcher === 'blocked'
         ? t('combat.mine_recharging')
         : t('combat.mine_need_module');
     patchHtml(
@@ -1597,8 +1592,7 @@ export function bindPanelActions(
         break;
       }
       case 'deploy-mine': {
-        const h = view.self_ship.heading + Math.PI;
-        cb.send({ type: 'deploy_mine', dir_x: Math.cos(h), dir_y: Math.sin(h) });
+        cb.send(deployMine(view.self_ship));
         break;
       }
       case 'close-inspect':

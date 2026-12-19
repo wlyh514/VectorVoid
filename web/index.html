@@ -83,8 +83,8 @@
           <span data-ti="help-circle" data-ti-size="14"></span>
         </button>
         <button class="pill-button icon-pill-btn" id="kernel-btn" type="button" title="Session setup">
-          <span id="kernel-icon-slot" data-ti="server" data-ti-size="14"></span>
-          <span class="pill-btn-text" id="kernel-label">Local WASM</span>
+          <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 3h14M1 8h14M1 13h14" stroke="currentColor" stroke-width="2"/></svg>
+          <span class="pill-btn-text" data-i18n="menu.label">Menu</span>
         </button>
         <button class="pill-button icon-pill-btn" id="locale-btn" type="button" aria-label="Switch language" title="Switch language">
           <span data-ti="message-language" data-ti-size="14"></span>
@@ -127,6 +127,9 @@
           </button>
 
           <div class="chart-tools">
+            <button class="icon-button" id="mine-btn" type="button" aria-keyshortcuts="M" hidden disabled>
+              <span data-ti="bomb" data-ti-size="16"></span>
+            </button>
             <button class="icon-button" id="vectors-btn" type="button" aria-pressed="false" data-i18n-title="action.vectors" title="Acceleration vectors (V)" aria-label="Acceleration vectors">
               <span data-ti="direction-arrows" data-ti-size="16"></span>
             </button>
@@ -219,23 +222,17 @@
       </section>
     </main>
 
-    <div class="overlay-screen" id="session-modal" hidden>
-      <div class="modal-card session-card">
-        <h2 data-i18n="kernel.connect_title">Session setup</h2>
+    <dialog id="session-modal">
+      <div id="game-menu"></div>
+      <div class="modal-card session-card" id="game-config" hidden>
+        <h2 id="config-heading"></h2>
         <div class="form-grid">
-          <label class="field">
-            <span data-i18n="kernel.mode_local">Mode</span>
-            <select id="cfg-mode">
-              <option value="wasm" data-i18n="kernel.mode_local">Single-player (Local WASM)</option>
-              <option value="remote" data-i18n="kernel.mode_remote">Multiplayer (Remote server)</option>
-            </select>
-          </label>
           <label class="field" id="cfg-url-row" hidden>
             <span data-i18n="kernel.server_url">Server WebSocket URL</span>
             <input id="cfg-url" type="text" value="ws://localhost:8787/ws" />
           </label>
 
-          <div class="form-section-head" data-i18n="kernel.section_role">Role &amp; replay</div>
+          <p id="host-note" data-i18n="menu.host"></p>
 
           <label class="field field-check">
             <input id="cfg-spectator" type="checkbox" />
@@ -245,11 +242,6 @@
             </span>
           </label>
 
-          <label class="field">
-            <span data-i18n="kernel.open_recording">Open recording</span>
-            <input id="cfg-recording" type="file" accept=".vvrec,.json,application/json" />
-            <small class="field-hint" data-i18n="kernel.recording_hint">Replay a finished match from a saved .vvrec file.</small>
-          </label>
 
           <label class="field">
             <span data-i18n="kernel.civ_name">Civilization name</span>
@@ -321,8 +313,8 @@
             </label>
           </div>
 
-          <p class="form-error" id="cfg-error" role="alert" hidden></p>
         </div>
+        <p class="form-error" id="cfg-error" role="alert" hidden></p>
         <div class="modal-actions modal-actions-split">
           <button class="btn-secondary" id="cfg-reset" type="button" data-i18n="kernel.reset_defaults">Defaults</button>
           <div class="modal-actions-right">
@@ -331,7 +323,8 @@
           </div>
         </div>
       </div>
-    </div>
+      <input id="cfg-recording" type="file" accept=".vvrec,.json,application/json" hidden />
+    </dialog>
 
     <script type="module" src="./src/main.ts"></script>
   </body>

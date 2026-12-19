@@ -2698,6 +2698,133 @@ button.tech-option-card.is-selectable:hover {
 /* =========================================================
    Overlays & Modals
    ========================================================= */
+#session-modal {
+  width: 100%;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text);
+}
+
+#session-modal[open] {
+  display: grid;
+  place-items: center;
+}
+
+#session-modal::backdrop {
+  background: rgba(3, 8, 16, .82);
+}
+
+#game-menu {
+  width: 100%;
+}
+
+#game-config {
+  width: min(520px, 94vw);
+  display: flex;
+  flex-direction: column;
+}
+
+#game-config .form-grid {
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.flight-menu {
+  display: grid;
+  place-items: center;
+  color: var(--text);
+  padding: 24px;
+}
+
+.flight-title {
+  min-height: 100dvh;
+  justify-items: start;
+  padding-inline: 10vw;
+  background:
+    url('./assets/orbit.svg') right -4vw center / 62vw auto no-repeat,
+    radial-gradient(circle, #a6d9ff99 1px, transparent 1.4px) 0 0 / 181px 139px,
+    radial-gradient(circle, #92aec688 .7px, transparent 1.2px) 22px 15px / 103px 91px,
+    radial-gradient(circle, #e2c78a66 .8px, transparent 1px) 0 0 / 71px 127px,
+    var(--void);
+}
+
+.flight-options {
+  display: grid;
+  gap: 8px;
+  width: min(320px, 100%);
+}
+
+.flight-options h2 {
+  margin: 0 0 22px;
+  font-size: 32px;
+  letter-spacing: -.04em;
+}
+
+.flight-title h2 {
+  font-size: clamp(40px, 6.1vw, 100px);
+  white-space: nowrap;
+  width: max-content;
+  line-height: 1;
+  margin-bottom: 4vh;
+}
+
+.flight-options p {
+  margin: 0 0 16px;
+  line-height: 1.5;
+}
+
+.flight-options button {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  width: min(300px, 80vw);
+  padding: 15px 18px;
+  background: var(--deck-glass);
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--line-strong);
+  font-size: 18px;
+  font-weight: 500;
+}
+
+.flight-options button:first-of-type {
+  border-left-color: var(--brass);
+}
+
+.flight-options [data-menu="language"] {
+  width: fit-content;
+  padding-inline: 0;
+  background: transparent;
+  border-color: transparent;
+  color: #afc5db;
+  font-size: 14px;
+  gap: 8px;
+}
+
+.flight-options button:hover,
+.flight-options button:focus-visible {
+  background: var(--bay-hover);
+  border-left-color: var(--cyan);
+}
+
+@media (max-width: 720px) {
+  .flight-title {
+    justify-items: center;
+    align-items: end;
+    padding-top: min(36dvh, 65vw);
+    background-size: min(95vw, 54dvh), 181px 139px, 103px 91px, 71px 127px, auto;
+    background-position: center -5dvh, 0 0, 22px 15px, 0 0, center;
+  }
+
+  .flight-title h2 {
+    font-size: 12vw;
+  }
+}
+
 .overlay-screen {
   position: fixed;
   inset: 0;

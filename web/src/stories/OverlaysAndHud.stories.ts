@@ -3,6 +3,7 @@ import { t } from '../i18n/index.ts';
 import type { ChartSelection } from '../protocol.ts';
 import { createAlertTray } from '../ui/alerts.ts';
 import { ti } from '../ui/icons.ts';
+import { gameMenuHtml, type MenuState } from '../ui/gameMenu.ts';
 import { createInspectionControls } from '../ui/inspectionControls.ts';
 import {
   formatSigned,
@@ -18,6 +19,7 @@ import {
   createSupplyRun,
   MOCK_CATALOG,
   MOCK_REMOTE_SESSION,
+  MENU_STATES,
 } from './fixtures.ts';
 
 const meta: Meta = {
@@ -225,6 +227,12 @@ export const DockedGateActivation: StoryObj = {
   },
 };
 
+export const GameMenu: StoryObj<{ state: MenuState }> = {
+  args: { state: 'title' },
+  argTypes: { state: { control: 'radio', options: [...MENU_STATES] } },
+  render: ({ state }) => gameMenuHtml(state),
+};
+
 export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'retryFailed' }> = {
   args: { status: 'ready' },
   argTypes: { status: { control: 'radio', options: ['ready', 'disconnected', 'retryFailed'] } },
@@ -234,31 +242,19 @@ export const SessionSetupModal: StoryObj<{ status: 'ready' | 'disconnected' | 'r
     stage.className = 'sb-modal-stage';
     stage.innerHTML = `
       <div class="modal-card session-card">
-        <h2>${t('kernel.connect_title')}</h2>
+        <h2>${t('kernel.mode_remote')}</h2>
         <div class="form-grid">
-          <label class="field">
-            <span>${t('kernel.mode_local')}</span>
-            <select>
-              <option value="wasm">${t('kernel.mode_local')}</option>
-              <option value="remote" selected>${t('kernel.mode_remote')}</option>
-            </select>
-          </label>
           <label class="field">
             <span>${t('kernel.server_url')}</span>
             <input type="text" value="${MOCK_REMOTE_SESSION.url}" />
           </label>
-          <div class="form-section-head">${t('kernel.section_role')}</div>
+          <p>${t('menu.host')}</p>
           <label class="field field-check">
             <input type="checkbox" />
             <span class="check-copy">
               <span class="check-title">${t('kernel.spectator')}</span>
               <small>${t('kernel.spectator_hint')}</small>
             </span>
-          </label>
-          <label class="field">
-            <span>${t('kernel.open_recording')}</span>
-            <input type="file" accept=".vvrec,.json,application/json" />
-            <small class="field-hint">${t('kernel.recording_hint')}</small>
           </label>
           <label class="field">
             <span>${t('kernel.civ_name')}</span>

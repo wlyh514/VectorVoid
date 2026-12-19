@@ -31,8 +31,10 @@ pnpm build
 
 ```bash
 cargo run -p vv-server
-# Listens on ws://0.0.0.0:8787/ws — select "Local WASM" in the top bar to switch to Multiplayer.
+# Listens on ws://0.0.0.0:8787/ws
 ```
+
+Choose **Multiplayer**, enter the server WebSocket URL, then select **Connect**. Choose **Single player** instead to configure and launch a local match. Open the game menu from the top bar or press Esc after closing any panels. The menu freezes local play and replays; multiplayer continues unless the host pauses it.
 
 Deploy the web client and server together. Both must negotiate the `vv.protobuf.v3` WebSocket subprotocol; earlier clients are incompatible.
 Each player gets a visibility-filtered snapshot, then 20 Hz patches against the last sent view. A match reset or a requested resync sends a full snapshot. Route previews refresh at 5 Hz during steady flight and on navigation changes.
@@ -56,7 +58,7 @@ node --experimental-transform-types web/tests/recording.integration.mjs ws://127
 
 Select the inspector option in session setup to watch instead of piloting. After your ship is destroyed or extracts, you can also leave its result screen to inspect the remaining civilizations. Choose the full galaxy for a map without fog, or select a civilization to see its sensors, cargo, facilities and research in the normal read-only panels.
 
-A recording is ready when **no living, unextracted civilization remains**. Replay it immediately, or save the `.vvrec` file and open it later from session setup. Playback starts paused at the beginning; use the timeline to seek and switch viewpoints at any point.
+A recording is ready when **no living, unextracted civilization remains**. Replay it immediately, or save the `.vvrec` file and choose **Open recording** from the main menu. Playback starts paused at the beginning; use the timeline to seek and switch viewpoints at any point.
 
 Multiplayer downloads the recording automatically with the final state. A disconnected viewer can rejoin during the 15-second grace period to retrieve it. The server then releases the match; watching or seeking through a downloaded recording needs no server connection. Save the file before closing the tab if you want to keep it.
 

@@ -6,6 +6,8 @@ import type {
   TechSpec,
 } from '../protocol.ts';
 
+export const MENU_STATES = ['title', 'paused', 'online', 'finished', 'leave'] as const;
+
 export const MOCK_REMOTE_SESSION = {
   url: 'ws://localhost:8787/ws',
   guestShipId: 1,
@@ -310,6 +312,7 @@ export function createMockPlayerView(overrides?: {
   lowFuel?: boolean;
   criticalHull?: boolean;
   incomingAttack?: boolean;
+  mineCooldown?: number;
   pulsarBoost?: boolean;
   phase?: PlayerView['match_state'];
   navMode?: PlayerView['self_ship']['nav_mode'];
@@ -370,7 +373,7 @@ export function createMockPlayerView(overrides?: {
       active_ratio: biomassDepleted ? 0 : 0.85,
       biomass_depleted: biomassDepleted,
       slots: makeSlots(),
-      weapon_cooldowns: [0, 0, 0, 0, 0, 2.3, 0.4, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+      weapon_cooldowns: [0, 0, 0, 0, 0, 2.3, 0.4, overrides?.mineCooldown ?? 0, 0, 0, 0, 0, 0, 0, 0, 0],
       inventory: [
         { item_id: 21, blueprint: 'cargo_hold' },
         { item_id: 22, blueprint: 'research_lab' },

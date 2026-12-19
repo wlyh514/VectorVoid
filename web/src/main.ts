@@ -1,4 +1,6 @@
 import { gateActivationPercent } from './gateActivation.ts';
+import { gameMenuHtml } from './ui/gameMenu.ts';
+import { deployMine, mineStatus, updateMineButton } from './mine.ts';
 import {
   DEFAULT_MATCH_CONFIG,
   generateRandomSeed,
@@ -71,11 +73,13 @@ const contextInspector = $<HTMLElement>('context-inspector');
 const vectorLegend = $<HTMLElement>('vector-legend');
 const endOverlay = $<HTMLElement>('end-overlay');
 const guideModal = $<HTMLElement>('guide-modal');
-const sessionModal = $<HTMLElement>('session-modal');
+const sessionModal = $<HTMLDialogElement>('session-modal');
+const gameMenu = $('game-menu');
+const gameConfig = $('game-config');
 const speedButton = $<HTMLButtonElement>('speed-btn');
 const objectivePill = $<HTMLButtonElement>('objective-pill');
 
-const cfgMode = $<HTMLSelectElement>('cfg-mode');
+let cfgMode: KernelMode = 'wasm';
 const cfgUrlRow = $<HTMLElement>('cfg-url-row');
 const cfgUrl = $<HTMLInputElement>('cfg-url');
 const cfgName = $<HTMLInputElement>('cfg-name');
@@ -104,6 +108,7 @@ const saveRecordingButton = $<HTMLButtonElement>('save-recording-btn');
 const guideResourcesBody = $<HTMLElement>('guide-resources-body');
 const pauseButton = $<HTMLButtonElement>('pause-btn');
 const playAgainButton = $<HTMLButtonElement>('play-again-btn');
+const mineButton = $<HTMLButtonElement>('mine-btn');
 const zoomInButton = $<HTMLButtonElement>('zoom-in-btn');
 const zoomOutButton = $<HTMLButtonElement>('zoom-out-btn');
 const tracesButton = $<HTMLButtonElement>('traces-btn');
@@ -122,11 +127,11 @@ let sessionState:
   | { kind: 'local-failed'; message: string } = { kind: 'idle' };
 
 type ClientScreen =
-  | { readonly phase: 'config'; readonly returnTo: 'none' | 'game' }
+  | { readonly phase: 'menu' | 'leave' | 'config' }
   | { readonly phase: 'help'; readonly fromLaunch: boolean }
   | { readonly phase: 'game' };
 
-let clientScreen: ClientScreen = { phase: 'config', returnTo: 'none' };
+let clientScreen: ClientScreen = { phase: 'menu' };
 let resourceFocus: ResourceFocus = 'all';
 let resourceHorizon: ProjectionHorizon = 120;
 let blueprintFilter: BlueprintFilter = 'all';
@@ -268,9 +273,31 @@ const panelCallbacks = {
 };
 
 function syncClientScreen(): void {
-  sessionModal.hidden = clientScreen.phase !== 'config';
   guideModal.hidden = clientScreen.phase !== 'help';
-  cfgCancel.hidden = clientScreen.phase === 'config' && clientScreen.returnTo === 'none';
+  if (clientScreen.phase === 'game' || clientScreen.phase === 'help') {
+    sessionModal.close();
+    return;
+  }
+  heldKeys.clear();
+  chartGestures.reset();
+  const config = clientScreen.phase === 'config';
+  gameConfig.hidden = !config;
+  gameMenu.hidden = config;
+  sessionModal.setAttribute('aria-labelledby', config ? 'config-heading' : 'menu-heading');
+  if (!config) {
+    const state = clientScreen.phase === 'leave' ? 'leave' : !latestView ? 'title'
+      : finished && !replay ? 'finished'
+      : kernel?.mode === 'remote' && latestView.match_state.phase !== 'paused' ? 'online' : 'paused';
+    gameMenu.innerHTML = gameMenuHtml(state);
+  }
+  if (!sessionModal.open) sessionModal.showModal();
+  if (config) {
+    gameConfig.scrollTop = 0;
+    gameConfig.querySelector('.form-grid')!.scrollTop = 0;
+    (cfgMode === 'remote' ? cfgUrl : cfgName).focus({ preventScroll: true });
+  } else {
+    gameMenu.querySelector('button')?.focus();
+  }
 }
 
 function enterHelpFromLaunch(): void {
@@ -421,17 +448,18 @@ function updateZoomButtons(): void {
 function renderSessionState(): void {
   updateSpeedButton();
   const retry = sessionState.kind === 'disconnected' || sessionState.kind === 'remote-failed';
-  const local = replay !== null || lastKernelMode === 'wasm';
-  const modeLabel = local ? t('kernel.local') : t('kernel.remote');
-  const kernelLabel = retry ? t('kernel.reconnect') : modeLabel;
-  $('kernel-label').textContent = kernelLabel;
-  $('kernel-btn').title = retry ? kernelLabel : t('kernel.connect_title');
-  setIconSlot($('kernel-icon-slot'), 'server', 14, local ? '#4fd1c5' : '#b38cf7');
+  $('kernel-btn').title = `${t('menu.label')} (Esc)`;
+  $('kernel-btn').setAttribute('aria-label', t('menu.label'));
+  $('config-heading').textContent = t(cfgMode === 'remote' ? 'kernel.mode_remote' : 'kernel.mode_local');
   cfgLaunch.disabled = sessionState.kind === 'connecting';
   cfgRecording.disabled = cfgLaunch.disabled;
+  cfgCancel.disabled = cfgLaunch.disabled;
+  gameConfig.querySelector<HTMLElement>('.form-grid')!.inert = cfgLaunch.disabled;
+  $('cfg-reset').inert = cfgLaunch.disabled;
+  gameMenu.inert = cfgLaunch.disabled;
   cfgLaunch.textContent =
     sessionState.kind === 'connecting' ? t('kernel.connecting')
-      : cfgMode.value !== 'remote' ? t('kernel.launch')
+      : cfgMode !== 'remote' ? t('kernel.launch')
       : retry ? t('kernel.retry_join') : t('kernel.join');
   const message = sessionState.kind === 'disconnected' ? t('kernel.disconnected')
     : sessionState.kind === 'remote-failed' ? t('kernel.remote_error')
@@ -469,6 +497,7 @@ function updateHud(view: PlayerView): void {
   lastHudView = view;
   lastHudRenderAt = performance.now();
   const s = view.self_ship;
+  if (catalog) updateMineButton(mineButton, s, catalog, displayedTarget !== null || finished || !!replay);
 
   const yps = currentGameSpeed();
   const clockLabel = formatYearClock(view.time);
@@ -721,7 +750,8 @@ function updateConfigReadouts(): void {
 }
 
 function populateConfigForm(mode: KernelMode, remoteUrl: string, cfg: MatchConfig): void {
-  cfgMode.value = mode;
+  cfgMode = mode;
+  $('host-note').hidden = mode !== 'remote';
   cfgUrlRow.hidden = mode !== 'remote';
   cfgUrl.value = remoteUrl;
   cfgName.value = cfg.player_name;
@@ -767,13 +797,13 @@ function clearSession(): void {
   endOverlay.hidden = true;
 }
 
-function openSessionModal(returnTo: 'none' | 'game' = latestView ? 'game' : 'none'): void {
+function openSessionModal(mode: KernelMode): void {
   // Always propose a fresh random seed instead of remembering previous seeds.
-  populateConfigForm(lastKernelMode, lastRemoteUrl, {
+  populateConfigForm(mode, lastRemoteUrl, {
     ...lastConfig,
     seed: generateRandomSeed(),
   });
-  clientScreen = { phase: 'config', returnTo };
+  clientScreen = { phase: 'config' };
   syncClientScreen();
 }
 
@@ -783,8 +813,13 @@ function publishView(view: PlayerView): void {
   const revealMap = target === 'map';
   const perspectiveChanged = target !== displayedTarget;
   const mapFocusChanged = !perspectiveChanged && revealMap && displayedShipId !== view.self_ship.id;
+  const previousPhase = latestView?.match_state.phase;
+  const wasFinished = finished;
   latestView = view;
   finished = !view.civs.some((civ) => civ.alive && !civ.extracted);
+  if (clientScreen.phase === 'menu' && (previousPhase !== view.match_state.phase || wasFinished !== finished)) {
+    syncClientScreen();
+  }
   if (replay && kernel?.mode === 'wasm') {
     replay.end = kernel.replayEndTick!;
     if (view.tick >= replay.end) replay.playing = false;
@@ -858,13 +893,12 @@ async function startSession(mode: KernelMode, config: MatchConfig, remoteUrl: st
       : await nextKernel.connect(config, () => {
         clearSession();
         sessionState = { kind: 'disconnected' };
-        openSessionModal('none');
+        openSessionModal('remote');
       });
   } catch (err) {
     sessionState = mode === 'remote' ? { kind: 'remote-failed' }
       : { kind: 'local-failed', message: err instanceof Error ? err.message : String(err) };
-    if (clientScreen.phase !== 'config') openSessionModal('none');
-    else renderSessionState();
+    renderSessionState();
     return;
   }
 
@@ -888,9 +922,13 @@ async function openRecording(source: File | Uint8Array): Promise<void> {
     attachSession(next, result.catalog);
   } catch {
     next.disconnect();
-    openSessionModal(latestView ? 'game' : 'none');
     sessionState = { kind: 'local-failed', message: t('replay.invalid_file') };
     renderSessionState();
+    if (latestView) openSessionModal(lastKernelMode);
+    else {
+      $('recording-error').hidden = false;
+      $('recording-error').textContent = t('replay.invalid_file');
+    }
   }
 }
 
@@ -967,6 +1005,7 @@ $('locale-btn').addEventListener('click', () => {
 });
 onLocaleChange(() => {
   applyStaticTranslations();
+  if (clientScreen.phase === 'menu') syncClientScreen();
   forceRefreshPanels();
 });
 
@@ -1006,11 +1045,49 @@ objectivePill.addEventListener('click', () => {
     forceRefreshPanels();
   }
 });
-$('kernel-btn').addEventListener('click', () => openSessionModal(latestView ? 'game' : 'none'));
-
-cfgMode.addEventListener('change', () => {
-  cfgUrlRow.hidden = cfgMode.value !== 'remote';
+function showMenu(): void {
+  clientScreen = { phase: 'menu' };
+  sessionState = { kind: 'idle' };
   renderSessionState();
+  syncClientScreen();
+}
+
+function menuBack(): void {
+  if (sessionState.kind === 'connecting') return;
+  if (clientScreen.phase === 'config' || clientScreen.phase === 'leave') showMenu();
+  else if (latestView) {
+    clientScreen = { phase: 'game' };
+    syncClientScreen();
+  }
+}
+
+$('kernel-btn').addEventListener('click', showMenu);
+sessionModal.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  menuBack();
+});
+gameMenu.addEventListener('click', (event) => {
+  if (!(event.target instanceof Element)) return;
+  const action = event.target.closest('button')?.dataset['menu'];
+  switch (action) {
+    case 'wasm':
+    case 'remote':
+      openSessionModal(action);
+      break;
+    case 'recording': cfgRecording.click(); break;
+    case 'language': $('locale-btn').click(); break;
+    case 'return':
+    case 'back': menuBack(); break;
+    case 'leave':
+      clientScreen = { phase: 'leave' };
+      syncClientScreen();
+      break;
+    case 'quit':
+      clearSession();
+      cfgSpectator.checked = false;
+      showMenu();
+      break;
+  }
 });
 
 for (const input of [cfgMapSize, cfgStarDensity, cfgPlanetRarity, cfgYps]) {
@@ -1019,7 +1096,7 @@ for (const input of [cfgMapSize, cfgStarDensity, cfgPlanetRarity, cfgYps]) {
 
 $('cfg-reset').addEventListener('click', () => {
   populateConfigForm(
-    cfgMode.value === 'remote' ? 'remote' : 'wasm',
+    cfgMode,
     cfgUrl.value.trim() || 'ws://localhost:8787/ws',
     {
       ...DEFAULT_MATCH_CONFIG,
@@ -1030,15 +1107,9 @@ $('cfg-reset').addEventListener('click', () => {
   );
 });
 
-cfgCancel.addEventListener('click', () => {
-  if (clientScreen.phase === 'config' && clientScreen.returnTo === 'game') {
-    clientScreen = { phase: 'game' };
-    syncClientScreen();
-  }
-});
+cfgCancel.addEventListener('click', menuBack);
 
 cfgLaunch.addEventListener('click', () => {
-  const mode = cfgMode.value === 'remote' ? 'remote' : 'wasm';
   const cfg = sanitizeMatchConfig({
     seed: Number(cfgSeed.value),
     player_name: cfgName.value,
@@ -1053,12 +1124,12 @@ cfgLaunch.addEventListener('click', () => {
     years_per_second: Number(cfgYps.value),
   });
   const remoteUrl = cfgUrl.value.trim() || 'ws://localhost:8787/ws';
-  void startSession(mode, cfg, remoteUrl);
+  void startSession(cfgMode, cfg, remoteUrl);
 });
 
 playAgainButton.addEventListener('click', () => {
   if (finished) {
-    openSessionModal('game');
+    openSessionModal(lastKernelMode);
     return;
   }
   if (!kernel || !latestView || !canControlMatch()) return;
@@ -1106,6 +1177,11 @@ zoomOutButton.addEventListener('click', () => {
   updateZoomButtons();
 });
 $('cut-btn').addEventListener('click', () => sendCommand({ type: 'cut_thrust' }));
+mineButton.addEventListener('click', () => {
+  if (latestView && catalog && mineStatus(latestView.self_ship, catalog) === 'ready') {
+    sendCommand(deployMine(latestView.self_ship));
+  }
+});
 
 // Canvas pointer interaction: pinch -> smooth zoom, drag ship -> manual thrust, drag map -> pan, tap -> select, Shift+Click -> waypoint
 const chartGestures = bindChartPointerGestures(canvas, {
@@ -1242,6 +1318,7 @@ function updateKeyboardThrust(): void {
 }
 
 window.addEventListener('keydown', (e) => {
+  if (sessionModal.open) return;
   if (
     document.activeElement instanceof HTMLInputElement ||
     document.activeElement instanceof HTMLSelectElement
@@ -1251,17 +1328,12 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (clientScreen.phase === 'help') {
       dismissHelpModal();
-    } else if (clientScreen.phase === 'config') {
-      if (clientScreen.returnTo === 'game') {
-        clientScreen = { phase: 'game' };
-        syncClientScreen();
-      }
-    } else if (!winMgr.closeTopmost() && (briefingOpen || selection.kind !== 'none')) {
-      panelCallbacks.clearSelection();
+    } else if (!e.repeat && !winMgr.closeTopmost()) {
+      e.preventDefault();
+      showMenu();
     }
     return;
   }
-  if (clientScreen.phase === 'config') return;
   if (e.code === 'KeyH' && !e.repeat && !e.ctrlKey && !e.metaKey) {
     if (clientScreen.phase === 'help') {
       dismissHelpModal();
@@ -1290,6 +1362,10 @@ window.addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLButtonElement) return;
     e.preventDefault();
     togglePause();
+    return;
+  }
+  if (e.code === 'KeyM' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    mineButton.click();
     return;
   }
   if (e.code === 'KeyX') {
@@ -1354,6 +1430,10 @@ let simAccum = 0;
 function frame(now: number): void {
   const dt = Math.min(0.08, Math.max(0.001, (now - lastFrameMs) / 1000));
   lastFrameMs = now;
+  if (sessionModal.open && kernel?.mode !== 'remote') {
+    requestAnimationFrame(frame);
+    return;
+  }
   const activeSpeed = currentGameSpeed();
   const isPaused = replay ? !replay.playing : finished || latestView?.match_state.phase === 'paused';
 
@@ -1426,11 +1506,10 @@ function frame(now: number): void {
   requestAnimationFrame(frame);
 }
 
-// Boot into the game config menu -> help modal -> game state machine.
 hydrateTablerIcons(document);
 applyStaticTranslations();
 if (import.meta.env.DEV) {
   void import('./dev/agentation.ts').then(({ mountAgentation }) => mountAgentation());
 }
-openSessionModal('none');
+showMenu();
 requestAnimationFrame(frame);
