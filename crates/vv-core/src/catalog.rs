@@ -103,6 +103,7 @@ pub enum FacilityKind {
     MineLauncher,
     Storage,
     Factory,
+    Repair,
 }
 
 impl FacilityKind {
@@ -129,9 +130,10 @@ pub enum BlueprintId {
     DeepVault = 10,
     Fabricator = 11,
     HeavyFabricator = 12,
+    RepairBay = 13,
 }
 
-pub const BLUEPRINT_COUNT: usize = 13;
+pub const BLUEPRINT_COUNT: usize = 14;
 
 impl BlueprintId {
     #[inline]
@@ -157,6 +159,12 @@ pub struct WeaponStats {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct HullRepairStats {
+    pub hp_per_worker: f64,
+    pub workstations: u8,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct BlueprintSpec {
     pub id: BlueprintId,
     pub kind: FacilityKind,
@@ -174,6 +182,8 @@ pub struct BlueprintSpec {
     pub factory_work_per_worker: f64,
     pub storage_bonus: ResourcePool,
     pub weapon: Option<WeaponStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hull_repair: Option<HullRepairStats>,
 }
 
 pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
@@ -192,6 +202,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
         weapon: None,
+        hull_repair: None,
     },
     BlueprintSpec {
         id: BlueprintId::BioArcology,
@@ -208,6 +219,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::new(0.0, 35.0, 0.0),
         weapon: None,
+        hull_repair: None,
     },
     BlueprintSpec {
         id: BlueprintId::ResearchLab,
@@ -224,6 +236,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
         weapon: None,
+        hull_repair: None,
     },
     BlueprintSpec {
         id: BlueprintId::QuantumObservatory,
@@ -240,6 +253,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
         weapon: None,
+        hull_repair: None,
     },
     BlueprintSpec {
         id: BlueprintId::LightArtillery,
@@ -255,6 +269,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         research_per_worker: 0.0,
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
+        hull_repair: None,
         weapon: Some(WeaponStats {
             range: 980.0,
             accuracy: 0.62,
@@ -278,6 +293,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         research_per_worker: 0.0,
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
+        hull_repair: None,
         weapon: Some(WeaponStats {
             range: 1220.0,
             accuracy: 0.70,
@@ -301,6 +317,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         research_per_worker: 0.0,
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
+        hull_repair: None,
         weapon: Some(WeaponStats {
             range: 390.0,
             accuracy: 0.88,
@@ -324,6 +341,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         research_per_worker: 0.0,
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
+        hull_repair: None,
         weapon: Some(WeaponStats {
             range: 460.0,
             accuracy: 0.92,
@@ -347,6 +365,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         research_per_worker: 0.0,
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
+        hull_repair: None,
         weapon: Some(WeaponStats {
             range: 240.0,
             accuracy: 1.0,
@@ -371,6 +390,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::new(50.0, 50.0, 60.0),
         weapon: None,
+        hull_repair: None,
     },
     BlueprintSpec {
         id: BlueprintId::DeepVault,
@@ -387,6 +407,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::new(110.0, 110.0, 140.0),
         weapon: None,
+        hull_repair: None,
     },
     BlueprintSpec {
         id: BlueprintId::Fabricator,
@@ -403,6 +424,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.24,
         storage_bonus: ResourcePool::ZERO,
         weapon: None,
+        hull_repair: None,
     },
     BlueprintSpec {
         id: BlueprintId::HeavyFabricator,
@@ -419,6 +441,27 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.46,
         storage_bonus: ResourcePool::ZERO,
         weapon: None,
+        hull_repair: None,
+    },
+    BlueprintSpec {
+        id: BlueprintId::RepairBay,
+        kind: FacilityKind::Repair,
+        tier: 2,
+        equip_time: 7.0,
+        build_cost: ResourcePool::new(8.0, 0.0, 36.0),
+        build_work: 32.0,
+        fuel_upkeep: 0.12,
+        unlock_tech: Some(TechId::CompositeHull),
+        pop_growth_per_worker: 0.0,
+        pop_cap_bonus: 0.0,
+        research_per_worker: 0.0,
+        factory_work_per_worker: 0.0,
+        storage_bonus: ResourcePool::ZERO,
+        weapon: None,
+        hull_repair: Some(HullRepairStats {
+            hp_per_worker: 0.10,
+            workstations: 5,
+        }),
     },
 ];
 
@@ -641,7 +684,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 80.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
-        unlocks_blueprint: None,
+        unlocks_blueprint: Some(BlueprintId::RepairBay),
     },
     TechSpec {
         id: TechId::RapidFab,

@@ -100,6 +100,7 @@ const cfgGates = $<HTMLInputElement>('cfg-gates');
 const cfgWallSpeed = $<HTMLInputElement>('cfg-wall-speed');
 const cfgYps = $<HTMLInputElement>('cfg-yps');
 const cfgYpsVal = $<HTMLElement>('cfg-yps-val');
+const cfgResearchProgressMultiplier = $<HTMLInputElement>('cfg-research-progress-multiplier');
 const cfgError = $<HTMLElement>('cfg-error');
 const cfgCancel = $<HTMLButtonElement>('cfg-cancel');
 const cfgLaunch = $<HTMLButtonElement>('cfg-launch');
@@ -805,6 +806,7 @@ function populateConfigForm(cfg: MatchConfig): void {
   cfgGates.value = String(cfg.gate_count);
   cfgWallSpeed.value = String(cfg.wall_close_speed);
   cfgYps.value = String(cfg.years_per_second);
+  cfgResearchProgressMultiplier.value = String(cfg.research_progress_multiplier);
   updateConfigReadouts();
   renderSessionState();
 }
@@ -1187,6 +1189,7 @@ gameConfig.addEventListener('submit', (event) => {
     gate_count: Number(cfgGates.value),
     wall_close_speed: Number(cfgWallSpeed.value),
     years_per_second: Number(cfgYps.value),
+    research_progress_multiplier: cfgResearchProgressMultiplier.valueAsNumber,
   });
   if (creating) {
     clientScreen = { phase: 'lobby' };

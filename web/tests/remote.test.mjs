@@ -8,6 +8,7 @@ const config = {
   seed: 42071, player_name: 'Vanguard', player_color: '#74e2f2', ai_count: 5,
   map_half_size: 7200, star_density: 1.3, planet_rarity: 0.8, pulsar_count: 4,
   gate_count: 5, wall_close_speed: 6.5, years_per_second: 2,
+  research_progress_multiplier: 2.5,
 };
 
 class Socket extends EventTarget {
@@ -205,6 +206,7 @@ test('remote sends typed commands and reset config without losing zero-valued pr
   kernel.sendCommand({ type: 'set_route', stops: [{ kind: 'orbit_star', star_id: 0, radius: 15, direction: -1 }] });
   kernel.resetMatch({ ...config, gate_count: 0, pulsar_count: 0 });
   assert.equal(socket.sent[0].value.config.playerName, config.player_name);
+  assert.equal(socket.sent[0].value.config.researchProgressMultiplier, 2.5);
   assert.equal(socket.sent[1].value.action.value.targetId, 0);
   assert.equal(socket.sent[2].value.action.value.targetId, undefined);
   assert.equal(socket.sent[3].value.action.value.stops[0].kind.value.direction, -1);

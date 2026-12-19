@@ -22,7 +22,9 @@ interface WindowStoryArgs {
   biomassDepleted: boolean;
   lowFuel: boolean;
   pulsarBoost: boolean;
+  researchProgressMultiplier: number;
   navMode: PlayerView['self_ship']['nav_mode'];
+  repairBay: boolean;
 }
 
 function applyMockCommand(view: PlayerView, cmd: Command): PlayerView {
@@ -115,13 +117,15 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
     biomassDepleted: args.biomassDepleted,
     lowFuel: args.lowFuel,
     pulsarBoost: args.pulsarBoost,
+    researchProgressMultiplier: args.researchProgressMultiplier,
     navMode: args.navMode,
+    repairBay: args.repairBay,
   });
   let currentWindow: WindowId = args.windowId;
   let uiState: PanelUiState = {
     resourceFocus: args.resourceFocus,
     resourceHorizon: args.resourceHorizon,
-    blueprintFilter: 'all',
+    blueprintFilter: args.repairBay ? 'util' : 'all',
     techSubTab: args.techSubTab,
   };
 
@@ -232,7 +236,9 @@ const meta: Meta<WindowStoryArgs> = {
     biomassDepleted: { control: 'boolean' },
     lowFuel: { control: 'boolean' },
     pulsarBoost: { control: 'boolean' },
+    researchProgressMultiplier: { control: { type: 'number', min: 0.1, max: 10, step: 0.1 } },
     navMode: { control: 'select', options: ['manual', 'autopilot', 'orbiting', 'following'] },
+    repairBay: { control: 'boolean' },
   },
   args: {
     windowId: 'resources',
@@ -242,7 +248,9 @@ const meta: Meta<WindowStoryArgs> = {
     biomassDepleted: false,
     lowFuel: false,
     pulsarBoost: true,
+    researchProgressMultiplier: 1,
     navMode: 'autopilot',
+    repairBay: false,
   },
   render: (args) => createWindowStory(args),
 };
@@ -258,12 +266,23 @@ export const ResourcesBiomassFocus: Story = {
   args: { windowId: 'resources', resourceFocus: 'biomass', resourceHorizon: 120 },
 };
 export const ShipWindow: Story = { args: { windowId: 'ship' } };
+export const ShipRepairBay: Story = { args: { windowId: 'ship', repairBay: true } };
+export const ResourcesRepairBayUpkeep: Story = {
+  args: { windowId: 'resources', resourceFocus: 'fuel', repairBay: true },
+};
+export const FactoryRepairBay: Story = {
+  args: { windowId: 'factory', repairBay: true },
+  globals: { viewport: { value: 'mobile1', isRotated: false } },
+};
 export const FactoryMobilePanel: Story = {
   args: { windowId: 'factory' },
   globals: { viewport: { value: 'mobile1', isRotated: false } },
 };
 export const ShipBiomassDepleted: Story = { args: { windowId: 'ship', biomassDepleted: true } };
 export const TechWindow: Story = { args: { windowId: 'tech', techSubTab: 'research', pulsarBoost: true } };
+export const TechAcceleratedResearch: Story = {
+  args: { windowId: 'tech', techSubTab: 'research', researchProgressMultiplier: 2, pulsarBoost: false },
+};
 export const TechCompletedTab: Story = { args: { windowId: 'tech', techSubTab: 'completed', pulsarBoost: false } };
 export const NavWindow: Story = { args: { windowId: 'nav' } };
 export const NavOrbitLocked: Story = { args: { windowId: 'nav', navMode: 'orbiting' } };

@@ -270,6 +270,8 @@ export function facilityIconName(kind: FacilityKind): TablerIconName {
       return 'box';
     case 'factory':
       return 'tool';
+    case 'repair':
+      return 'shield-half';
   }
 }
 

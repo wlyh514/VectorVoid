@@ -31,6 +31,7 @@ test('session config storage never remembers galaxy seeds in the client', (t) =>
       player_name: 'Nova',
       ai_count: 9,
       years_per_second: 0.5,
+      research_progress_multiplier: 2.5,
     },
   });
 
@@ -40,6 +41,7 @@ test('session config storage never remembers galaxy seeds in the client', (t) =>
   assert.equal(raw.config.player_name, 'Nova');
   assert.equal(raw.config.ai_count, 9);
   assert.equal(raw.config.years_per_second, 0.5);
+  assert.equal(loadStoredSessionSettings().config.research_progress_multiplier, 2.5);
 
   // Even if legacy storage contains a seed, loading ignores it and generates fresh seeds.
   store.set(
@@ -47,7 +49,7 @@ test('session config storage never remembers galaxy seeds in the client', (t) =>
     JSON.stringify({
       mode: 'wasm',
       remoteUrl: 'ws://localhost:8787/ws',
-      config: { ...DEFAULT_MATCH_CONFIG, seed: 777777, player_name: 'Legacy' },
+      config: { ...DEFAULT_MATCH_CONFIG, seed: 777777, player_name: 'Legacy', research_progress_multiplier: undefined },
     }),
   );
 
@@ -55,6 +57,7 @@ test('session config storage never remembers galaxy seeds in the client', (t) =>
   for (let i = 0; i < 6; i += 1) {
     const loaded = loadStoredSessionSettings();
     assert.equal(loaded.config.player_name, 'Legacy');
+    assert.equal(loaded.config.research_progress_multiplier, 1);
     assert.ok(loaded.config.seed >= 10000 && loaded.config.seed <= 9999999);
     loadedSeeds.add(loaded.config.seed);
   }

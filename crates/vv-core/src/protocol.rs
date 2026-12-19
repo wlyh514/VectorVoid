@@ -15,6 +15,8 @@ use crate::world::{
 use serde::{Deserialize, Serialize};
 
 pub(crate) const MAX_IDENTITY_BYTES: usize = 1024;
+const MIN_RESEARCH_PROGRESS_MULTIPLIER: f64 = 0.1;
+const MAX_RESEARCH_PROGRESS_MULTIPLIER: f64 = 10.0;
 
 fn default_map_half_size() -> f64 {
     MAP_HALF_SIZE
@@ -55,9 +57,22 @@ pub struct MatchConfig {
     pub wall_close_speed: f64,
     #[serde(default = "default_years_per_second")]
     pub years_per_second: f64,
+    #[serde(default = "default_unit_scale")]
+    pub research_progress_multiplier: f64,
 }
 
 impl MatchConfig {
+    pub(crate) fn effective_research_progress_multiplier(&self) -> f64 {
+        if self.research_progress_multiplier.is_nan() {
+            default_unit_scale()
+        } else {
+            self.research_progress_multiplier.clamp(
+                MIN_RESEARCH_PROGRESS_MULTIPLIER,
+                MAX_RESEARCH_PROGRESS_MULTIPLIER,
+            )
+        }
+    }
+
     /// Whether the setup can be used without clamping settings or truncating identities.
     pub fn is_valid(&self) -> bool {
         (MIN_AI_COUNT..=MAX_AI_COUNT).contains(&self.ai_count)
@@ -68,6 +83,8 @@ impl MatchConfig {
             && (MIN_GATE_COUNT..=MAX_GATE_COUNT).contains(&self.gate_count)
             && (0.0..=MAX_WALL_CLOSE_SPEED).contains(&self.wall_close_speed)
             && (MIN_YEARS_PER_SECOND..=MAX_YEARS_PER_SECOND).contains(&self.years_per_second)
+            && (MIN_RESEARCH_PROGRESS_MULTIPLIER..=MAX_RESEARCH_PROGRESS_MULTIPLIER)
+                .contains(&self.research_progress_multiplier)
             && self.player_name.len() <= MAX_IDENTITY_BYTES
             && self.player_color.len() <= MAX_IDENTITY_BYTES
     }
@@ -98,6 +115,7 @@ impl Default for MatchConfig {
             gate_count: 1,
             wall_close_speed: WALL_CLOSE_SPEED,
             years_per_second: DEFAULT_YEARS_PER_SECOND,
+            research_progress_multiplier: default_unit_scale(),
         }
     }
 }

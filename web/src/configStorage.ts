@@ -25,6 +25,7 @@ export const DEFAULT_MATCH_CONFIG: MatchConfig = {
   gate_count: 1,
   wall_close_speed: 8.5,
   years_per_second: 0.5,
+  research_progress_multiplier: 1,
 };
 
 export const DEFAULT_SESSION_SETTINGS: StoredSessionSettings = {
@@ -61,6 +62,7 @@ export function sanitizeMatchConfig(raw: Partial<Record<keyof MatchConfig, unkno
     gate_count: clampInt(raw.gate_count, DEFAULT_MATCH_CONFIG.gate_count, 1, 8),
     wall_close_speed: Math.round(clampNum(raw.wall_close_speed, DEFAULT_MATCH_CONFIG.wall_close_speed, 0, 30) * 10) / 10,
     years_per_second: Math.round(clampNum(raw.years_per_second, DEFAULT_MATCH_CONFIG.years_per_second, 0.1, 8.0) * 100) / 100,
+    research_progress_multiplier: Math.round(clampNum(raw.research_progress_multiplier, DEFAULT_MATCH_CONFIG.research_progress_multiplier, 0.1, 10) * 10) / 10,
   };
 }
 

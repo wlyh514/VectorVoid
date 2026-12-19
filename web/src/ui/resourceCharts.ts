@@ -303,7 +303,7 @@ export function computeFlowBreakdown(
   const flows = ship.rates.flows;
 
   // Sub-bucket active facility fuel upkeep and active slot counts by FacilityKind
-  const upkeepByGroup = { research: 0, weapons: 0, factory: 0, habitat: 0 };
+  const upkeepByGroup = { research: 0, weapons: 0, factory: 0, habitat: 0, repair: 0 };
   const slotsByKind: Record<FacilityKind, number> = {
     residential: 0,
     research: 0,
@@ -312,6 +312,7 @@ export function computeFlowBreakdown(
     mine_launcher: 0,
     storage: 0,
     factory: 0,
+    repair: 0,
   };
   let totalWorkingSlots = 0;
 
@@ -326,6 +327,8 @@ export function computeFlowBreakdown(
       upkeepByGroup.weapons += spec.fuel_upkeep;
     } else if (spec.kind === 'factory') {
       upkeepByGroup.factory += spec.fuel_upkeep;
+    } else if (spec.kind === 'repair') {
+      upkeepByGroup.repair += spec.fuel_upkeep;
     } else {
       upkeepByGroup.habitat += spec.fuel_upkeep;
     }
@@ -333,7 +336,7 @@ export function computeFlowBreakdown(
 
   // Scale facility upkeep buckets to match reported flows.fuel_out_facilities in case of mock fixture tweaks
   const rawUpkeepSum =
-    upkeepByGroup.research + upkeepByGroup.weapons + upkeepByGroup.factory + upkeepByGroup.habitat;
+    upkeepByGroup.research + upkeepByGroup.weapons + upkeepByGroup.factory + upkeepByGroup.habitat + upkeepByGroup.repair;
   const upkeepScale = rawUpkeepSum > 0.001 ? flows.fuel_out_facilities / rawUpkeepSum : 0;
 
   const rawIncome: Array<{ id: string; label: string; value: number; color: string; icon: TablerIconName }> = [];
@@ -352,6 +355,7 @@ export function computeFlowBreakdown(
       { id: 'up-wep', label: t('res.src_upkeep_weapons'), value: upkeepByGroup.weapons * upkeepScale, color: '#f28c6d', icon: 'target' },
       { id: 'up-fac', label: t('res.src_upkeep_factory'), value: upkeepByGroup.factory * upkeepScale, color: '#df9b74', icon: 'tool' },
       { id: 'up-hab', label: t('res.src_upkeep_habitat'), value: upkeepByGroup.habitat * upkeepScale, color: '#5ce0a0', icon: 'home-2' },
+      { id: 'up-repair', label: t('res.src_upkeep_repair'), value: upkeepByGroup.repair * upkeepScale, color: '#71aac9', icon: 'shield-half' },
     );
   } else if (focus === 'biomass') {
     rawIncome.push(
@@ -367,6 +371,7 @@ export function computeFlowBreakdown(
         { id: 'crew-fac', label: t('res.src_crew_factory'), value: slotsByKind.factory * perSlotBio, color: '#df9b74', icon: 'tool' },
         { id: 'crew-hab', label: t('res.src_crew_habitat'), value: slotsByKind.residential * perSlotBio, color: '#5ce0a0', icon: 'home-2' },
         { id: 'crew-sto', label: t('res.src_crew_storage'), value: slotsByKind.storage * perSlotBio, color: '#c8a25a', icon: 'box' },
+        { id: 'crew-repair', label: t('res.src_crew_repair'), value: slotsByKind.repair * perSlotBio, color: '#71aac9', icon: 'shield-half' },
       );
     } else if (flows.biomass_out_crew > 0.004) {
       rawExpense.push({

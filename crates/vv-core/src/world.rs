@@ -136,7 +136,7 @@ pub enum GateStatus {
         by_ship: u16,
         progress: f64,
     },
-    Active,
+    Active { closes_at_tick: u64 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

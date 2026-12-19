@@ -75,6 +75,7 @@ pub struct GameWorld {
     pub tick: u64,
     pub time: f64,
     pub years_per_second: f64,
+    research_progress_multiplier: f64,
     pub paused: bool,
     pub galaxy: Galaxy,
     pub rng: Rng,
@@ -132,6 +133,7 @@ impl GameWorld {
             tick: 0,
             time: 0.0,
             years_per_second,
+            research_progress_multiplier: config.effective_research_progress_multiplier(),
             paused: false,
             galaxy,
             rng: Rng::new(config.seed ^ 0xa076_1d64_78bd_642f),
@@ -651,6 +653,13 @@ impl GameWorld {
             .walls
             .step(self.time, dt, self.galaxy.wall_min_half);
 
+        // Expire before AI decisions and extraction on the closing tick.
+        for gate in &mut self.galaxy.gates {
+            if matches!(gate.status, GateStatus::Active { closes_at_tick } if self.tick >= closes_at_tick) {
+                gate.status = GateStatus::Dormant;
+            }
+        }
+
         // 2. Periodically run homogeneous AI brains.
         if self.tick % AI_THINK_INTERVAL_TICKS == 0 {
             self.run_ai_decisions();
@@ -824,13 +833,15 @@ impl GameWorld {
             let research_tech_mult = self.techs[i].research_mult();
             let hp_bonus = self.techs[i].max_hp_bonus();
             let desired_max_hp = BASE_MAX_HP + hp_bonus;
-            if (self.hulls[i].max_hp - desired_max_hp).abs() > 0.1 {
-                let delta = desired_max_hp - self.hulls[i].max_hp;
-                self.hulls[i].max_hp = desired_max_hp;
+            let hull = &mut self.hulls[i];
+            if (hull.max_hp - desired_max_hp).abs() > 0.1 {
+                let delta = desired_max_hp - hull.max_hp;
+                hull.max_hp = desired_max_hp;
                 if delta > 0.0 {
-                    self.hulls[i].hp = (self.hulls[i].hp + delta).min(desired_max_hp);
+                    hull.hp = (hull.hp + delta).min(desired_max_hp);
                 }
             }
+            let damaged_hull = hull.hp < hull.max_hp;
 
             let mut caps_dirty = false;
             let econ = &mut self.economies[i];
@@ -954,6 +965,7 @@ impl GameWorld {
             let mut pop_growth = 0.0;
             let mut raw_research = 0.0;
             let mut factory_work = 0.0;
+            let mut hull_repair = 0.0;
             let mut fuel_upkeep = 0.0;
             let mut drone_jamming = 0.0;
             let mut research_stations = 0usize;
@@ -965,6 +977,12 @@ impl GameWorld {
                     pop_growth += workers_per_slot * spec.pop_growth_per_worker;
                     raw_research += workers_per_slot.min(LAB_WORKSTATIONS) * spec.research_per_worker;
                     factory_work += workers_per_slot * spec.factory_work_per_worker;
+                    if damaged_hull {
+                        if let Some(repair) = spec.hull_repair {
+                            hull_repair += workers_per_slot.min(f64::from(repair.workstations))
+                                * repair.hp_per_worker;
+                        }
+                    }
                     if spec.kind == FacilityKind::Research {
                         research_stations += 1;
                     }
@@ -981,6 +999,9 @@ impl GameWorld {
             let powered_facilities = econ.resources.fuel >= 0.5 + fuel_upkeep * dt;
             if powered_facilities {
                 econ.resources.add_clamped(ResourceKind::Fuel, -fuel_upkeep * dt, caps.fuel);
+                if hull_repair > 0.0 {
+                    hull.hp = (hull.hp + hull_repair * dt).min(hull.max_hp);
+                }
             } else {
                 fuel_upkeep = 0.0;
             }
@@ -1027,7 +1048,7 @@ impl GameWorld {
             // Research progress across active projects ([1, research_stations]).
             let pulsar_mult = 1.0 + econ.rates.pulsar_bonus;
             let total_research_rate = if powered_facilities && research_stations > 0 {
-                raw_research * research_tech_mult * pulsar_mult
+                raw_research * research_tech_mult * self.research_progress_multiplier * pulsar_mult
             } else {
                 0.0
             };
@@ -1110,7 +1131,7 @@ impl GameWorld {
                 }
                 self.economies[i].rates.docking_gate = Some(gate.id);
                 let sid = i as ShipId;
-                if matches!(gate.status, GateStatus::Active) {
+                if matches!(gate.status, GateStatus::Active { .. }) {
                     if d2 <= GATE_EXTRACT_RADIUS * GATE_EXTRACT_RADIUS {
                         extracted_ships.push(sid);
                     }
@@ -1141,7 +1162,8 @@ impl GameWorld {
                 (GateStatus::Activating { by_ship, progress }, Some(sid)) => {
                     let next_prog = if by_ship == sid { progress + dt } else { dt };
                     if next_prog >= GATE_ACTIVATE_TIME {
-                        gate.status = GateStatus::Active;
+                        const OPEN_TICKS: u64 = (30.0 / SIM_DT) as u64;
+                        gate.status = GateStatus::Active { closes_at_tick: self.tick + OPEN_TICKS };
                         activated_names.push(gate.name.clone());
                     } else {
                         gate.status = GateStatus::Activating {
@@ -1997,6 +2019,128 @@ mod tests {
     }
 
     #[test]
+    fn repair_bay_must_be_unlocked_built_and_equipped_before_healing() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.galaxy.planets.clear();
+        w.economies[0].population = 72.0;
+        w.techs[0].completed_mask |= TechId::CoreDrills.bit();
+
+        let blueprint = BlueprintId::RepairBay;
+        let resources = w.economies[0].resources;
+        w.apply_command(0, Command::QueueFactory { blueprint });
+        assert!(w.economies[0].factory_queue.is_empty());
+        assert_eq!(w.economies[0].resources, resources);
+
+        let tech = TechId::CompositeHull;
+        w.techs[0].progress[tech.index()] = tech.spec().cost - 0.001;
+        w.apply_command(
+            0,
+            Command::SetResearchProjects {
+                projects: vec![tech],
+            },
+        );
+        w.step_economy_and_research(SIM_DT);
+        w.apply_command(0, Command::QueueFactory { blueprint });
+        assert_eq!(w.economies[0].factory_queue.as_slice(), &[blueprint]);
+        for _ in 0..900 {
+            w.step_economy_and_research(SIM_DT);
+        }
+
+        let built = w.economies[0]
+            .inventory
+            .iter()
+            .find(|item| item.blueprint == blueprint)
+            .unwrap()
+            .item_id;
+        let slot_index = w.economies[0]
+            .slots
+            .iter()
+            .position(FacilitySlot::is_empty)
+            .unwrap();
+        let damaged_hp = w.hulls[0].max_hp - 40.0;
+        w.hulls[0].hp = damaged_hp;
+        w.step_economy_and_research(SIM_DT);
+        assert_eq!(w.hulls[0].hp, damaged_hp); // A module in cargo does not repair.
+        w.apply_command(
+            0,
+            Command::EquipModule {
+                slot_index,
+                item_id: built,
+            },
+        );
+        for _ in 0..60 {
+            w.step_economy_and_research(SIM_DT);
+        }
+        assert_eq!(w.hulls[0].hp, damaged_hp); // Still equipping.
+        for _ in 0..420 {
+            w.step_economy_and_research(SIM_DT);
+        }
+        assert!(w.hulls[0].hp > damaged_hp);
+    }
+
+    #[test]
+    fn repair_bays_scale_with_crew_and_stop_without_power_or_staff() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.galaxy.planets.clear();
+        w.economies[0].slots = [FacilitySlot::Empty; FACILITY_SLOTS];
+        for slot_index in 0..2 {
+            let module = w.alloc_item(BlueprintId::RepairBay);
+            w.economies[0].slots[slot_index] = FacilitySlot::Active {
+                module,
+                enabled: true,
+            };
+        }
+        w.economies[0].population = 4.0;
+        w.economies[0].active_ratio = 1.0;
+        w.hulls[0].hp = 80.0;
+        let fuel = w.economies[0].resources.fuel;
+        w.step_economy_and_research(SIM_DT);
+        assert!((w.hulls[0].hp - (80.0 + 0.40 * SIM_DT)).abs() < 1e-9);
+        assert!((w.economies[0].resources.fuel - (fuel - 0.24 * SIM_DT)).abs() < 1e-9);
+
+        // Surplus crew cannot exceed the two bays' combined workstation capacity.
+        w.economies[0].population = 40.0;
+        w.hulls[0].hp = 80.0;
+        w.step_economy_and_research(SIM_DT);
+        assert!((w.hulls[0].hp - (80.0 + SIM_DT)).abs() < 1e-9);
+
+        let damaged_hp = w.hulls[0].hp;
+        w.economies[0].resources.fuel = 0.5;
+        w.step_economy_and_research(SIM_DT);
+        assert_eq!(w.hulls[0].hp, damaged_hp);
+
+        w.economies[0].resources.fuel = 10.0;
+        w.economies[0].active_ratio = 0.0;
+        w.step_economy_and_research(SIM_DT);
+        assert_eq!(w.hulls[0].hp, damaged_hp);
+
+        w.economies[0].active_ratio = 1.0;
+        for slot_index in 0..2 {
+            w.apply_command(
+                0,
+                Command::ToggleSlot {
+                    slot_index,
+                    enabled: false,
+                },
+            );
+        }
+        w.step_economy_and_research(SIM_DT);
+        assert_eq!(w.hulls[0].hp, damaged_hp);
+
+        w.apply_command(
+            0,
+            Command::ToggleSlot {
+                slot_index: 0,
+                enabled: true,
+            },
+        );
+        let max_hp = w.hulls[0].max_hp;
+        w.hulls[0].hp = max_hp - 0.001;
+        w.step_economy_and_research(SIM_DT);
+        assert_eq!(w.hulls[0].hp, max_hp);
+    }
+
+    #[test]
     fn pulse_star_boosts_research_without_refueling() {
         let mut w = GameWorld::new(MatchConfig::default());
         let pulsar = w.galaxy.stars.iter().find(|s| s.is_pulsar).unwrap().clone();
@@ -2017,6 +2161,30 @@ mod tests {
         assert!(w.economies[0].rates.pulsar_bonus > 1.0);
         assert!(w.economies[0].rates.refueling_star.is_none());
         assert!(w.economies[0].resources.fuel <= fuel_before);
+    }
+
+    #[test]
+    fn research_progress_multiplier_scales_work_without_changing_pulsar_bonus() {
+        let measure = |multiplier, pulsar_bonus| {
+            let mut world = GameWorld::new(MatchConfig {
+                ai_count: 1,
+                research_progress_multiplier: multiplier,
+                ..MatchConfig::default()
+            });
+            let project = TechId::WidebandSensors;
+            world.apply_command(0, Command::SetResearchProjects { projects: vec![project] });
+            world.economies[0].rates.pulsar_bonus = pulsar_bonus;
+            world.step_economy_and_research(SIM_DT);
+            let rates = &world.economies[0].rates;
+            assert_eq!(rates.pulsar_bonus, pulsar_bonus);
+            (rates.research_rate, world.techs[0].progress[project.index()])
+        };
+
+        let (rate, progress) = measure(1.0, 0.0);
+        assert!(rate > 0.0 && progress > 0.0);
+        assert_eq!(measure(0.5, 0.0), (rate * 0.5, progress * 0.5));
+        assert_eq!(measure(2.0, 0.0), (rate * 2.0, progress * 2.0));
+        assert_eq!(measure(2.0, 1.0), (rate * 4.0, progress * 4.0));
     }
 
     #[test]
@@ -2072,7 +2240,7 @@ mod tests {
         assert!(matches!(w.galaxy.gates[0].status,
             GateStatus::Activating { by_ship: 1, progress } if progress > SIM_DT));
         assert_eq!(w.economies[1].rates.docking_gate, Some(0));
-        w.galaxy.gates[0].status = GateStatus::Active;
+        w.galaxy.gates[0].status = GateStatus::Active { closes_at_tick: 1800 };
         w.physics[0].pos = pos + Vec2::new(80.0, 0.0);
         w.step_warp_gates(SIM_DT);
         assert!(w.physics[1].extracted);
@@ -2089,7 +2257,7 @@ mod tests {
         });
         for id in 0..2 {
             let gate = &mut w.galaxy.gates[id];
-            gate.status = GateStatus::Active;
+            gate.status = GateStatus::Active { closes_at_tick: 1800 };
             w.physics[id].pos = gate.pos + Vec2::new(10.0 + id as f64, 0.0);
         }
         w.step_warp_gates(SIM_DT);
@@ -2130,6 +2298,45 @@ mod tests {
     }
 
     #[test]
+    fn gate_closes_before_extraction_after_thirty_years_and_can_reopen() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        let pos = w.galaxy.gates[0].pos;
+        w.physics[0].pos = pos;
+        w.techs[0].completed_mask |= TechId::WarpGateActivation.bit();
+        w.economies[0].rates.active_population = 1.0;
+        w.galaxy.gates[0].status = GateStatus::Activating {
+            by_ship: 0,
+            progress: GATE_ACTIVATE_TIME - SIM_DT,
+        };
+        w.step_warp_gates(SIM_DT);
+        let open = GateStatus::Active { closes_at_tick: 1800 };
+        assert_eq!(w.galaxy.gates[0].status, open);
+        // Skip unrelated AI travel and combat; exercise both sides of the deadline.
+        w.tick = 1798;
+        w.time = w.tick as f64 * SIM_DT;
+        w.step_ticks(1);
+        assert!(w.physics[0].extracted);
+        assert_eq!(w.galaxy.gates[0].status, open);
+
+        w.physics[1].pos = pos;
+        w.physics[1].vel = Vec2::ZERO;
+        w.navs[1].enter_manual();
+        w.step_ticks(1);
+        assert!(!w.physics[1].extracted);
+        assert!(w.physics[1].pos.dist(pos) < GATE_EXTRACT_RADIUS);
+        assert_eq!(w.galaxy.gates[0].status, GateStatus::Dormant);
+
+        w.techs[1].completed_mask |= TechId::WarpGateActivation.bit();
+        w.economies[1].rates.active_population = 1.0;
+        w.step_warp_gates(SIM_DT);
+        assert_eq!(w.galaxy.gates[0].status, GateStatus::Activating { by_ship: 1, progress: SIM_DT });
+        w.step_warp_gates(GATE_ACTIVATE_TIME - SIM_DT);
+        assert_eq!(w.galaxy.gates[0].status, GateStatus::Active { closes_at_tick: 3600 });
+        w.step_warp_gates(SIM_DT);
+        assert!(w.physics[1].extracted);
+    }
+
+    #[test]
     fn warp_gate_activation_and_extraction_wins_match() {
         let mut w = GameWorld::new(MatchConfig::default());
         w.techs[0].completed_mask |= TechId::WarpGateActivation.bit();
@@ -2143,7 +2350,7 @@ mod tests {
 
         // Dock for 21s -> gate activates.
         w.step_ticks((GATE_ACTIVATE_TIME as u32 + 2) * 60);
-        assert!(matches!(w.galaxy.gates[0].status, GateStatus::Active));
+        assert!(matches!(w.galaxy.gates[0].status, GateStatus::Active { .. }));
 
         // Enter gate core -> extracts self without stopping match for others!
         w.physics[0].pos = gate_pos;
@@ -2200,20 +2407,20 @@ mod tests {
     #[test]
     fn fog_of_war_hides_distant_gate_status() {
         let mut w = GameWorld::new(MatchConfig::default());
-        w.galaxy.gates[0].status = GateStatus::Active;
+        w.galaxy.gates[0].status = GateStatus::Active { closes_at_tick: 1800 };
         // Ship 0 starts in outer ring far from central gates.
         let view = w.build_player_view(0);
         assert!(view.gates[0].status.is_none());
         // Move ship 0 close to gate 0 -> status becomes visible.
         w.physics[0].pos = w.galaxy.gates[0].pos + Vec2::new(200.0, 0.0);
         let view2 = w.build_player_view(0);
-        assert!(matches!(view2.gates[0].status, Some(GateStatus::Active)));
+        assert_eq!(view2.gates[0].status, Some(GateStatus::Active { closes_at_tick: 1800 }));
     }
 
     #[test]
     fn whole_map_reveals_hidden_entities_without_altering_civilization_pov() {
         let mut w = GameWorld::new(MatchConfig::default());
-        w.galaxy.gates[0].status = GateStatus::Active;
+        w.galaxy.gates[0].status = GateStatus::Active { closes_at_tick: 1800 };
         let hidden_pos = Vec2::new(10_000.0, 10_000.0);
         w.physics[0].pos = hidden_pos;
         w.mines.push(Mine {
@@ -2254,7 +2461,7 @@ mod tests {
         assert_eq!(map.planets.len(), w.galaxy.planets.len());
         assert!(map.planets.iter().all(|planet| planet.currently_visible));
         assert!(map.stars.iter().all(|star| star.surveyed));
-        assert_eq!(map.gates[0].status, Some(GateStatus::Active));
+        assert_eq!(map.gates[0].status, Some(GateStatus::Active { closes_at_tick: 1800 }));
         assert_eq!(map.contacts.len(), w.metas.len() - 2);
         assert_eq!(map.mines[0].id, 1);
         assert_eq!(map.debris[0].id, w.debris[0].id);

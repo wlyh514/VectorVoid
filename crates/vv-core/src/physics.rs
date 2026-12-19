@@ -1672,7 +1672,7 @@ mod tests {
             id: 0,
             name: String::new(),
             pos: gate_pos,
-            status: GateStatus::Active,
+            status: GateStatus::Active { closes_at_tick: 1800 },
         });
         let mut ship = ship(Vec2::new(650.0, 0.0), Vec2::new(-95.0, 0.0));
         let mut nav = ShipNav {

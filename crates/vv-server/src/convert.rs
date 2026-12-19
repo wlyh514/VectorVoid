@@ -45,13 +45,16 @@ struct Decoded<T>(T);
 wire_enum!(BlueprintId {
     HabitatModule, BioArcology, ResearchLab, QuantumObservatory, LightArtillery, RailArtillery,
     DefenseDrones, SwarmDrones, MineLauncher, CargoHold, DeepVault, Fabricator, HeavyFabricator,
+    RepairBay,
 }, decode);
 wire_enum!(TechId {
     WidebandSensors, DeepScanArray, QuantumOptics, IonInjectors, SolarCollectors, ClosedLoopBio,
     CoreDrills, CompositeHull, RapidFab, RailBallistics, SwarmGuidance, ProximityMines, AncientCipher,
     WarpGateActivation,
 }, decode);
-wire_enum!(FacilityKind { Residential, Research, Artillery, Drones, MineLauncher, Storage, Factory });
+wire_enum!(FacilityKind {
+    Residential, Research, Artillery, Drones, MineLauncher, Storage, Factory, Repair,
+});
 wire_enum!(TechCategory { Surveillance, Efficiency, Blueprints, Extraction });
 wire_enum!(StarStyle { Ember, Gold, Blue, Pulsar });
 wire_enum!(PlanetKind { Habitable, Rocky, Ringed });
@@ -372,7 +375,9 @@ impl From<GateStatus> for wire::GateStatus {
                     by_ship: by_ship.into(),
                     progress,
                 }),
-                GateStatus::Active => State::Active(wire::Empty {}),
+                GateStatus::Active { closes_at_tick } => {
+                    State::Active(wire::gate_status::Active { closes_at_tick })
+                }
             }),
         }
     }
@@ -527,6 +532,10 @@ impl From<BlueprintSpec> for wire::BlueprintSpec {
             factory_work_per_worker: v.factory_work_per_worker,
             storage_bonus: Some(v.storage_bonus.into()),
             weapon: v.weapon.map(Into::into),
+            hull_repair: v.hull_repair.map(|repair| wire::HullRepairStats {
+                hp_per_worker: repair.hp_per_worker,
+                workstations: repair.workstations.into(),
+            }),
         }
     }
 }
@@ -600,6 +609,10 @@ impl TryFrom<wire::MatchConfig> for MatchConfig {
             gate_count: v.gate_count.map_or_else(|| defaults().gate_count, |count| count as usize),
             wall_close_speed: finite(v.wall_close_speed.unwrap_or_else(|| defaults().wall_close_speed), "wall_close_speed")?,
             years_per_second: finite(v.years_per_second.unwrap_or_else(|| defaults().years_per_second), "years_per_second")?,
+            research_progress_multiplier: finite(
+                v.research_progress_multiplier.unwrap_or_else(|| defaults().research_progress_multiplier),
+                "research_progress_multiplier",
+            )?,
         })
     }
 }
@@ -702,10 +715,31 @@ mod tests {
         assert_eq!(config.seed, seed);
         assert_eq!(config.pulsar_count, 0);
         assert_eq!(config.gate_count, MatchConfig::default().gate_count);
+        assert_eq!(config.research_progress_multiplier, 1.0);
+    }
+
+    #[test]
+    fn research_progress_multiplier_is_decoded_and_validated() {
+        let bytes = wire::MatchConfig {
+            ai_count: 1,
+            research_progress_multiplier: Some(2.5),
+            ..Default::default()
+        }
+        .encode_to_vec();
+        let mut config = MatchConfig::try_from(wire::MatchConfig::decode(bytes.as_slice()).unwrap()).unwrap();
+        assert_eq!(config.research_progress_multiplier, 2.5);
+        assert!(config.is_valid());
+        config.research_progress_multiplier = 0.0;
+        assert!(!config.is_valid());
     }
 
     #[test]
     fn rejects_nonfinite_inputs_before_simulation() {
+        assert!(MatchConfig::try_from(wire::MatchConfig {
+            research_progress_multiplier: Some(f64::INFINITY),
+            ..Default::default()
+        })
+        .is_err());
         assert!(MatchConfig::try_from(wire::MatchConfig {
             years_per_second: Some(f64::NAN),
             ..Default::default()

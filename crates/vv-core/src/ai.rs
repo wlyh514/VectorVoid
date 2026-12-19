@@ -2,7 +2,7 @@ use crate::catalog::{BlueprintId, FacilityKind, TechId};
 use crate::combat::DebrisField;
 use crate::engine::BIOMASS_PER_ACTIVE_POP_SEC;
 use crate::math::{Rng, Vec2};
-use crate::physics::{default_planet_orbit, default_star_orbit, DynamicTargets, SafetyForecast};
+use crate::physics::{default_planet_orbit, default_star_orbit, DynamicTargets, SafetyForecast, SIM_DT};
 use crate::protocol::Command;
 use crate::ship::{
     AiPersonality, FacilitySlot, NavMode, RouteStop, ShipCombat, ShipEconomy, ShipHull, ShipId,
@@ -262,8 +262,11 @@ fn plan_navigation(
         let mut best_cost = f64::INFINITY;
         for g in &ctx.galaxy.gates {
             let status = visible(g.pos).then(|| g.status);
+            let in_dock_range = ship.pos.dist_sq(g.pos) <= GATE_DOCK_RADIUS * GATE_DOCK_RADIUS;
+            let travel = if in_dock_range { 0.0 } else { eta(g.pos) };
             let (wait, needs_crew) = match status {
-                Some(GateStatus::Active) => (0.0, false),
+                Some(GateStatus::Active { closes_at_tick })
+                    if ctx.time + travel < closes_at_tick as f64 * SIM_DT => (0.0, false),
                 Some(GateStatus::Activating { by_ship, progress })
                     if by_ship != ctx.ship_id && progress > 0.0 =>
                 {
@@ -278,8 +281,6 @@ fn plan_navigation(
                 _ if !extraction_only => (GATE_ACTIVATE_TIME, true),
                 _ => continue,
             };
-            let in_dock_range = ship.pos.dist_sq(g.pos) <= GATE_DOCK_RADIUS * GATE_DOCK_RADIUS;
-            let travel = if in_dock_range { 0.0 } else { eta(g.pos) };
             if needs_crew && econ.resources.biomass < 0.75 + 0.08 * (travel + wait) {
                 continue;
             }

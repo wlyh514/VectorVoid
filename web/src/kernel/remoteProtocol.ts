@@ -33,6 +33,7 @@ const blueprint = enumCodec<Domain.BlueprintId, Wire.BlueprintId>({
   deep_vault: Wire.BlueprintId.DEEP_VAULT,
   fabricator: Wire.BlueprintId.FABRICATOR,
   heavy_fabricator: Wire.BlueprintId.HEAVY_FABRICATOR,
+  repair_bay: Wire.BlueprintId.REPAIR_BAY,
 });
 const tech = enumCodec<Domain.TechId, Wire.TechId>({
   wideband_sensors: Wire.TechId.WIDEBAND_SENSORS,
@@ -58,6 +59,7 @@ const facilityKind = enumCodec<Domain.FacilityKind, Wire.FacilityKind>({
   mine_launcher: Wire.FacilityKind.MINE_LAUNCHER,
   storage: Wire.FacilityKind.STORAGE,
   factory: Wire.FacilityKind.FACTORY,
+  repair: Wire.FacilityKind.REPAIR,
 });
 const techCategory = enumCodec<Domain.TechCategory, Wire.TechCategory>({
   surveillance: Wire.TechCategory.SURVEILLANCE,
@@ -117,6 +119,9 @@ function fromBlueprint(b: Wire.BlueprintSpec): Domain.BlueprintSpec {
     research_per_worker: b.researchPerWorker, factory_work_per_worker: b.factoryWorkPerWorker,
     storage_bonus: fromResources(required(b.storageBonus, 'storage bonus')),
     weapon: b.weapon ? fromWeapon(b.weapon) : null,
+    ...(b.hullRepair ? {
+      hull_repair: { hp_per_worker: b.hullRepair.hpPerWorker, workstations: b.hullRepair.workstations },
+    } : {}),
   };
 }
 
@@ -179,7 +184,7 @@ function fromGateStatus({ state }: Wire.GateStatus): Domain.GateStatus {
   switch (state.case) {
     case 'dormant': return { state: 'dormant' };
     case 'activating': return { state: 'activating', by_ship: state.value.byShip, progress: state.value.progress };
-    case 'active': return { state: 'active' };
+    case 'active': return { state: 'active', closes_at_tick: Number(state.value.closesAtTick) };
     default: throw new Error('Missing or unsupported gate state');
   }
 }
@@ -463,6 +468,7 @@ export function toMatchConfig(c: Domain.MatchConfig): MessageInitShape<typeof Wi
     seed: BigInt(c.seed), playerName: c.player_name, playerColor: c.player_color, aiCount: c.ai_count,
     mapHalfSize: c.map_half_size, starDensity: c.star_density, planetRarity: c.planet_rarity,
     pulsarCount: c.pulsar_count, gateCount: c.gate_count, wallCloseSpeed: c.wall_close_speed, yearsPerSecond: c.years_per_second,
+    researchProgressMultiplier: c.research_progress_multiplier,
   };
 }
 

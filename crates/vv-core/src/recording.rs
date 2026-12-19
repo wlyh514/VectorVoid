@@ -324,6 +324,7 @@ fn normalize_config(mut config: MatchConfig) -> MatchConfig {
     config.gate_count = config.gate_count.clamp(MIN_GATE_COUNT, MAX_GATE_COUNT);
     config.wall_close_speed = normalize(config.wall_close_speed, 0.0, MAX_WALL_CLOSE_SPEED, WALL_CLOSE_SPEED);
     config.years_per_second = normalize(config.years_per_second, MIN_YEARS_PER_SECOND, MAX_YEARS_PER_SECOND, DEFAULT_YEARS_PER_SECOND);
+    config.research_progress_multiplier = config.effective_research_progress_multiplier();
     truncate_identity(&mut config.player_name);
     truncate_identity(&mut config.player_color);
     config

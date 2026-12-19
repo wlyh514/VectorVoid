@@ -42,7 +42,7 @@ export type WindowId = 'resources' | 'ship' | 'factory' | 'tech' | 'nav' | 'comb
 export type DrawerTab = WindowId;
 export type BlueprintFilter = 'all' | 'econ' | 'combat' | 'util';
 export type TechSubTab = 'research' | 'completed';
-export type FacilityCategory = 'residential' | 'research' | 'factory' | 'weapons' | 'storage';
+export type FacilityCategory = 'residential' | 'research' | 'factory' | 'weapons' | 'storage' | 'repair';
 
 export interface PanelUiState {
   readonly resourceFocus: ResourceFocus;
@@ -127,6 +127,7 @@ const FACILITY_CATEGORY_ORDER: readonly FacilityCategory[] = [
   'factory',
   'weapons',
   'storage',
+  'repair',
 ];
 
 const FACILITY_CATEGORY_META: Record<
@@ -138,6 +139,7 @@ const FACILITY_CATEGORY_META: Record<
   factory: { labelKey: 'ship.cat_factory', icon: 'tool', accent: '#df9b74' },
   weapons: { labelKey: 'ship.cat_weapons', icon: 'target', accent: '#ef6c72' },
   storage: { labelKey: 'ship.cat_storage', icon: 'box', accent: '#c8a25a' },
+  repair: { labelKey: 'kind.repair', icon: 'shield-half', accent: '#71aac9' },
 };
 
 function facilityCategoryOf(kind: FacilityKind): FacilityCategory {
@@ -150,6 +152,8 @@ function facilityCategoryOf(kind: FacilityKind): FacilityCategory {
       return 'factory';
     case 'storage':
       return 'storage';
+    case 'repair':
+      return 'repair';
     case 'artillery':
     case 'drones':
     case 'mine_launcher':
@@ -165,6 +169,7 @@ const FACILITY_ACCENTS: Record<FacilityKind, string> = {
   mine_launcher: '#f28c6d',
   storage: '#c8a25a',
   factory: '#df9b74',
+  repair: FACILITY_CATEGORY_META.repair.accent,
 };
 
 const TECH_CAT_ACCENTS: Record<TechCategory, string> = {
@@ -218,7 +223,7 @@ function blueprintMatchesFilter(bp: BlueprintSpec, filter: BlueprintFilter): boo
   if (filter === 'econ') {
     return bp.kind === 'residential' || bp.kind === 'research' || bp.kind === 'factory';
   }
-  return bp.kind === 'storage';
+  return bp.kind === 'storage' || bp.kind === 'repair';
 }
 
 function blueprintStatChips(bp: BlueprintSpec): string[] {
@@ -226,6 +231,13 @@ function blueprintStatChips(bp: BlueprintSpec): string[] {
   if (bp.pop_cap_bonus > 0) stats.push(`+${bp.pop_cap_bonus} Pop`);
   if (bp.research_per_worker > 0) stats.push(`${bp.research_per_worker.toFixed(2)} Sci/w`);
   if (bp.factory_work_per_worker > 0) stats.push(`${bp.factory_work_per_worker.toFixed(2)} Fab/w`);
+  if (bp.hull_repair) {
+    const { hp_per_worker, workstations } = bp.hull_repair;
+    stats.push(t('ship.repair_rate', {
+      rate: ratePerYear(hp_per_worker * workstations).toFixed(2),
+      crew: workstations,
+    }));
+  }
   if (bp.storage_bonus.fuel > 0) {
     stats.push(`+${bp.storage_bonus.fuel}/${bp.storage_bonus.biomass}/${bp.storage_bonus.mineral} Cap`);
   }
@@ -836,7 +848,7 @@ export function renderDrawerPanel(
       const pct = Math.min(100, Math.round((prog / Math.max(1, cost)) * 100));
       const rem = Math.max(0, cost - prog);
       const eta =
-        ratePerProject > 0.01
+        ratePerProject > 0
           ? t('tech.eta', { dur: formatDurationYears(rem / ratePerProject) })
           : '—';
       const accent = spec ? TECH_CAT_ACCENTS[spec.category] : '#4fd1c5';
@@ -875,7 +887,7 @@ export function renderDrawerPanel(
               const pct = Math.min(100, Math.round((prog / Math.max(1, spec.cost)) * 100));
               const rem = Math.max(0, spec.cost - prog);
               const eta =
-                estOptionRate > 0.01
+                estOptionRate > 0
                   ? t('tech.eta', { dur: formatDurationYears(rem / estOptionRate) })
                   : null;
               const accent = TECH_CAT_ACCENTS[spec.category];
@@ -1373,7 +1385,7 @@ export function renderContextInspector(
     let guidance = '';
     let progress = '';
     if (status?.state === 'active') {
-      desc = t('inspect.gate_active');
+      desc = t('inspect.gate_active', { duration: formatDurationYears((status.closes_at_tick - view.tick) / 60) });
     } else {
       if (status?.state === 'dormant') desc = t('inspect.gate_dormant');
       if (status?.state === 'activating') {

@@ -27,6 +27,7 @@ A facility module is an 'unquiped' facility, can be placed into a slot to be equ
 
 - Residential District: Increase the population on the ship by people working on such facilities * some factor
 - Research Station: Each lab supports up to seven researchers. Add labs to use a larger crew, or upgrade a lab to increase output per researcher.
+- Repair Bay: Research Core Drills → Composite Hull to unlock. Each enabled, powered bay draws 0.12 fuel per year and restores 0.1 hull HP per worker per year, up to five workers. Repairs stop at maximum HP.
 - Weapon: see the combat section
 - Storage: extends resource storage cap
 - Factory: creates facility modules
@@ -36,7 +37,7 @@ Ratio of active / non-active population can be adjusted with a slider. All activ
 
 ## Tech Tree
 
-This where the player can choose `[1, number of research stations]` research projects to work on. Projects falls loosely into these categories, may overlap
+The match's research progress multiplier scales base lab output (default 1×, range 0.1×–10×). The pulsar bonus applies separately. Players can run one project per research station. Projects fall into overlapping categories:
 
 - Projects that unlocks other projects
 - Unlocks facility module blueprints
@@ -51,7 +52,7 @@ Project tree structure is shared by all civs.
 The galaxy would look somewhat like in the gravity prototype. Some additions
 
 - Rare pulse star, staying near it grants bonus research multiplier, ~ 1/r^2 with cap. Does not grant fuel, and exposes all ships, planets within the system. These stars will be more noticible on player maps. 
-- Warp gates: The first civilization through an active gate wins. To activate a dormant gate, complete Warp Gate Activation and keep at least one crew member active while docked. The current operator keeps control while eligible. If the channel is abandoned, progress decays; a different operator starts over. Once open, anyone can escape, even without the project. If multiple ships enter on the same tick, the one closest to its gate center wins. Gate locations are public; status requires visibility.
+- Warp gates: To activate a dormant gate, complete Warp Gate Activation and keep at least one crew member active while docked. The current operator keeps control while eligible. If the channel is abandoned, progress decays; a different operator starts over. For 30 game years after activation, any number of civilizations can escape, even without the project. Extraction does not extend the window. Once the gate closes, a qualified crew must activate it again from scratch. Gate locations are public; status and time remaining require visibility.
 
 ## Navigating the galaxy
 

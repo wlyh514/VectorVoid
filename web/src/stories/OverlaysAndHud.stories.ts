@@ -1,5 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
-import { DEFAULT_SESSION_SETTINGS } from '../configStorage.ts';
+import { DEFAULT_MATCH_CONFIG, DEFAULT_SESSION_SETTINGS } from '../configStorage.ts';
 import { t } from '../i18n/index.ts';
 import type { LobbyState } from '../kernel/lobbyClient.ts';
 import type { ChartSelection } from '../protocol.ts';
@@ -210,6 +210,24 @@ export const ContextInspectors: StoryObj = {
   },
 };
 
+export const GateClosingSoon: StoryObj = {
+  render: () => {
+    const view = createSupplyRun();
+    const wrap = document.createElement('div');
+    wrap.className = 'sb-inspector-wrap';
+    const inspector = document.createElement('aside');
+    inspector.className = 'context-inspector';
+    renderContextInspector(inspector, { kind: 'gate', gateId: 2 }, {
+      ...view,
+      gates: view.gates.map((gate) => gate.id === 2
+        ? { ...gate, status: { state: 'active', closes_at_tick: view.tick + 30 } }
+        : gate),
+    }, MOCK_CATALOG);
+    wrap.appendChild(inspector);
+    return wrap;
+  },
+};
+
 export const DockedGateActivation: StoryObj = {
   render: () => {
     const stage = document.createElement('div');
@@ -383,6 +401,10 @@ export const SessionSetupModal: StoryObj<{ mode: 'local' | 'create' }> = {
               <input type="number" min="0" max="30" step="0.5" value="8.5" />
             </label>
           </div>
+          <label class="field">
+            <span>${t('kernel.research_progress_multiplier')}</span>
+            <input type="number" min="0.1" max="10" step="0.1" value="${DEFAULT_MATCH_CONFIG.research_progress_multiplier}" />
+          </label>
         </div>
         <div class="modal-actions modal-actions-split">
           <button class="btn-secondary" type="button">${t('kernel.reset_defaults')}</button>

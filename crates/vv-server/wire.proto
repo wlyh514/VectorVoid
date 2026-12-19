@@ -106,6 +106,7 @@ message MatchConfig {
   optional uint32 gate_count = 9;
   optional double wall_close_speed = 10;
   optional double years_per_second = 11;
+  optional double research_progress_multiplier = 12;
 }
 
 message Command {
@@ -490,12 +491,13 @@ message WarpGateView {
 }
 
 message GateStatus {
+  message Active { uint64 closes_at_tick = 1; }
   message Activating { uint32 by_ship = 1; double progress = 2; }
 
   oneof state {
     Empty dormant = 1;
     Activating activating = 2;
-    Empty active = 3;
+    Active active = 3;
   }
 }
 
@@ -624,6 +626,7 @@ message BlueprintSpec {
   double factory_work_per_worker = 12;
   ResourcePool storage_bonus = 13;
   WeaponStats weapon = 14;
+  HullRepairStats hull_repair = 15;
 }
 
 message WeaponStats {
@@ -633,6 +636,11 @@ message WeaponStats {
   double cooldown = 4;
   double fuel_per_shot = 5;
   double artillery_jamming = 6;
+}
+
+message HullRepairStats {
+  double hp_per_worker = 1;
+  uint32 workstations = 2;
 }
 
 message TechSpec {
@@ -667,6 +675,7 @@ enum BlueprintId {
   BLUEPRINT_ID_DEEP_VAULT = 10;
   BLUEPRINT_ID_FABRICATOR = 11;
   BLUEPRINT_ID_HEAVY_FABRICATOR = 12;
+  BLUEPRINT_ID_REPAIR_BAY = 13;
 }
 
 enum TechId {
@@ -694,6 +703,7 @@ enum FacilityKind {
   FACILITY_KIND_MINE_LAUNCHER = 4;
   FACILITY_KIND_STORAGE = 5;
   FACILITY_KIND_FACTORY = 6;
+  FACILITY_KIND_REPAIR = 7;
 }
 
 enum TechCategory {

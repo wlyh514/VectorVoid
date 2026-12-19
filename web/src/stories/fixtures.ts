@@ -288,6 +288,23 @@ export const MOCK_BLUEPRINTS: readonly BlueprintSpec[] = [
     storage_bonus: { fuel: 0, biomass: 0, mineral: 0 },
     weapon: null,
   },
+  {
+    id: 'repair_bay',
+    kind: 'repair',
+    tier: 2,
+    equip_time: 7,
+    build_cost: { fuel: 8, biomass: 0, mineral: 36 },
+    build_work: 32,
+    fuel_upkeep: 0.12,
+    unlock_tech: 'composite_hull',
+    pop_growth_per_worker: 0,
+    pop_cap_bonus: 0,
+    research_per_worker: 0,
+    factory_work_per_worker: 0,
+    storage_bonus: { fuel: 0, biomass: 0, mineral: 0 },
+    weapon: null,
+    hull_repair: { hp_per_worker: 0.10, workstations: 5 },
+  },
 ];
 
 export const MOCK_TECHS: readonly TechSpec[] = [
@@ -298,7 +315,7 @@ export const MOCK_TECHS: readonly TechSpec[] = [
   { id: 'solar_collectors', category: 'efficiency', cost: 42, tier: 2, prereq_a: 'ion_injectors', prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0.45, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: null },
   { id: 'closed_loop_bio', category: 'efficiency', cost: 46, tier: 1, prereq_a: null, prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0.3, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: 'bio_arcology' },
   { id: 'core_drills', category: 'efficiency', cost: 44, tier: 1, prereq_a: null, prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0.45, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: 'deep_vault' },
-  { id: 'composite_hull', category: 'efficiency', cost: 52, tier: 2, prereq_a: 'core_drills', prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 80, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: null },
+  { id: 'composite_hull', category: 'efficiency', cost: 52, tier: 2, prereq_a: 'core_drills', prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 80, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: 'repair_bay' },
   { id: 'rapid_fab', category: 'blueprints', cost: 62, tier: 2, prereq_a: 'core_drills', prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0.15, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: 'heavy_fabricator' },
   { id: 'rail_ballistics', category: 'blueprints', cost: 68, tier: 2, prereq_a: 'ion_injectors', prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: 'rail_artillery' },
   { id: 'swarm_guidance', category: 'blueprints', cost: 64, tier: 2, prereq_a: 'wideband_sensors', prereq_b: null, sensor_bonus: 200, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: 'swarm_drones' },
@@ -317,7 +334,7 @@ export const MOCK_CATALOG: StaticCatalog = {
   techs: MOCK_TECHS,
 };
 
-function makeSlots(): FacilitySlot[] {
+function makeSlots(repairBay: boolean): FacilitySlot[] {
   return [
     { state: 'active', module: { item_id: 1, blueprint: 'habitat_module' }, enabled: true },
     { state: 'active', module: { item_id: 2, blueprint: 'research_lab' }, enabled: true },
@@ -329,7 +346,9 @@ function makeSlots(): FacilitySlot[] {
     { state: 'active', module: { item_id: 8, blueprint: 'mine_launcher' }, enabled: true },
     { state: 'equipping', module: { item_id: 9, blueprint: 'rail_artillery' }, remaining: 6.4, total: 14 },
     { state: 'active', module: { item_id: 10, blueprint: 'light_artillery' }, enabled: false },
-    { state: 'empty' },
+    repairBay
+      ? { state: 'active', module: { item_id: 11, blueprint: 'repair_bay' }, enabled: true }
+      : { state: 'empty' },
     { state: 'empty' },
     { state: 'empty' },
     { state: 'empty' },
@@ -345,13 +364,17 @@ export function createMockPlayerView(overrides?: {
   incomingAttack?: boolean;
   mineCooldown?: number;
   pulsarBoost?: boolean;
+  researchProgressMultiplier?: number;
   phase?: PlayerView['match_state'];
   navMode?: PlayerView['self_ship']['nav_mode'];
+  repairBay?: boolean;
   yearsPerSecond?: number;
 }): PlayerView {
   // Bitmask: wideband_sensors (0) + ion_injectors (3) + core_drills (6) + proximity_mines (11)
-  const completedMask = (1 << 0) | (1 << 3) | (1 << 6) | (1 << 11);
+  const repairBay = overrides?.repairBay ?? false;
+  const completedMask = (1 << 0) | (1 << 3) | (1 << 6) | (1 << 11) | (repairBay ? 1 << 7 : 0);
   const pulsarBoost = overrides?.pulsarBoost ?? true;
+  const researchProgressMultiplier = overrides?.researchProgressMultiplier ?? 1;
   const biomassDepleted = overrides?.biomassDepleted ?? false;
   const lowFuel = overrides?.lowFuel ?? false;
   const criticalHull = overrides?.criticalHull ?? false;
@@ -389,8 +412,8 @@ export function createMockPlayerView(overrides?: {
       alive: !overrides?.phase || overrides.phase.phase !== 'defeated',
       extracted: overrides?.phase?.phase === 'extracted',
       death_reason: overrides?.phase?.phase === 'defeated' ? overrides.phase.reason : null,
-      hp: criticalHull ? 42 : 154,
-      max_hp: 180,
+      hp: criticalHull ? 42 : repairBay ? 234 : 154,
+      max_hp: repairBay ? 260 : 180,
       taking_wall_damage: criticalHull,
       sensor_range: 1900,
       resources: {
@@ -403,7 +426,7 @@ export function createMockPlayerView(overrides?: {
       max_population: 115,
       active_ratio: biomassDepleted ? 0 : 0.85,
       biomass_depleted: biomassDepleted,
-      slots: makeSlots(),
+      slots: makeSlots(repairBay),
       weapon_cooldowns: [0, 0, 0, 0, 0, 2.3, 0.4, overrides?.mineCooldown ?? 0, 0, 0, 0, 0, 0, 0, 0, 0],
       inventory: [
         { item_id: 21, blueprint: 'cargo_hold' },
@@ -412,14 +435,14 @@ export function createMockPlayerView(overrides?: {
       factory_queue: ['deep_vault', 'defense_drones'],
       factory_progress: 19.5,
       rates: {
-        fuel_net: lowFuel ? -3.4 : 1.8,
+        fuel_net: (lowFuel ? -3.4 : 1.8) - (repairBay ? 0.12 : 0),
         biomass_net: biomassDepleted ? -1.9 : 2.1,
         mineral_net: 3.4,
         pop_growth: biomassDepleted ? 0 : 0.14,
-        research_rate: pulsarBoost ? 6.84 : 2.85,
+        research_rate: (pulsarBoost ? 6.84 : 2.85) * researchProgressMultiplier,
         pulsar_bonus: pulsarBoost ? 1.4 : 0,
         active_population: biomassDepleted ? 0 : 46.2,
-        workers_per_slot: biomassDepleted ? 0 : 5.8,
+        workers_per_slot: biomassDepleted ? 0 : repairBay ? 46.2 / 9 : 5.8,
         refueling_star: lowFuel ? null : 0,
         extracting_planet: 1,
         looting_debris: null,
@@ -429,7 +452,7 @@ export function createMockPlayerView(overrides?: {
           fuel_in_planet: lowFuel ? 0 : 0.9,
           fuel_in_debris: 0,
           fuel_out_engines: lowFuel ? 2.4 : 1.6,
-          fuel_out_facilities: 1.0,
+          fuel_out_facilities: repairBay ? 1.12 : 1.0,
           fuel_out_weapons: 0.4,
           biomass_in_planet: biomassDepleted ? 0 : 4.04,
           biomass_in_debris: 0,
@@ -443,7 +466,7 @@ export function createMockPlayerView(overrides?: {
         },
       },
       completed_tech_mask: completedMask,
-      tech_progress: [28, 22, 0, 34, 0, 12, 44, 0, 0, 0, 0, 48, 52, 0],
+      tech_progress: [28, 22, 0, 34, 0, 12, 44, repairBay ? 52 : 0, 0, 0, 0, 48, 52, 0],
       active_projects: ['ancient_cipher', 'deep_scan_array'],
       max_research_projects: 2,
       nav_mode: navMode,
@@ -479,7 +502,7 @@ export function createMockPlayerView(overrides?: {
     gates: [
       { id: 0, name: 'Gate Alpha', pos: { x: 960, y: -410 }, status: { state: 'activating', by_ship: 3, progress: 11.4 } },
       { id: 1, name: 'Gate Beta', pos: { x: -820, y: -790 }, status: null },
-      { id: 2, name: 'Gate Gamma', pos: { x: 740, y: 980 }, status: { state: 'active' } },
+      { id: 2, name: 'Gate Gamma', pos: { x: 740, y: 980 }, status: { state: 'active', closes_at_tick: (184 + 30) * 60 } },
       { id: 3, name: 'Gate Delta', pos: { x: -940, y: 860 }, status: { state: 'dormant' } },
     ],
     contacts: [
@@ -601,6 +624,7 @@ export function createFinalStandings(): PlayerView {
     tick: 22440,
     time: 374,
     time_years: 374,
+    gates: view.gates.map((gate) => ({ ...gate, status: { state: 'dormant' } })),
     self_ship: {
       ...view.self_ship,
       alive: false,

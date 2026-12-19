@@ -18,7 +18,8 @@ export type FacilityKind =
   | 'drones'
   | 'mine_launcher'
   | 'storage'
-  | 'factory';
+  | 'factory'
+  | 'repair';
 
 export type BlueprintId =
   | 'habitat_module'
@@ -33,7 +34,8 @@ export type BlueprintId =
   | 'cargo_hold'
   | 'deep_vault'
   | 'fabricator'
-  | 'heavy_fabricator';
+  | 'heavy_fabricator'
+  | 'repair_bay';
 
 export type TechId =
   | 'wideband_sensors'
@@ -77,6 +79,10 @@ export interface BlueprintSpec {
   readonly factory_work_per_worker: number;
   readonly storage_bonus: ResourcePool;
   readonly weapon: WeaponStats | null;
+  readonly hull_repair?: {
+    readonly hp_per_worker: number;
+    readonly workstations: number;
+  };
 }
 
 export interface TechSpec {
@@ -143,7 +149,7 @@ export type RouteStop =
 export type GateStatus =
   | { readonly state: 'dormant' }
   | { readonly state: 'activating'; readonly by_ship: number; readonly progress: number }
-  | { readonly state: 'active' };
+  | { readonly state: 'active'; readonly closes_at_tick: number };
 
 export type MatchState =
   | { readonly phase: 'running' }
@@ -405,6 +411,7 @@ export interface MatchConfig {
   readonly gate_count: number;
   readonly wall_close_speed: number;
   readonly years_per_second: number;
+  readonly research_progress_multiplier: number;
 }
 
 export type Command =
