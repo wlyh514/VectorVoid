@@ -16,7 +16,7 @@ import {
 } from '../ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
 import { createWindowManager } from '../ui/windowManager.ts';
-import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
+import { createMockPlayerView, DUST_FOCUS, MAP_ZOOMS, MOCK_CATALOG } from './fixtures.ts';
 import { computeActiveAbilities } from '../abilities.ts';
 import { formatDurationYears } from '../ui/timeFormat.ts';
 
@@ -24,6 +24,7 @@ interface ConsoleStoryArgs {
   initialWindow: WindowId | 'none';
   secondaryWindow: WindowId | 'none';
   galaxyOverview: boolean;
+  mapZoom: number;
   showVectors: boolean;
   showTraces: boolean;
   lowFuel: boolean;
@@ -43,6 +44,7 @@ const meta: Meta<ConsoleStoryArgs> = {
       options: ['none', 'resources', 'ship', 'factory', 'tech', 'nav', 'combat'],
     },
     galaxyOverview: { control: 'boolean' },
+    mapZoom: { control: 'select', options: [0, ...MAP_ZOOMS] },
     showVectors: { control: 'boolean' },
     showTraces: { control: 'boolean' },
     lowFuel: { control: 'boolean' },
@@ -52,6 +54,7 @@ const meta: Meta<ConsoleStoryArgs> = {
     initialWindow: 'resources',
     secondaryWindow: 'none',
     galaxyOverview: false,
+    mapZoom: 0,
     showVectors: false,
     showTraces: false,
     lowFuel: false,
@@ -328,7 +331,10 @@ const meta: Meta<ConsoleStoryArgs> = {
       const ro = new ResizeObserver(() => chart.resize());
       ro.observe(canvas);
       chart.resize();
-      if (args.galaxyOverview) chart.setGalaxyOverview(MOCK_CATALOG.map_half_size);
+      if (args.mapZoom) {
+        chart.focusWorldPoint(DUST_FOCUS.x, DUST_FOCUS.y);
+        chart.zoomBy(args.mapZoom / chart.getZoom());
+      } else if (args.galaxyOverview) chart.setGalaxyOverview(MOCK_CATALOG.map_half_size);
       else chart.centerOnShip();
 
       let showVec = args.showVectors;
@@ -396,6 +402,14 @@ export const ResourcesWindowOpen: Story = {
 
 export const MultiWindowWorkspace: Story = {
   args: { initialWindow: 'resources', secondaryWindow: 'ship', galaxyOverview: false, showVectors: false },
+};
+
+export const WideMapGrid: Story = {
+  args: { initialWindow: 'none', mapZoom: 0.02937 },
+};
+
+export const DustCloseup: Story = {
+  args: { initialWindow: 'none', mapZoom: 1.2, showTraces: true },
 };
 
 export const CleanFullscreenChart: Story = {

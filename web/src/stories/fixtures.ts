@@ -9,6 +9,9 @@ import type {
 } from '../protocol.ts';
 import type { LobbyRoom, LobbyState } from '../kernel/lobbyClient.ts';
 
+export const MAP_ZOOMS = [0.015, 0.02483, 0.028, 0.02937, 0.065, 0.14, 0.22, 0.24, 0.35, 1.2, 2.1] as const;
+export const DUST_FOCUS = { x: 480, y: -1860 };
+
 export const MENU_STATES = [
   'title',
   'paused',
@@ -703,7 +706,7 @@ export function createMockPlayerView(overrides?: {
     dust_clouds: [
       {
         id: 500,
-        center: { x: 480, y: -1860 },
+        center: DUST_FOCUS,
         bound_radius: 1220,
         seed: 701,
         lobes: [
