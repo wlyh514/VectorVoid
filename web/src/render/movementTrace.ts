@@ -1,4 +1,5 @@
 import { TAU } from './art.ts';
+import { ClippedPath } from './clippedPath.ts';
 import type { CivTraceView, PlayerView, Vec2 } from '../protocol.ts';
 
 export interface TracePoint {
@@ -316,6 +317,7 @@ export function paintMovementTraces(
 ): void {
   const traces = memory.getTraces();
   if (traces.length === 0) return;
+  const path = new ClippedPath();
 
   const liveContactPos = new Map<number, Vec2>();
   for (const c of view.contacts) {
@@ -366,15 +368,13 @@ export function paintMovementTraces(
       const flushChunk = (fromIdx: number, toIdx: number, tier: number) => {
         if (toIdx <= fromIdx) return;
         ctx.globalAlpha = ALPHA_TIERS[tier] ?? 0.7;
-        ctx.beginPath();
-        for (let i = fromIdx; i <= toIdx; i += 1) {
+        const first = pts[fromIdx]!;
+        path.begin(sx(first.x), sy(first.y), width, height, trace.isSelf ? 0 : 10);
+        for (let i = fromIdx + 1; i <= toIdx; i += 1) {
           const p = i < pts.length ? pts[i]! : livePos!;
-          const px = sx(p.x);
-          const py = sy(p.y);
-          if (i === fromIdx) ctx.moveTo(px, py);
-          else ctx.lineTo(px, py);
+          path.lineTo(ctx, sx(p.x), sy(p.y));
         }
-        ctx.stroke();
+        path.stroke(ctx);
       };
 
       for (let i = 1; i < effectiveLen; i += 1) {
