@@ -16,7 +16,7 @@ import {
 } from '../ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
 import { createWindowManager } from '../ui/windowManager.ts';
-import { createMockPlayerView, DUST_FOCUS, MOCK_CATALOG, PANEL_WORKSPACE, WIDE_MAP_ZOOMS } from './fixtures.ts';
+import { createMockPlayerView, DUST_FOCUS, MAP_ZOOMS, MOCK_CATALOG, PANEL_WORKSPACE } from './fixtures.ts';
 import { computeActiveAbilities } from '../abilities.ts';
 import { formatDurationYears } from '../ui/timeFormat.ts';
 
@@ -25,8 +25,7 @@ interface ConsoleStoryArgs {
   panelsHidden: boolean;
   secondaryWindow: WindowId | 'none';
   galaxyOverview: boolean;
-  dustCloseup: boolean;
-  overviewZoom: number;
+  mapZoom: number;
   showVectors: boolean;
   showTraces: boolean;
   lowFuel: boolean;
@@ -46,7 +45,7 @@ const meta: Meta<ConsoleStoryArgs> = {
       options: ['none', 'resources', 'ship', 'factory', 'tech', 'nav', 'combat'],
     },
     galaxyOverview: { control: 'boolean' },
-    overviewZoom: { control: 'select', options: [0, ...WIDE_MAP_ZOOMS] },
+    mapZoom: { control: 'select', options: [0, ...MAP_ZOOMS] },
     showVectors: { control: 'boolean' },
     showTraces: { control: 'boolean' },
     lowFuel: { control: 'boolean' },
@@ -54,11 +53,10 @@ const meta: Meta<ConsoleStoryArgs> = {
   },
   args: {
     panelsHidden: false,
-    dustCloseup: false,
-    overviewZoom: 0,
     initialWindow: 'resources',
     secondaryWindow: 'none',
     galaxyOverview: false,
+    mapZoom: 0,
     showVectors: false,
     showTraces: false,
     lowFuel: false,
@@ -343,14 +341,10 @@ const meta: Meta<ConsoleStoryArgs> = {
       const ro = new ResizeObserver(() => chart.resize());
       ro.observe(canvas);
       chart.resize();
-      if (args.overviewZoom) {
-        chart.setGalaxyOverview(view.map_half_size);
-        chart.zoomBy(args.overviewZoom / chart.getZoom());
-      } else if (args.dustCloseup) {
-        chart.focusWorldPoint(DUST_FOCUS.x, DUST_FOCUS.y);
-        chart.stepZoom(1, MOCK_CATALOG.map_half_size);
-      } else if (args.galaxyOverview) chart.setGalaxyOverview(MOCK_CATALOG.map_half_size);
+      if (args.galaxyOverview) chart.setGalaxyOverview(view.map_half_size);
+      else if (args.mapZoom) chart.focusWorldPoint(DUST_FOCUS.x, DUST_FOCUS.y);
       else chart.centerOnShip();
+      if (args.mapZoom) chart.zoomBy(args.mapZoom / chart.getZoom());
 
       let showVec = args.showVectors;
       let showTr = args.showTraces;
@@ -424,15 +418,15 @@ export const PanelsHidden: Story = {
 };
 
 export const WideMap: Story = {
-  args: { initialWindow: 'none', overviewZoom: WIDE_MAP_ZOOMS[1] },
+  args: { initialWindow: 'none', galaxyOverview: true, mapZoom: 0.0228 },
 };
 
 export const WideMapGrid: Story = {
-  args: { initialWindow: 'none', overviewZoom: WIDE_MAP_ZOOMS[4] },
+  args: { initialWindow: 'none', galaxyOverview: true, mapZoom: 0.0294 },
 };
 
 export const DustCloseup: Story = {
-  args: { initialWindow: 'none', dustCloseup: true },
+  args: { initialWindow: 'none', mapZoom: 1.2, showTraces: true },
 };
 
 export const CleanFullscreenChart: Story = {

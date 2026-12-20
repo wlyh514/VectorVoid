@@ -834,11 +834,11 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
   ): void {
     const ship = view.self_ship;
     if (ship.alive && ship.sensor_range > 0) {
-      const lv1 = ensureLv1Poly(view);
       const x = sx(ship.pos.x);
       const y = sy(ship.pos.y);
       const r = ship.sensor_range * zoom;
       if (x + r >= 0 && x - r <= width && y + r >= 0 && y - r <= height && r > 1) {
+        const lv1 = ensureLv1Poly(view);
         if (lv1) {
           ctx.save();
           traceWorldPoly(ctx, lv1, sx, sy);
@@ -874,10 +874,12 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     const cy = height * 0.5;
     const ship = view.self_ship;
     const shipAlive = ship.alive && ship.sensor_range > 0;
-    const lv1Poly = ensureLv1Poly(view);
     const shipSx = shipAlive ? cx + (ship.pos.x - cameraX) * zoom : 0;
     const shipSy = shipAlive ? cy + (ship.pos.y - cameraY) * zoom : 0;
     const shipSr = shipAlive ? ship.sensor_range * zoom : 0;
+    const sensorVisible = shipAlive && shipSx + shipSr >= 0 && shipSx - shipSr <= width &&
+      shipSy + shipSr >= 0 && shipSy - shipSr <= height;
+    const lv1Poly = sensorVisible ? ensureLv1Poly(view) : null;
 
     // Fast path: if there's no dust distortion AND entire viewport sits inside live Lv1 circle or pulsar.
     if (
@@ -978,7 +980,7 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
 
       // 4. Carve live Lv1 FOV (dust-attenuated) + Rare Pulse Star exposure zones completely clear
       fctx.globalCompositeOperation = 'destination-out';
-      if (shipAlive) {
+      if (sensorVisible) {
         if (lv1Poly) {
           fctx.fillStyle = '#ffffff';
           traceWorldPoly(fctx, lv1Poly, sxLocal, syLocal);
@@ -1026,7 +1028,6 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     height: number,
   ): void {
     const ship = view.self_ship;
-    const lv1Poly = ensureLv1Poly(view);
     let saved = false;
     const ensureSaved = () => {
       if (!saved) {
@@ -1041,6 +1042,10 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
 
       // Lv1 live tactical FOV perimeter (bright cyan glow + dashed contour, bends around dust)
       const sensorR = ship.sensor_range * zoom;
+      // A dust-distorted rim can enter the viewport even when the full circle surrounds it.
+      const reach = sensorR + 6;
+      const lv1Poly = shipX + reach >= 0 && shipX - reach <= width &&
+        shipY + reach >= 0 && shipY - reach <= height ? ensureLv1Poly(view) : null;
       if (lv1Poly || circleIntersectsViewport(shipX, shipY, sensorR, width, height, 6)) {
         ensureSaved();
         ctx.strokeStyle = 'rgba(116, 226, 242, 0.14)';
@@ -1056,12 +1061,6 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
         ctx.strokeStyle = 'rgba(116, 226, 242, 0.56)';
         ctx.lineWidth = 1.25;
         ctx.setLineDash([7, 6]);
-        if (lv1Poly) {
-          traceWorldPoly(ctx, lv1Poly, sx, sy);
-        } else {
-          ctx.beginPath();
-          ctx.arc(shipX, shipY, sensorR, 0, TAU);
-        }
         ctx.stroke();
         ctx.setLineDash([]);
       }
@@ -1085,8 +1084,6 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
       ctx.strokeStyle = 'rgba(183, 148, 255, 0.58)';
       ctx.lineWidth = 1.25;
       ctx.setLineDash([6, 6]);
-      ctx.beginPath();
-      ctx.arc(x, y, er, 0, TAU);
       ctx.stroke();
       ctx.setLineDash([]);
     }

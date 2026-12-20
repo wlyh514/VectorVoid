@@ -26,6 +26,7 @@ import {
   type FogState,
 } from './fogOfWar.ts';
 import { MovementTraceMemory, paintMovementTraces } from './movementTrace.ts';
+import { ClippedPath } from './clippedPath.ts';
 import { t } from '../i18n/index.ts';
 import type {
   ChartSelection,
@@ -214,6 +215,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   const skyFlareStars: SkyStar[] = skyStars.filter((st) => st.flare);
   const fog = createFogOfWarRenderer();
   const traceMemory = new MovementTraceMemory();
+  const routePath = new ClippedPath();
 
   function getCanvasIconPaths(name: TablerIconName): readonly Path2D[] {
     let cached = iconPaths.get(name);
@@ -788,6 +790,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     starSprites.clear();
     dustLayers.clear();
     overviewLayers.clear();
+    dustContours.clear();
     lastShipId = -1;
   }
 
@@ -1125,12 +1128,11 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         : preview.runs_out_of_fuel
           ? '#f7be7cbb'
           : '#8ce3f599';
-      ctx.beginPath();
-      ctx.moveTo(sx(pts[0]!), sy(pts[1]!));
+      routePath.begin(sx(pts[0]!), sy(pts[1]!), width, height, 11);
       for (let i = 2; i < pts.length; i += 2) {
-        ctx.lineTo(sx(pts[i]!), sy(pts[i + 1]!));
+        routePath.lineTo(ctx, sx(pts[i]!), sy(pts[i + 1]!));
       }
-      ctx.stroke();
+      routePath.stroke(ctx);
       ctx.setLineDash([]);
 
       if (preview.impact_hazard || preview.runs_out_of_fuel) {
@@ -1194,9 +1196,11 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.strokeStyle = locked ? '#5ce0a0cc' : '#74e2f288';
         ctx.lineWidth = locked ? 1.8 : 1.3;
         if (!locked) ctx.setLineDash([7, 5]);
-        ctx.beginPath();
-        ctx.arc(tx, ty, stop.radius * zoom, 0, TAU);
-        ctx.stroke();
+        if (circleIntersectsViewport(tx, ty, stop.radius * zoom, width, height, 2)) {
+          ctx.beginPath();
+          ctx.arc(tx, ty, stop.radius * zoom, 0, TAU);
+          ctx.stroke();
+        }
         ctx.setLineDash([]);
       } else if (stop.kind === 'orbit_planet') {
         const p = view.planets.find((pl) => pl.id === stop.planet_id);
@@ -1207,9 +1211,11 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.strokeStyle = locked ? '#5ce0a0e0' : '#6ee7a899';
         ctx.lineWidth = locked ? 1.8 : 1.3;
         if (!locked) ctx.setLineDash([5, 4]);
-        ctx.beginPath();
-        ctx.arc(tx, ty, stop.radius * zoom, 0, TAU);
-        ctx.stroke();
+        if (circleIntersectsViewport(tx, ty, stop.radius * zoom, width, height, 2)) {
+          ctx.beginPath();
+          ctx.arc(tx, ty, stop.radius * zoom, 0, TAU);
+          ctx.stroke();
+        }
         ctx.setLineDash([]);
       } else if (stop.kind === 'dock_gate') {
         const g = view.gates.find((gt) => gt.id === stop.gate_id);
@@ -1240,14 +1246,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       ctx.strokeStyle = '#74e2f244';
       ctx.lineWidth = 1;
       ctx.setLineDash([3, 5]);
-      ctx.beginPath();
-      ctx.moveTo(prevX, prevY);
-      ctx.lineTo(tx, ty);
-      ctx.stroke();
+      routePath.begin(prevX, prevY, width, height, 8);
+      routePath.lineTo(ctx, tx, ty);
+      routePath.stroke(ctx);
       ctx.setLineDash([]);
 
       // Waypoint diamond node
-      if (stop.kind === 'waypoint') {
+      if (stop.kind === 'waypoint' && tx >= -40 && tx <= width + 6 && ty >= -10 && ty <= height + 10) {
         ctx.fillStyle = '#74e2f2';
         ctx.beginPath();
         ctx.moveTo(tx, ty - 5);
@@ -1731,6 +1736,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   // so the live shroud still sits between them, and contours stay pixel-sharp.
   const dustLayers = new Map<number, HTMLCanvasElement>();
   const overviewLayers = new Map<number, HTMLCanvasElement>();
+  const dustContours = new Map<number, Path2D[]>();
   let overviewZoom = 0;
 
   function paintDustPuffs(
@@ -1776,6 +1782,37 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     const dy = Math.max(0, -y, y - height);
     const reach = radius * 1.46 + 2;
     return dx * dx + dy * dy <= reach * reach;
+  }
+
+  function buildDustContours(cloud: DustCloud): Path2D[] {
+    return cloud.lobes.map((lobe, i) => {
+      const path = new Path2D();
+      const phase = ((cloud.seed + i * 53) % 628) * 0.01;
+      let drawing = false;
+      for (let s = 0; s <= 40; s++) {
+        const ang = (s / 40) * TAU;
+        const dx = Math.cos(ang) * lobe.radius;
+        const dy = Math.sin(ang) * lobe.radius;
+        // Break the path wherever another lobe covers the contour.
+        const inside = cloud.lobes.some((other, j) => {
+          if (i === j) return false;
+          const x = lobe.x + dx - other.x;
+          const y = lobe.y + dy - other.y;
+          return x * x + y * y < other.radius * other.radius * 0.985;
+        });
+        if (inside) {
+          drawing = false;
+          continue;
+        }
+        const wobble = 1 + 0.035 * Math.sin(3 * ang + phase) + 0.02 * Math.cos(5 * ang - phase * 1.4);
+        const x = lobe.x + dx * wobble;
+        const y = lobe.y + dy * wobble;
+        if (drawing) path.lineTo(x, y);
+        else path.moveTo(x, y);
+        drawing = true;
+      }
+      return path;
+    });
   }
 
   function paintDustClouds(view: PlayerView, aboveFog: boolean): void {
@@ -1834,58 +1871,26 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
       if (aboveFog) {
         const warm = cloud.seed % 2 === 0;
-        // Exterior-only organic silhouette contour (skips interior lobe seams completely)
+        let contours = dustContours.get(cloud.id);
+        if (!contours) {
+          contours = buildDustContours(cloud);
+          dustContours.set(cloud.id, contours);
+        }
+        // Paths stay in world coordinates; line weight and dashes stay in CSS pixels.
+        ctx.save();
+        ctx.transform(zoom, 0, 0, zoom, sx(0), sy(0));
         ctx.globalAlpha = 0.28;
         ctx.strokeStyle = warm ? '#dca87c' : '#aaa2ea';
-        ctx.lineWidth = 1.15;
-        ctx.setLineDash([6, 7]);
-        const segs = 40;
+        ctx.lineWidth = 1.15 / zoom;
+        ctx.setLineDash([6 / zoom, 7 / zoom]);
         for (let i = 0; i < lobes.length; i++) {
           const lobe = lobes[i]!;
-          const lrScreen = lobe.radius * zoom;
-          if (lrScreen < 5 || !circleIntersectsViewport(
-            sx(lobe.x), sy(lobe.y), lrScreen, width, height, lrScreen * 0.07 + 2,
-          )) continue;
-          const phase = ((cloud.seed + i * 53) % 628) * 0.01;
-          let drawing = false;
-          ctx.beginPath();
-          for (let s = 0; s <= segs; s++) {
-            const ang = (s / segs) * TAU;
-            const wx = lobe.x + Math.cos(ang) * lobe.radius;
-            const wy = lobe.y + Math.sin(ang) * lobe.radius;
-            let insideOther = false;
-            for (let j = 0; j < lobes.length; j++) {
-              if (j === i) continue;
-              const other = lobes[j]!;
-              const dx = wx - other.x;
-              const dy = wy - other.y;
-              if (dx * dx + dy * dy < other.radius * other.radius * 0.985) {
-                insideOther = true;
-                break;
-              }
-            }
-            if (insideOther) {
-              if (drawing) {
-                ctx.stroke();
-                ctx.beginPath();
-                drawing = false;
-              }
-              continue;
-            }
-            const wobble =
-              1 + 0.035 * Math.sin(3 * ang + phase) + 0.02 * Math.cos(5 * ang - phase * 1.4);
-            const px = sx(lobe.x + Math.cos(ang) * lobe.radius * wobble);
-            const py = sy(lobe.y + Math.sin(ang) * lobe.radius * wobble);
-            if (!drawing) {
-              ctx.moveTo(px, py);
-              drawing = true;
-            } else {
-              ctx.lineTo(px, py);
-            }
+          const r = lobe.radius * zoom;
+          if (r >= 5 && circleIntersectsViewport(sx(lobe.x), sy(lobe.y), r, width, height, r * 0.07 + 2)) {
+            ctx.stroke(contours[i]!);
           }
-          if (drawing) ctx.stroke();
         }
-        ctx.setLineDash([]);
+        ctx.restore();
       }
     }
     ctx.restore();
@@ -2256,14 +2261,16 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.restore();
       }
 
-      // Star sphere sprite
-      const sprite = getSprite(
-        `star-${star.id}-${star.style}-${star.seed}-${Math.round(star.radius)}`,
-        star.style,
-        true,
-        star.radius,
-        star.seed,
-      );
+      // At overview scale a 9–12px body doesn't need a unique procedural surface.
+      const sprite = r <= 6
+        ? getSprite(star.style, star.style, true, 6, 0)
+        : getSprite(
+            `star-${star.id}-${star.style}-${star.seed}-${Math.round(star.radius)}`,
+            star.style,
+            true,
+            star.radius,
+            star.seed,
+          );
       ctx.drawImage(sprite, x - r, y - r, r * 2, r * 2);
 
       // Star resource icon badge (shown for explored/FOV stars; includes attached special project icon)
