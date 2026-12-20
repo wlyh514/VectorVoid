@@ -16,7 +16,7 @@ import {
 } from '../ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
 import { createWindowManager } from '../ui/windowManager.ts';
-import { createMockPlayerView, MOCK_CATALOG, PANEL_WORKSPACE } from './fixtures.ts';
+import { createMockPlayerView, DUST_FOCUS, MOCK_CATALOG, PANEL_WORKSPACE } from './fixtures.ts';
 import { computeActiveAbilities } from '../abilities.ts';
 import { formatDurationYears } from '../ui/timeFormat.ts';
 
@@ -25,6 +25,7 @@ interface ConsoleStoryArgs {
   panelsHidden: boolean;
   secondaryWindow: WindowId | 'none';
   galaxyOverview: boolean;
+  dustCloseup: boolean;
   showVectors: boolean;
   showTraces: boolean;
   lowFuel: boolean;
@@ -51,6 +52,7 @@ const meta: Meta<ConsoleStoryArgs> = {
   },
   args: {
     panelsHidden: false,
+    dustCloseup: false,
     initialWindow: 'resources',
     secondaryWindow: 'none',
     galaxyOverview: false,
@@ -338,7 +340,10 @@ const meta: Meta<ConsoleStoryArgs> = {
       const ro = new ResizeObserver(() => chart.resize());
       ro.observe(canvas);
       chart.resize();
-      if (args.galaxyOverview) chart.setGalaxyOverview(MOCK_CATALOG.map_half_size);
+      if (args.dustCloseup) {
+        chart.focusWorldPoint(DUST_FOCUS.x, DUST_FOCUS.y);
+        chart.stepZoom(1, MOCK_CATALOG.map_half_size);
+      } else if (args.galaxyOverview) chart.setGalaxyOverview(MOCK_CATALOG.map_half_size);
       else chart.centerOnShip();
 
       let showVec = args.showVectors;
@@ -410,6 +415,10 @@ export const MultiWindowWorkspace: Story = {
 
 export const PanelsHidden: Story = {
   args: { ...PANEL_WORKSPACE, panelsHidden: true },
+};
+
+export const DustCloseup: Story = {
+  args: { initialWindow: 'none', dustCloseup: true },
 };
 
 export const CleanFullscreenChart: Story = {

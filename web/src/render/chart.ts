@@ -30,6 +30,7 @@ import { t } from '../i18n/index.ts';
 import type {
   ChartSelection,
   ContactShipView,
+  DustCloud,
   PlanetKind,
   PlayerView,
   StarStyle,
@@ -791,6 +792,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     fog.reset();
     traceMemory.reset();
     starSprites.clear();
+    dustLayers.clear();
     lastShipId = -1;
   }
 
@@ -1730,6 +1732,55 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     ctx.restore();
   }
 
+  // Cloud geometry is fixed for a galaxy. Keep the two translucent passes separate
+  // so the live shroud still sits between them, and contours stay pixel-sharp.
+  const dustLayers = new Map<number, HTMLCanvasElement>();
+
+  function paintDustPuffs(
+    target: CanvasRenderingContext2D,
+    cloud: DustCloud,
+    aboveFog: boolean,
+    scale: number,
+    centerX: number,
+    centerY: number,
+  ): void {
+    const baking = target !== ctx;
+    const warm = cloud.seed % 2 === 0;
+    const sprite = warm ? dustLobeWarm : dustLobeCool;
+    const altSprite = warm ? dustLobeCool : dustLobeWarm;
+    target.globalAlpha = aboveFog ? 0.30 : 0.88;
+    for (let i = 0; i < cloud.lobes.length; i++) {
+      const lobe = cloud.lobes[i]!;
+      const lr = baking ? lobe.radius * scale : Math.max(8, lobe.radius * scale);
+      const x = centerX + (lobe.x - cloud.center.x) * scale;
+      const y = centerY + (lobe.y - cloud.center.y) * scale;
+      if (!baking && !puffVisible(x, y, lr)) continue;
+      const h = ((cloud.seed * 31 + i * 97) >>> 0) % 360;
+      const rot = (h * Math.PI) / 180;
+      const rx = lr * (1.18 + ((h % 23) / 23) * 0.28);
+      const ry = lr * (0.88 + (((h * 7) % 19) / 19) * 0.22);
+      target.save();
+      target.translate(x, y);
+      target.rotate(rot);
+      target.drawImage(sprite, -rx, -ry, rx * 2, ry * 2);
+      if (!aboveFog && (baking || lr > 14)) {
+        target.globalAlpha = 0.32;
+        const ox = Math.cos(rot * 1.7) * lr * 0.24;
+        const oy = Math.sin(rot * 1.3) * lr * 0.24;
+        target.drawImage(altSprite, ox - lr * 0.72, oy - lr * 0.56, lr * 1.44, lr * 1.12);
+      }
+      target.restore();
+    }
+    target.globalAlpha = 1;
+  }
+
+  function puffVisible(x: number, y: number, radius: number): boolean {
+    const dx = Math.max(0, -x, x - width);
+    const dy = Math.max(0, -y, y - height);
+    const reach = radius * 1.46 + 2;
+    return dx * dx + dy * dy <= reach * reach;
+  }
+
   function paintDustClouds(view: PlayerView, aboveFog: boolean): void {
     const clouds = view.dust_clouds;
     if (!clouds || clouds.length === 0) return;
@@ -1737,7 +1788,9 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     for (const cloud of clouds) {
       const cxScreen = sx(cloud.center.x);
       const cyScreen = sy(cloud.center.y);
-      const brScreen = cloud.bound_radius * zoom;
+      // Include the longest rotated puff (stretch < 1.46).
+      const extent = cloud.bound_radius * 1.46;
+      const brScreen = extent * zoom;
       if (
         cxScreen + brScreen < -40 ||
         cxScreen - brScreen > width + 40 ||
@@ -1746,37 +1799,36 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       ) {
         continue;
       }
-      const warm = cloud.seed % 2 === 0;
-      const sprite = warm ? dustLobeWarm : dustLobeCool;
-      const altSprite = warm ? dustLobeCool : dustLobeWarm;
       const lobes = cloud.lobes;
-
-      // Layered elliptical wispy nebula puffs (avoids circular bubble look)
-      ctx.globalAlpha = aboveFog ? 0.30 : 0.88;
-      for (let i = 0; i < lobes.length; i++) {
-        const lobe = lobes[i]!;
-        const lx = sx(lobe.x);
-        const ly = sy(lobe.y);
-        const lr = Math.max(8, lobe.radius * zoom);
-        const h = ((cloud.seed * 31 + i * 97) >>> 0) % 360;
-        const rot = (h * Math.PI) / 180;
-        const stretchX = 1.18 + ((h % 23) / 23) * 0.28;
-        const stretchY = 0.88 + (((h * 7) % 19) / 19) * 0.22;
-
-        ctx.save();
-        ctx.translate(lx, ly);
-        ctx.rotate(rot);
-        ctx.drawImage(sprite, -lr * stretchX, -lr * stretchY, lr * 2 * stretchX, lr * 2 * stretchY);
-        if (!aboveFog && lr > 14) {
-          ctx.globalAlpha = 0.32;
-          const ox = Math.cos(rot * 1.7) * lr * 0.24;
-          const oy = Math.sin(rot * 1.3) * lr * 0.24;
-          ctx.drawImage(altSprite, ox - lr * 0.72, oy - lr * 0.56, lr * 1.44, lr * 1.12);
+      // Avoid blending a mostly transparent screen-sized texture at cloud edges.
+      // Overview-sized wisps also need their screen-space minimum radius.
+      let visible = 0;
+      let small = false;
+      for (const lobe of lobes) {
+        const radius = lobe.radius * zoom;
+        if (radius <= 14) small = true;
+        if (puffVisible(sx(lobe.x), sy(lobe.y), Math.max(8, radius))) visible++;
+      }
+      if (!visible) continue;
+      if (small || visible < 3) {
+        paintDustPuffs(ctx, cloud, aboveFog, zoom, cxScreen, cyScreen);
+      } else {
+        const key = cloud.id * 2 + Number(aboveFog);
+        let layer = dustLayers.get(key);
+        if (!layer) {
+          layer = document.createElement('canvas');
+          layer.width = layer.height = 384;
+          const target = layer.getContext('2d')!;
+          const half = layer.width / 2;
+          paintDustPuffs(target, cloud, aboveFog, half / extent, half, half);
+          dustLayers.set(key, layer);
         }
-        ctx.restore();
+        ctx.globalAlpha = 1;
+        ctx.drawImage(layer, cxScreen - brScreen, cyScreen - brScreen, brScreen * 2, brScreen * 2);
       }
 
       if (aboveFog) {
+        const warm = cloud.seed % 2 === 0;
         // Exterior-only organic silhouette contour (skips interior lobe seams completely)
         ctx.globalAlpha = 0.28;
         ctx.strokeStyle = warm ? '#dca87c' : '#aaa2ea';
@@ -1786,7 +1838,9 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         for (let i = 0; i < lobes.length; i++) {
           const lobe = lobes[i]!;
           const lrScreen = lobe.radius * zoom;
-          if (lrScreen < 5) continue;
+          if (lrScreen < 5 || !circleIntersectsViewport(
+            sx(lobe.x), sy(lobe.y), lrScreen, width, height, lrScreen * 0.07 + 2,
+          )) continue;
           const phase = ((cloud.seed + i * 53) % 628) * 0.01;
           let drawing = false;
           ctx.beginPath();
@@ -2146,14 +2200,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     // 1. Stars + orbital rings + coronas (drawn under fog so explored/unexplored dim naturally)
     for (let i = 0; i < view.stars.length; i++) {
       const star = view.stars[i]!;
-      const state = opts.revealMap ? 'fov' : fog.classifyPoint(star.pos.x, star.pos.y, view);
-      starFogStates[i] = state;
-
       const x = sx(star.pos.x);
       const y = sy(star.pos.y);
       const r = Math.max(4.5, star.radius * zoom);
       const margin = r * 4.5 + 40;
       if (x < -margin || x > width + margin || y < -margin || y > height + margin) continue;
+      const state = opts.revealMap ? 'fov' : fog.classifyPoint(star.pos.x, star.pos.y, view);
+      starFogStates[i] = state;
 
       // Gravity contour rings when zoomed in (skip for unexplored stars behind shroud)
       if (zoom > 0.14 && state !== 'unexplored') {

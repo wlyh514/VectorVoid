@@ -10,6 +10,7 @@ import type {
 import type { LobbyRoom, LobbyState } from '../kernel/lobbyClient.ts';
 
 export const PANEL_WORKSPACE = { initialWindow: 'resources', secondaryWindow: 'ship' } as const;
+export const DUST_FOCUS = { x: 480, y: -1860 };
 
 export const MENU_STATES = [
   'title',
@@ -705,7 +706,7 @@ export function createMockPlayerView(overrides?: {
     dust_clouds: [
       {
         id: 500,
-        center: { x: 480, y: -1860 },
+        center: DUST_FOCUS,
         bound_radius: 1220,
         seed: 701,
         lobes: [
