@@ -16,7 +16,7 @@ import {
 } from '../ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
 import { createWindowManager } from '../ui/windowManager.ts';
-import { createMockPlayerView, DUST_FOCUS, MOCK_CATALOG, PANEL_WORKSPACE } from './fixtures.ts';
+import { createMockPlayerView, DUST_FOCUS, MOCK_CATALOG, PANEL_WORKSPACE, WIDE_MAP_ZOOMS } from './fixtures.ts';
 import { computeActiveAbilities } from '../abilities.ts';
 import { formatDurationYears } from '../ui/timeFormat.ts';
 
@@ -26,6 +26,7 @@ interface ConsoleStoryArgs {
   secondaryWindow: WindowId | 'none';
   galaxyOverview: boolean;
   dustCloseup: boolean;
+  overviewZoom: number;
   showVectors: boolean;
   showTraces: boolean;
   lowFuel: boolean;
@@ -45,6 +46,7 @@ const meta: Meta<ConsoleStoryArgs> = {
       options: ['none', 'resources', 'ship', 'factory', 'tech', 'nav', 'combat'],
     },
     galaxyOverview: { control: 'boolean' },
+    overviewZoom: { control: 'select', options: [0, ...WIDE_MAP_ZOOMS] },
     showVectors: { control: 'boolean' },
     showTraces: { control: 'boolean' },
     lowFuel: { control: 'boolean' },
@@ -53,6 +55,7 @@ const meta: Meta<ConsoleStoryArgs> = {
   args: {
     panelsHidden: false,
     dustCloseup: false,
+    overviewZoom: 0,
     initialWindow: 'resources',
     secondaryWindow: 'none',
     galaxyOverview: false,
@@ -340,7 +343,10 @@ const meta: Meta<ConsoleStoryArgs> = {
       const ro = new ResizeObserver(() => chart.resize());
       ro.observe(canvas);
       chart.resize();
-      if (args.dustCloseup) {
+      if (args.overviewZoom) {
+        chart.setGalaxyOverview(view.map_half_size);
+        chart.zoomBy(args.overviewZoom / chart.getZoom());
+      } else if (args.dustCloseup) {
         chart.focusWorldPoint(DUST_FOCUS.x, DUST_FOCUS.y);
         chart.stepZoom(1, MOCK_CATALOG.map_half_size);
       } else if (args.galaxyOverview) chart.setGalaxyOverview(MOCK_CATALOG.map_half_size);
@@ -415,6 +421,10 @@ export const MultiWindowWorkspace: Story = {
 
 export const PanelsHidden: Story = {
   args: { ...PANEL_WORKSPACE, panelsHidden: true },
+};
+
+export const WideMap: Story = {
+  args: { initialWindow: 'none', overviewZoom: WIDE_MAP_ZOOMS[1] },
 };
 
 export const DustCloseup: Story = {

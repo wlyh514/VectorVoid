@@ -182,7 +182,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     return c;
   })();
   const backdropCanvas = document.createElement('canvas');
-  const backdropCtx = backdropCanvas.getContext('2d');
+  const backdropCtx = backdropCanvas.getContext('2d', { alpha: false });
   const starSprites = new Map<string, HTMLCanvasElement>();
   const coronas = new Map<StarStyle, HTMLCanvasElement>();
   const iconPaths = new Map<TablerIconName, readonly Path2D[]>();
@@ -434,11 +434,9 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     canvas.height = Math.round(height * dpr);
     ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0);
 
-    // Bake static sky + vignette into a compact aspect-matched backdrop canvas.
-    const maxDim = Math.max(width, height);
-    const scale = maxDim > 960 ? 960 / maxDim : 1;
-    const bw = Math.max(1, Math.round(width * scale));
-    const bh = Math.max(1, Math.round(height * scale));
+    // Scale the static sky once on resize, not on every pan.
+    const bw = canvas.width;
+    const bh = canvas.height;
     backdropCanvas.width = bw;
     backdropCanvas.height = bh;
     if (backdropCtx) {
@@ -793,6 +791,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     traceMemory.reset();
     starSprites.clear();
     dustLayers.clear();
+    overviewLayers.clear();
     lastShipId = -1;
   }
 
@@ -1735,6 +1734,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   // Cloud geometry is fixed for a galaxy. Keep the two translucent passes separate
   // so the live shroud still sits between them, and contours stay pixel-sharp.
   const dustLayers = new Map<number, HTMLCanvasElement>();
+  const overviewLayers = new Map<number, HTMLCanvasElement>();
+  let overviewZoom = 0;
 
   function paintDustPuffs(
     target: CanvasRenderingContext2D,
@@ -1744,17 +1745,17 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     centerX: number,
     centerY: number,
   ): void {
-    const baking = target !== ctx;
+    const screenScale = scale / zoom;
     const warm = cloud.seed % 2 === 0;
     const sprite = warm ? dustLobeWarm : dustLobeCool;
     const altSprite = warm ? dustLobeCool : dustLobeWarm;
     target.globalAlpha = aboveFog ? 0.30 : 0.88;
     for (let i = 0; i < cloud.lobes.length; i++) {
       const lobe = cloud.lobes[i]!;
-      const lr = baking ? lobe.radius * scale : Math.max(8, lobe.radius * scale);
+      const lr = Math.max(8 * screenScale, lobe.radius * scale);
       const x = centerX + (lobe.x - cloud.center.x) * scale;
       const y = centerY + (lobe.y - cloud.center.y) * scale;
-      if (!baking && !puffVisible(x, y, lr)) continue;
+      if (target === ctx && !puffVisible(x, y, lr)) continue;
       const h = ((cloud.seed * 31 + i * 97) >>> 0) % 360;
       const rot = (h * Math.PI) / 180;
       const rx = lr * (1.18 + ((h % 23) / 23) * 0.28);
@@ -1763,7 +1764,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       target.translate(x, y);
       target.rotate(rot);
       target.drawImage(sprite, -rx, -ry, rx * 2, ry * 2);
-      if (!aboveFog && (baking || lr > 14)) {
+      if (!aboveFog && lobe.radius * zoom > 14) {
         target.globalAlpha = 0.32;
         const ox = Math.cos(rot * 1.7) * lr * 0.24;
         const oy = Math.sin(rot * 1.3) * lr * 0.24;
@@ -1784,13 +1785,18 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   function paintDustClouds(view: PlayerView, aboveFog: boolean): void {
     const clouds = view.dust_clouds;
     if (!clouds || clouds.length === 0) return;
+    // During continuous wheel zoom paint directly; cache only once scale settles.
+    const changingZoom = overviewZoom !== zoom;
+    if (changingZoom && aboveFog) {
+      overviewLayers.clear();
+      overviewZoom = zoom;
+    }
     ctx.save();
     for (const cloud of clouds) {
       const cxScreen = sx(cloud.center.x);
       const cyScreen = sy(cloud.center.y);
       // Include the longest rotated puff (stretch < 1.46).
-      const extent = cloud.bound_radius * 1.46;
-      const brScreen = extent * zoom;
+      const brScreen = cloud.bound_radius * 1.46 * zoom;
       if (
         cxScreen + brScreen < -40 ||
         cxScreen - brScreen > width + 40 ||
@@ -1810,21 +1816,24 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         if (puffVisible(sx(lobe.x), sy(lobe.y), Math.max(8, radius))) visible++;
       }
       if (!visible) continue;
-      if (small || visible < 3) {
+      if (visible < 3 || (small && changingZoom)) {
         paintDustPuffs(ctx, cloud, aboveFog, zoom, cxScreen, cyScreen);
       } else {
+        const layers = small ? overviewLayers : dustLayers;
+        // Reserve room for the 8px minimum puff stretched by up to 1.46.
+        const radius = small ? Math.ceil(brScreen + 12) : brScreen;
         const key = cloud.id * 2 + Number(aboveFog);
-        let layer = dustLayers.get(key);
+        let layer = layers.get(key);
         if (!layer) {
           layer = document.createElement('canvas');
-          layer.width = layer.height = 384;
+          layer.width = layer.height = small ? Math.min(384, radius * 2) : 384;
           const target = layer.getContext('2d')!;
           const half = layer.width / 2;
-          paintDustPuffs(target, cloud, aboveFog, half / extent, half, half);
-          dustLayers.set(key, layer);
+          paintDustPuffs(target, cloud, aboveFog, half * zoom / radius, half, half);
+          layers.set(key, layer);
         }
         ctx.globalAlpha = 1;
-        ctx.drawImage(layer, cxScreen - brScreen, cyScreen - brScreen, brScreen * 2, brScreen * 2);
+        ctx.drawImage(layer, cxScreen - radius, cyScreen - radius, radius * 2, radius * 2);
       }
 
       if (aboveFog) {

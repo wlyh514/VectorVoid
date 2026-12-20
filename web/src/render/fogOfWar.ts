@@ -666,7 +666,8 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
   const memory = new FogMemory();
   const explored = makeOffscreen(MASK_SIZE, MASK_SIZE);
   const fog = makeOffscreen(1, 1);
-  const hatchPattern = createUnexploredHatchPattern(fog.ctx);
+  const shroud = makeOffscreen(1, 1);
+  const hatchPattern = createUnexploredHatchPattern(shroud.ctx);
   const softCarveSprite = makeGlow('255,255,255', [
     [0, 1],
     [0.92, 1],
@@ -907,6 +908,17 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     if (fog.canvas.width !== fw || fog.canvas.height !== fh) {
       fog.canvas.width = fw;
       fog.canvas.height = fh;
+      // The uncharted hatch is screen-aligned and independent of camera and intel.
+      shroud.canvas.width = fw;
+      shroud.canvas.height = fh;
+      const base = shroud.ctx;
+      base.setTransform(fw / width, 0, 0, fh / height, 0, 0);
+      base.fillStyle = 'rgba(2, 5, 11, 0.84)';
+      base.fillRect(0, 0, width, height);
+      if (hatchPattern) {
+        base.fillStyle = hatchPattern;
+        base.fillRect(0, 0, width, height);
+      }
       cachedFogValid = false;
     }
 
@@ -930,18 +942,9 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
       const syLocal = (wy: number) => cy + (wy - cameraY) * zoom;
 
       fctx.save();
-      fctx.setTransform(fw / Math.max(1, width), 0, 0, fh / Math.max(1, height), 0, 0);
-      fctx.globalCompositeOperation = 'source-over';
-      fctx.globalAlpha = 1;
-      fctx.clearRect(0, 0, width, height);
-
-      // 1. Unexplored shroud base + subtle tactical uncharted hatch
-      fctx.fillStyle = 'rgba(2, 5, 11, 0.84)';
-      fctx.fillRect(0, 0, width, height);
-      if (hatchPattern) {
-        fctx.fillStyle = hatchPattern;
-        fctx.fillRect(0, 0, width, height);
-      }
+      fctx.globalCompositeOperation = 'copy';
+      fctx.drawImage(shroud.canvas, 0, 0);
+      fctx.setTransform(fw / width, 0, 0, fh / height, 0, 0);
 
       // 2. Carve explored areas (Lv1 travel path + Lv2-revealed star systems) out of unexplored shroud
       fctx.globalCompositeOperation = 'destination-out';
