@@ -11,6 +11,11 @@ pub const BASE_MINERAL_CAP: f64 = 120.0;
 pub const BASE_POP_CAP: f64 = 80.0;
 pub const BASE_MAX_HP: f64 = 180.0;
 pub const BASE_SENSOR_RANGE: f64 = 1250.0;
+/// Lv2 vision multiplier relative to Lv1 sensor range (reveals stars' planets & anomalies).
+pub const LV2_SENSOR_MULTIPLIER: f64 = 2.2;
+/// Cosmic dust directional attenuation multipliers.
+pub const DUST_LV1_VISION_MULT: f64 = 0.1;
+pub const DUST_LV2_VISION_MULT: f64 = 0.4;
 pub const DEFAULT_CRUISE_SPEED: f64 = 104.0;
 pub const MIN_CRUISE_SPEED: f64 = 42.0;
 pub const MAX_CRUISE_SPEED: f64 = 158.0;
@@ -23,6 +28,7 @@ pub enum AiPersonality {
     Nomad,
     Sentinel,
     Fabricator,
+    Opportunist,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +164,7 @@ pub struct ShipEconomy {
     pub inventory: Vec<ModuleItem>,
     pub factory_queue: Vec<BlueprintId>,
     pub factory_progress: f64,
+    pub active_special_project: Option<u32>,
     pub rates: EconomyRates,
 }
 
@@ -486,16 +493,21 @@ impl Default for ShipCombat {
 #[derive(Debug, Clone)]
 pub struct ShipIntel {
     pub sensor_range: f64,
-    /// Memoized planet survey: indexed by Planet.id. Once seen, remembered permanently.
+    pub sensor_range_lv2: f64,
+    /// Memoized star survey (revealed by Lv2 vision or pulsar): indexed by Star.id.
+    pub discovered_stars: Vec<bool>,
+    /// Memoized planet survey: indexed by Planet.id. Once seen in Lv2, remembered permanently.
     pub discovered_planets: Vec<bool>,
     /// Last known positions of enemy ships (for FollowShip fallback).
     pub last_seen_ships: Vec<Option<Vec2>>,
 }
 
 impl ShipIntel {
-    pub fn new(planet_count: usize, ship_count: usize) -> Self {
+    pub fn new(star_count: usize, planet_count: usize, ship_count: usize) -> Self {
         Self {
             sensor_range: BASE_SENSOR_RANGE,
+            sensor_range_lv2: BASE_SENSOR_RANGE * LV2_SENSOR_MULTIPLIER,
+            discovered_stars: vec![false; star_count],
             discovered_planets: vec![false; planet_count],
             last_seen_ships: vec![None; ship_count],
         }

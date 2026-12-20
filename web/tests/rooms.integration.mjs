@@ -263,7 +263,65 @@ try {
   const finalBrowse = await lobby('browser after gameplay disconnects');
   await finalBrowse.expect('rooms', message => !roomEntry(message, roomB.id) && roomEntry(message, roomA.id)?.started,
     'empty live Beta removed without affecting Alpha grace');
-  console.log('PASS: room discovery, ready/start and ticket authorization, isolated matches, recording grace, and disconnect cleanup');
+
+  // Persistent room lifecycle: create without pre-config, adjust config inside room,
+  // keep /lobby open during gameplay, return to room, match ends immediately when all pilots return,
+  // and room survives to launch a 2nd match!
+  const pHost = await lobby('Persistent room host');
+  const pGuest = await lobby('Persistent room guest');
+  pHost.send({ type: 'create', name: 'Persistent Reach', player: 'Host One' });
+  const pRoom0 = await pHost.expect('room');
+  assert.equal(pRoom0.started, false);
+  const updatedCfg = settings('Host One', 8400, { ai_count: 3, gate_count: 2 });
+  pHost.send({ type: 'update_config', config: updatedCfg });
+  const pRoomCfg = await pHost.expect('room', r => r.config.map_half_size === 8400 && r.capacity === 4,
+    'host updated room config inside waiting room');
+  pGuest.send({ type: 'join', id: pRoomCfg.id, player: 'Wing Two', spectator: false });
+  await pGuest.expect('room', r => r.config.map_half_size === 8400);
+  pGuest.send({ type: 'set_role', spectator: true });
+  await pHost.expect('room', r => r.members.some(m => m.name === 'Wing Two' && m.spectator === true));
+  pGuest.send({ type: 'set_role', spectator: false });
+  await pHost.expect('room', r => r.members.some(m => m.name === 'Wing Two' && m.spectator === false));
+  pGuest.send({ type: 'ready', ready: true });
+  await pHost.expect('room', r => r.members.some(m => m.name === 'Wing Two' && m.ready === true));
+
+  pHost.send({ type: 'start' });
+  const [pHostT1, pGuestT1] = await Promise.all([pHost, pGuest].map(ticketOf));
+  // Keep /lobby sockets OPEN while playing!
+  const pHostGame1 = await game('Persistent host match 1', pHostT1, wrongJoin);
+  const pGuestGame1 = await game('Persistent guest match 1', pGuestT1, wrongJoin);
+  const pStart1 = await pHostGame1.until('match 1 started with room config', phase('running'));
+  assert.equal(pStart1.view.map_half_size, 8400);
+
+  // Host gives up to AI and returns to room; match stays live while guest is still playing.
+  pHostGame1.close();
+  pHost.send({ type: 'return_to_room' });
+  const hostBackWhileLive = await pHost.expect('room', r => r.started === true && r.members.some(m => m.id === r.self && !m.in_game),
+    'host returned to live room while guest still plays');
+  assert.equal(hostBackWhileLive.started, true);
+
+  // Guest also returns to room -> match ends immediately and room resets to staging while keeping config!
+  pGuestGame1.close();
+  pGuest.send({ type: 'return_to_room' });
+  const roomReset = await pHost.expect('room', r => r.started === false && r.config.map_half_size === 8400,
+    'match ended immediately once all pilots returned, room survived');
+  assert.equal(roomReset.members.length, 2);
+
+  // Ready up and launch a 2nd match in the exact same persistent room!
+  pGuest.send({ type: 'ready', ready: true });
+  await pHost.expect('room', r => r.members.some(m => m.name === 'Wing Two' && m.ready === true));
+  pHost.send({ type: 'start' });
+  const [pHostT2, pGuestT2] = await Promise.all([pHost, pGuest].map(ticketOf));
+  const pHostGame2 = await game('Persistent host match 2', pHostT2, wrongJoin);
+  const pGuestGame2 = await game('Persistent guest match 2', pGuestT2, wrongJoin);
+  const pStart2 = await pHostGame2.until('match 2 running in persistent room', phase('running'));
+  assert.equal(pStart2.view.map_half_size, 8400);
+  pHostGame2.close();
+  pGuestGame2.close();
+  pHost.close();
+  pGuest.close();
+
+  console.log('PASS: room discovery, ready/start, persistent rooms, in-room config, return-to-room, isolated matches, recording grace, and disconnect cleanup');
 } finally {
   for (const socket of sockets) socket.close();
 }

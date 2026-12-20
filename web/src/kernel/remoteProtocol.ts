@@ -34,6 +34,8 @@ const blueprint = enumCodec<Domain.BlueprintId, Wire.BlueprintId>({
   fabricator: Wire.BlueprintId.FABRICATOR,
   heavy_fabricator: Wire.BlueprintId.HEAVY_FABRICATOR,
   repair_bay: Wire.BlueprintId.REPAIR_BAY,
+  phase_teleporter: Wire.BlueprintId.PHASE_TELEPORTER,
+  singularity_generator: Wire.BlueprintId.SINGULARITY_GENERATOR,
 });
 const tech = enumCodec<Domain.TechId, Wire.TechId>({
   wideband_sensors: Wire.TechId.WIDEBAND_SENSORS,
@@ -50,6 +52,8 @@ const tech = enumCodec<Domain.TechId, Wire.TechId>({
   proximity_mines: Wire.TechId.PROXIMITY_MINES,
   ancient_cipher: Wire.TechId.ANCIENT_CIPHER,
   warp_gate_activation: Wire.TechId.WARP_GATE_ACTIVATION,
+  phase_folding: Wire.TechId.PHASE_FOLDING,
+  singularity_forge: Wire.TechId.SINGULARITY_FORGE,
 });
 const facilityKind = enumCodec<Domain.FacilityKind, Wire.FacilityKind>({
   residential: Wire.FacilityKind.RESIDENTIAL,
@@ -60,6 +64,19 @@ const facilityKind = enumCodec<Domain.FacilityKind, Wire.FacilityKind>({
   storage: Wire.FacilityKind.STORAGE,
   factory: Wire.FacilityKind.FACTORY,
   repair: Wire.FacilityKind.REPAIR,
+  teleporter: Wire.FacilityKind.TELEPORTER,
+  blackhole_generator: Wire.FacilityKind.BLACKHOLE_GENERATOR,
+});
+const specialProjectQueue = enumCodec<Domain.SpecialProjectQueue, Wire.SpecialProjectQueue>({
+  research: Wire.SpecialProjectQueue.RESEARCH,
+  manufacture: Wire.SpecialProjectQueue.MANUFACTURE,
+});
+const specialProjectKind = enumCodec<Domain.SpecialProjectKind, Wire.SpecialProjectKind>({
+  ancient_data_vault: Wire.SpecialProjectKind.ANCIENT_DATA_VAULT,
+  precursor_relic: Wire.SpecialProjectKind.PRECURSOR_RELIC,
+  solar_anomaly: Wire.SpecialProjectKind.SOLAR_ANOMALY,
+  derelict_shipyard: Wire.SpecialProjectKind.DERELICT_SHIPYARD,
+  bio_sanctuary: Wire.SpecialProjectKind.BIO_SANCTUARY,
 });
 const techCategory = enumCodec<Domain.TechCategory, Wire.TechCategory>({
   surveillance: Wire.TechCategory.SURVEILLANCE,
@@ -87,6 +104,7 @@ const projectileKind = enumCodec<Domain.ProjectileKind, Wire.ProjectileKind>({
   artillery: Wire.ProjectileKind.ARTILLERY,
   drone_beam: Wire.ProjectileKind.DRONE_BEAM,
   mine_blast: Wire.ProjectileKind.MINE_BLAST,
+  teleport_blink: Wire.ProjectileKind.TELEPORT_BLINK,
 });
 const navMode = enumCodec<Domain.NavMode, Wire.NavMode>({
   manual: Wire.NavMode.MANUAL,
@@ -122,6 +140,55 @@ function fromBlueprint(b: Wire.BlueprintSpec): Domain.BlueprintSpec {
     ...(b.hullRepair ? {
       hull_repair: { hp_per_worker: b.hullRepair.hpPerWorker, workstations: b.hullRepair.workstations },
     } : {}),
+    ...(b.ability ? {
+      ability: {
+        range: b.ability.range,
+        fuel_cost: b.ability.fuelCost,
+        cooldown: b.ability.cooldown,
+        duration: b.ability.duration,
+      },
+    } : {}),
+  };
+}
+
+function fromSpecialReward({ kind }: Wire.SpecialRewardKind): Domain.SpecialRewardKind {
+  switch (kind.case) {
+    case 'resources':
+      return {
+        kind: 'resources',
+        fuel: kind.value.fuel,
+        biomass: kind.value.biomass,
+        mineral: kind.value.mineral,
+        pop: kind.value.pop,
+      };
+    case 'researchProgress':
+      return { kind: 'research_progress', amount: kind.value.amount };
+    case 'completeTech':
+      return { kind: 'complete_tech', preferred: tech.optional(kind.value.preferred) };
+    case 'grantModule':
+      return { kind: 'grant_module', blueprint: blueprint.decode(kind.value.blueprint) };
+    case 'comboResourcesAndResearch':
+      return {
+        kind: 'combo_resources_and_research',
+        fuel: kind.value.fuel,
+        biomass: kind.value.biomass,
+        mineral: kind.value.mineral,
+        research: kind.value.research,
+      };
+    default:
+      throw new Error('Missing or unsupported special reward kind');
+  }
+}
+
+function fromSpecialProjectSpec(s: Wire.SpecialProjectSpec): Domain.SpecialProjectSpec {
+  return {
+    id: specialProjectKind.decode(s.id),
+    queue: specialProjectQueue.decode(s.queue),
+    work_required: s.workRequired,
+    loot: s.loot.map((entry) => ({
+      probability: entry.probability,
+      reward: fromSpecialReward(required(entry.reward, 'loot reward')),
+    })),
   };
 }
 
@@ -141,6 +208,7 @@ export function fromCatalog(c: Wire.StaticCatalog): Domain.StaticCatalog {
     map_half_size: c.mapHalfSize, facility_slots: c.facilitySlots, gate_activate_time: c.gateActivateTime,
     gate_dock_radius: c.gateDockRadius, gate_extract_radius: c.gateExtractRadius,
     blueprints: c.blueprints.map(fromBlueprint), techs: c.techs.map(fromTech),
+    special_projects: c.specialProjects.map(fromSpecialProjectSpec),
   };
 }
 
@@ -210,6 +278,13 @@ function fromGameEvent({ kind, time }: Wire.GameEvent): Domain.GameEvent {
     case 'lootSalvaged': return { kind: 'loot_salvaged', time, blueprint: blueprint.decode(kind.value.blueprint) };
     case 'underAttack': return { kind: 'under_attack', time, attacker_name: kind.value.attackerName, weapon: projectileKind.decode(kind.value.weapon) };
     case 'wallWarning': return { kind: 'wall_warning', time };
+    case 'specialProjectCompleted':
+      return {
+        kind: 'special_project_completed',
+        time,
+        project_kind: specialProjectKind.decode(kind.value.projectKind),
+        reward: fromSpecialReward(required(kind.value.reward, 'special project reward')),
+      };
     default: throw new Error('Missing or unsupported game event kind');
   }
 }
@@ -246,11 +321,12 @@ function fromOwnShip(s: Wire.OwnShipView): Domain.OwnShipView {
     drive_penalty: fromVec(required(s.drivePenalty, 'ship drive penalty')),
     net_accel: fromVec(required(s.netAccel, 'ship net acceleration')),
     alive: s.alive, extracted: s.extracted, death_reason: deathReason.optional(s.deathReason), hp: s.hp, max_hp: s.maxHp,
-    taking_wall_damage: s.takingWallDamage, sensor_range: s.sensorRange,
+    taking_wall_damage: s.takingWallDamage, sensor_range: s.sensorRange, sensor_range_lv2: s.sensorRangeLv2,
     resources: fromResources(required(s.resources, 'ship resources')), caps: fromResources(required(s.caps, 'ship resource caps')),
     population: s.population, max_population: s.maxPopulation, active_ratio: s.activeRatio, biomass_depleted: s.biomassDepleted,
     slots: s.slots.map(fromSlot), weapon_cooldowns: s.weaponCooldowns, inventory: s.inventory.map(fromModule),
     factory_queue: s.factoryQueue.map(blueprint.decode), factory_progress: s.factoryProgress,
+    active_special_project: s.activeSpecialProject ?? null,
     rates: fromRates(required(s.rates, 'ship economy rates')), completed_tech_mask: s.completedTechMask,
     tech_progress: s.techProgress, active_projects: s.activeProjects.map(tech.decode),
     max_research_projects: s.maxResearchProjects, nav_mode: navMode.decode(s.navMode), cruise_speed: s.cruiseSpeed,
@@ -272,6 +348,7 @@ function applyOwnShip(s: Domain.OwnShipView, p: Wire.OwnShipPatch): Domain.OwnSh
     death_reason: p.deathReason ? deathReason.optional(p.deathReason.value) : s.death_reason,
     hp: p.hp ?? s.hp, max_hp: p.maxHp ?? s.max_hp,
     taking_wall_damage: p.takingWallDamage ?? s.taking_wall_damage, sensor_range: p.sensorRange ?? s.sensor_range,
+    sensor_range_lv2: p.sensorRangeLv2 ?? s.sensor_range_lv2,
     resources: p.resources ? fromResources(p.resources) : s.resources,
     caps: p.caps ? fromResources(p.caps) : s.caps,
     population: p.population ?? s.population, max_population: p.maxPopulation ?? s.max_population,
@@ -281,6 +358,7 @@ function applyOwnShip(s: Domain.OwnShipView, p: Wire.OwnShipPatch): Domain.OwnSh
     inventory: p.inventory ? p.inventory.items.map(fromModule) : s.inventory,
     factory_queue: p.factoryQueue ? p.factoryQueue.items.map(blueprint.decode) : s.factory_queue,
     factory_progress: p.factoryProgress ?? s.factory_progress,
+    active_special_project: p.activeSpecialProject ? p.activeSpecialProject.value ?? null : s.active_special_project,
     rates: p.rates ? fromRates(p.rates) : s.rates,
     completed_tech_mask: p.completedTechMask ?? s.completed_tech_mask,
     tech_progress: p.techProgress?.items ?? s.tech_progress,
@@ -362,6 +440,44 @@ function fromDebris(d: Wire.DebrisView): Domain.DebrisView {
   };
 }
 
+function fromBlackhole(b: Wire.MiniBlackholeView): Domain.MiniBlackholeView {
+  return {
+    id: b.id, owner: b.owner, is_friendly: b.isFriendly,
+    pos: fromVec(required(b.pos, 'blackhole position')),
+    radius: b.radius, remaining: b.remaining, max_lifetime: b.maxLifetime,
+  };
+}
+
+function fromProjectHost({ kind }: Wire.ProjectHost): Domain.ProjectHost {
+  switch (kind.case) {
+    case 'starId': return { kind: 'star', star_id: kind.value };
+    case 'planetId': return { kind: 'planet', planet_id: kind.value };
+    default: throw new Error('Missing or unsupported project host');
+  }
+}
+
+function fromSpecialProject(sp: Wire.SpecialProjectView): Domain.SpecialProjectView {
+  return {
+    id: sp.id,
+    kind: specialProjectKind.decode(sp.kind),
+    host: fromProjectHost(required(sp.host, 'project host')),
+    progress: sp.progress,
+    work_required: sp.workRequired,
+    active: sp.active,
+    can_work: sp.canWork,
+  };
+}
+
+function fromDustCloud(d: Wire.DustCloud): Domain.DustCloud {
+  return {
+    id: d.id,
+    center: fromVec(required(d.center, 'dust cloud center')),
+    bound_radius: d.boundRadius,
+    lobes: d.lobes.map((l) => ({ x: l.x, y: l.y, radius: l.radius })),
+    seed: d.seed,
+  };
+}
+
 function fromRoutePreview(r: Wire.RoutePreview): Domain.RoutePreview {
   return {
     points: r.points, estimated_time: r.estimatedTime, estimated_fuel_cost: r.estimatedFuelCost,
@@ -379,8 +495,11 @@ export function fromPlayerView(v: Wire.PlayerView): Domain.PlayerView {
     map_half_size: v.mapHalfSize, match_state: fromMatchState(required(v.matchState, 'match state')),
     walls: fromWalls(required(v.walls, 'death walls')), self_ship: fromOwnShip(required(v.selfShip, 'own ship')),
     stars: v.stars.map(fromStar), planets: v.planets.map(fromPlanet), gates: v.gates.map(fromGate),
-    contacts: v.contacts.map(fromContact), mines: v.mines.map(fromMine), tracers: v.tracers.map(fromTracer),
-    debris: v.debris.map(fromDebris), route_preview: fromRoutePreview(required(v.routePreview, 'route preview')),
+    contacts: v.contacts.map(fromContact), mines: v.mines.map(fromMine), blackholes: v.blackholes.map(fromBlackhole),
+    tracers: v.tracers.map(fromTracer), debris: v.debris.map(fromDebris),
+    special_projects: v.specialProjects.map(fromSpecialProject),
+    dust_clouds: v.dustClouds.map(fromDustCloud),
+    route_preview: fromRoutePreview(required(v.routePreview, 'route preview')),
     events: v.events.map(fromGameEvent), civs: v.civs.map(fromCiv),
   };
 }
@@ -420,8 +539,13 @@ export function applyViewPatch(v: Domain.PlayerView, p: Wire.ViewPatch): Domain.
     walls: p.walls ? fromWalls(p.walls) : v.walls, self_ship: p.selfShip ? applyOwnShip(v.self_ship, p.selfShip) : v.self_ship,
     stars: applyEntities(v.stars, p.stars, fromStar), planets: applyEntities(v.planets, p.planets, fromPlanet, applyPlanet),
     gates: applyEntities(v.gates, p.gates, fromGate), contacts: applyEntities(v.contacts, p.contacts, fromContact, applyContact),
-    mines: applyEntities(v.mines, p.mines, fromMine), tracers: applyEntities(v.tracers, p.tracers, fromTracer),
-    debris: applyEntities(v.debris, p.debris, fromDebris), route_preview: p.routePreview ? fromRoutePreview(p.routePreview) : v.route_preview,
+    mines: applyEntities(v.mines, p.mines, fromMine),
+    blackholes: applyEntities(v.blackholes, p.blackholes, fromBlackhole),
+    tracers: applyEntities(v.tracers, p.tracers, fromTracer),
+    debris: applyEntities(v.debris, p.debris, fromDebris),
+    special_projects: applyEntities(v.special_projects, p.specialProjects, fromSpecialProject),
+    dust_clouds: applyEntities(v.dust_clouds, p.dustClouds, fromDustCloud),
+    route_preview: p.routePreview ? fromRoutePreview(p.routePreview) : v.route_preview,
     events: p.events ? p.events.items.map(fromGameEvent) : v.events, civs: applyEntities(v.civs, p.civs, fromCiv),
   };
 }
@@ -458,6 +582,10 @@ export function toCommand(c: Domain.Command): MessageInitShape<typeof Wire.Comma
       return { action: { case: 'setTargetShip', value: c.target_id === null ? {} : { targetId: c.target_id } } };
     case 'set_auto_engage': return { action: { case: 'setAutoEngage', value: { enabled: c.enabled } } };
     case 'deploy_mine': return { action: { case: 'deployMine', value: { dirX: c.dir_x, dirY: c.dir_y } } };
+    case 'teleport': return { action: { case: 'teleport', value: { x: c.x, y: c.y } } };
+    case 'spawn_blackhole': return { action: { case: 'spawnBlackhole', value: { x: c.x, y: c.y } } };
+    case 'start_special_project': return { action: { case: 'startSpecialProject', value: { projectId: c.project_id } } };
+    case 'cancel_special_project': return { action: { case: 'cancelSpecialProject', value: {} } };
     case 'set_paused': return { action: { case: 'setPaused', value: { paused: c.paused } } };
     case 'set_game_speed': return { action: { case: 'setGameSpeed', value: { speed: c.speed } } };
   }

@@ -193,7 +193,15 @@ async fn handle_socket(mut socket: WebSocket, state: Shared, ticket: Option<Stri
         serve_peer(socket, &admission.game, &state.metrics, admission.id).await;
     }
     if let Some(room) = admission.room {
-        state.lobby.lock().await.leave(Membership { room, member: admission.id }).await;
+        state
+            .lobby
+            .lock()
+            .await
+            .on_gameplay_disconnect(Membership {
+                room,
+                member: admission.id,
+            })
+            .await;
     } else {
         admission.game.leave_direct(admission.id).await;
     }

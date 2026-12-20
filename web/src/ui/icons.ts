@@ -272,6 +272,10 @@ export function facilityIconName(kind: FacilityKind): TablerIconName {
       return 'tool';
     case 'repair':
       return 'shield-half';
+    case 'teleporter':
+      return 'sparkles';
+    case 'blackhole_generator':
+      return 'atom-2';
   }
 }
 
@@ -325,5 +329,7 @@ export function eventIconName(kind: GameEvent['kind']): TablerIconName {
       return 'bolt';
     case 'wall_warning':
       return 'barrier-block';
+    case 'special_project_completed':
+      return 'flask-2';
   }
 }

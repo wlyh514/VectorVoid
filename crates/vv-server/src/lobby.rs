@@ -35,27 +35,58 @@ pub(crate) struct Membership {
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Request {
     List,
-    Create { name: String, player: String, capacity: usize, config: MatchConfig },
-    Join { id: String, player: String, spectator: bool },
-    Ready { ready: bool },
+    Create {
+        name: String,
+        player: String,
+        #[serde(default)]
+        capacity: Option<usize>,
+        #[serde(default)]
+        config: Option<MatchConfig>,
+    },
+    Join {
+        id: String,
+        player: String,
+        spectator: bool,
+    },
+    UpdateConfig {
+        config: MatchConfig,
+    },
+    SetRole {
+        spectator: bool,
+    },
+    Ready {
+        ready: bool,
+    },
     Start,
+    ReturnToRoom,
+    SpectateMatch,
     Leave,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Reply<'a> {
-    Rooms { rooms: Vec<RoomSummary<'a>> },
+    Rooms {
+        rooms: Vec<RoomSummary<'a>>,
+    },
     Room {
         id: &'a str,
         name: &'a str,
         #[serde(rename = "self")]
         member: &'a str,
         host: &'a str,
+        capacity: usize,
+        started: bool,
+        config: &'a MatchConfig,
         members: &'a [MemberSummary<'a>],
     },
-    Started { ticket: String },
-    Error { message: &'a str },
+    Started {
+        ticket: String,
+        spectator: bool,
+    },
+    Error {
+        message: &'a str,
+    },
 }
 
 #[derive(Serialize)]
@@ -73,6 +104,7 @@ struct MemberSummary<'a> {
     name: &'a str,
     ready: bool,
     spectator: bool,
+    in_game: bool,
 }
 
 struct Client {
@@ -83,7 +115,11 @@ struct Client {
 impl Client {
     fn send(&mut self, message: Message) {
         // Disconnect slow consumers rather than dropping room transitions or queuing without bound.
-        if self.updates.as_ref().is_some_and(|updates| updates.try_send(message).is_err()) {
+        if self
+            .updates
+            .as_ref()
+            .is_some_and(|updates| updates.try_send(message).is_err())
+        {
             self.updates = None;
         }
     }
@@ -99,7 +135,11 @@ impl Reservation {
     fn new(seat: Option<ShipId>) -> Result<Self, &'static str> {
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).map_err(|_| "Could not issue gameplay ticket")?;
-        Ok(Self { secret: u128::from_be_bytes(bytes), expires: Instant::now() + TICKET_LIFETIME, seat })
+        Ok(Self {
+            secret: u128::from_be_bytes(bytes),
+            expires: Instant::now() + TICKET_LIFETIME,
+            seat,
+        })
     }
 
     fn ticket(&self, Membership { room, member }: Membership) -> String {
@@ -121,9 +161,15 @@ impl Reservation {
 }
 
 enum MemberState {
-    Waiting,
+    InRoom,
     Reserved(Reservation),
     Playing,
+}
+
+impl MemberState {
+    fn in_game(&self) -> bool {
+        !matches!(self, Self::InRoom)
+    }
 }
 
 struct Member {
@@ -136,18 +182,25 @@ struct Member {
 
 impl Member {
     fn waiting(client: ClientId, name: String, spectator: bool) -> Self {
-        Self { client, name, ready: false, spectator, state: MemberState::Waiting }
+        Self {
+            client,
+            name,
+            ready: false,
+            spectator,
+            state: MemberState::InRoom,
+        }
     }
 }
 
 enum Phase {
-    Waiting(MatchConfig),
+    Waiting,
     Started(Arc<GameSession>),
 }
 
 struct Room {
     name: String,
     capacity: usize,
+    config: MatchConfig,
     host: Option<PeerId>,
     members: BTreeMap<PeerId, Member>,
     phase: Phase,
@@ -159,14 +212,45 @@ impl Room {
     }
 
     fn players(&self) -> usize {
-        self.members.values().filter(|member| !member.spectator).count()
+        self.members
+            .values()
+            .filter(|member| !member.spectator)
+            .count()
+    }
+
+    fn spectators(&self) -> usize {
+        self.members
+            .values()
+            .filter(|member| member.spectator)
+            .count()
     }
 
     fn next_host(&self) -> Option<PeerId> {
         let mut pilots = self.members.iter().filter(|(_, member)| !member.spectator);
-        pilots.clone().find(|(_, member)| matches!(member.state, MemberState::Playing))
+        pilots
+            .clone()
+            .find(|(_, member)| matches!(member.state, MemberState::Playing))
             .or_else(|| pilots.next())
+            .or_else(|| self.members.iter().next())
             .map(|(&id, _)| id)
+    }
+
+    /// True when a started match has no active players remaining in gameplay
+    /// (every pilot has extracted/died/given up and returned to the room, or for
+    /// a spectator-only room every member has returned to the room).
+    fn all_players_returned_to_room(&self) -> bool {
+        if !self.started() {
+            return false;
+        }
+        let has_pilots = self.members.values().any(|m| !m.spectator);
+        if has_pilots {
+            !self
+                .members
+                .values()
+                .any(|m| !m.spectator && m.state.in_game())
+        } else {
+            !self.members.values().any(|m| m.state.in_game())
+        }
     }
 }
 
@@ -179,7 +263,10 @@ pub(crate) struct Lobby {
 impl Lobby {
     fn connect(&mut self, id: ClientId, updates: mpsc::Sender<Message>) {
         let initial = self.room_list();
-        let mut client = Client { updates: Some(updates), membership: None };
+        let mut client = Client {
+            updates: Some(updates),
+            membership: None,
+        };
         client.send(initial);
         self.clients.insert(id, client);
     }
@@ -188,9 +275,14 @@ impl Lobby {
         let Some(membership) = self.clients.remove(&id).and_then(|client| client.membership) else {
             return;
         };
-        // Once started, a lobby socket can close as the client switches to gameplay. Its
-        // reservation or gameplay connection still owns the membership until it goes away.
-        if self.rooms.get(&membership.room).is_some_and(|room| !room.started()) {
+        // If the member is currently in gameplay (Playing/Reserved), keep their membership
+        // alive until the gameplay socket ends; otherwise remove them from the room now.
+        let still_in_game = self
+            .rooms
+            .get(&membership.room)
+            .and_then(|room| room.members.get(&membership.member))
+            .is_some_and(|member| member.state.in_game());
+        if !still_in_game {
             self.leave(membership).await;
         }
     }
@@ -205,16 +297,34 @@ impl Lobby {
         self.broadcast_rooms();
     }
 
-    async fn request(&mut self, state: &Shared, client: ClientId, request: Request) -> Result<(), &'static str> {
+    async fn request(
+        &mut self,
+        state: &Shared,
+        client: ClientId,
+        request: Request,
+    ) -> Result<(), &'static str> {
         match request {
             Request::List => {
                 let list = self.room_list();
                 self.clients.get_mut(&client).unwrap().send(list);
             }
-            Request::Create { name, player, capacity, config } => self.create(state, client, name, player, capacity, config)?,
-            Request::Join { id, player, spectator } => self.join(state, client, &id, player, spectator)?,
+            Request::Create {
+                name,
+                player,
+                capacity,
+                config,
+            } => self.create(state, client, name, player, capacity, config)?,
+            Request::Join {
+                id,
+                player,
+                spectator,
+            } => self.join(state, client, &id, player, spectator)?,
+            Request::UpdateConfig { config } => self.update_config(client, config)?,
+            Request::SetRole { spectator } => self.set_role(client, spectator)?,
             Request::Ready { ready } => self.ready(client, ready)?,
             Request::Start => self.start(state, client)?,
+            Request::ReturnToRoom => self.return_to_room(client).await?,
+            Request::SpectateMatch => self.spectate_match(client)?,
             Request::Leave => self.leave(self.membership(client)?).await,
         }
         Ok(())
@@ -226,29 +336,91 @@ impl Lobby {
         client: ClientId,
         name: String,
         player: String,
-        capacity: usize,
-        mut config: MatchConfig,
+        capacity: Option<usize>,
+        config: Option<MatchConfig>,
     ) -> Result<(), &'static str> {
         if self.clients[&client].membership.is_some() {
             return Err("Leave your current room first");
         }
         let name = checked_name(name)?;
         let player = checked_name(player)?;
+        let mut config = config.unwrap_or_default();
         config.player_name = player.clone();
-        if !config.is_valid() || config.ai_count.checked_add(1) != Some(capacity) {
+        let resolved_capacity = capacity.unwrap_or(config.ai_count.saturating_add(1));
+        if !config.is_valid() || config.ai_count.checked_add(1) != Some(resolved_capacity) {
             return Err("Invalid match configuration or room capacity");
         }
         let id = state.allocate_id();
         let mut host = Member::waiting(client, player, false);
         host.ready = true;
-        self.rooms.insert(id, Room {
-            name,
-            capacity,
-            host: Some(id),
-            members: BTreeMap::from([(id, host)]),
-            phase: Phase::Waiting(config),
-        });
+        self.rooms.insert(
+            id,
+            Room {
+                name,
+                capacity: resolved_capacity,
+                config,
+                host: Some(id),
+                members: BTreeMap::from([(id, host)]),
+                phase: Phase::Waiting,
+            },
+        );
         self.enter(client, Membership { room: id, member: id });
+        Ok(())
+    }
+
+    fn update_config(
+        &mut self,
+        client: ClientId,
+        mut config: MatchConfig,
+    ) -> Result<(), &'static str> {
+        let Membership { room: id, member } = self.membership(client)?;
+        let room = self.rooms.get_mut(&id).ok_or("Room not found")?;
+        if room.started() {
+            return Err("Cannot change configuration while match is running");
+        }
+        if room.host != Some(member) {
+            return Err("Only the host can update match configuration");
+        }
+        if !config.is_valid() {
+            return Err("Invalid match configuration");
+        }
+        let new_capacity = config.ai_count.saturating_add(1);
+        if new_capacity < room.players() {
+            return Err("Pilot capacity cannot be less than joined pilots");
+        }
+        if let Some(host_member) = room.members.get(&member) {
+            config.player_name = host_member.name.clone();
+        }
+        room.config = config;
+        room.capacity = new_capacity;
+        self.send_room(id);
+        self.broadcast_rooms();
+        Ok(())
+    }
+
+    fn set_role(&mut self, client: ClientId, spectator: bool) -> Result<(), &'static str> {
+        let Membership { room: id, member } = self.membership(client)?;
+        let room = self.rooms.get_mut(&id).ok_or("Room not found")?;
+        if room.started() {
+            return Err("Cannot change role while match is running");
+        }
+        let currently_spectator = room.members[&member].spectator;
+        if currently_spectator == spectator {
+            return Ok(());
+        }
+        if spectator {
+            if room.spectators() >= MAX_SPECTATORS {
+                return Err("Spectator limit reached");
+            }
+        } else if room.players() >= room.capacity {
+            return Err("Room full");
+        }
+        let is_host = room.host == Some(member);
+        let entry = room.members.get_mut(&member).unwrap();
+        entry.spectator = spectator;
+        entry.ready = !spectator && is_host;
+        self.send_room(id);
+        self.broadcast_rooms();
         Ok(())
     }
 
@@ -267,7 +439,7 @@ impl Lobby {
         let id = id.parse().map_err(|_| "Room not found")?;
         let room = self.rooms.get_mut(&id).ok_or("Room not found")?;
         if spectator {
-            if room.members.len() - room.players() >= MAX_SPECTATORS {
+            if room.spectators() >= MAX_SPECTATORS {
                 return Err("Spectator limit reached");
             }
         } else if room.started() {
@@ -289,7 +461,13 @@ impl Lobby {
         room.members.insert(member, waiting);
         self.enter(client, membership);
         if let Some(ticket) = ticket {
-            self.send(client, Reply::Started { ticket });
+            self.send(
+                client,
+                Reply::Started {
+                    ticket,
+                    spectator: true,
+                },
+            );
         }
         Ok(())
     }
@@ -313,7 +491,10 @@ impl Lobby {
     }
 
     fn start(&mut self, state: &Shared, client: ClientId) -> Result<(), &'static str> {
-        let Membership { room: id, member: host } = self.membership(client)?;
+        let Membership {
+            room: id,
+            member: host,
+        } = self.membership(client)?;
         let room = &self.rooms[&id];
         if room.started() {
             return Err("Match already started");
@@ -321,51 +502,103 @@ impl Lobby {
         if room.host != Some(host) {
             return Err("Only the host can start the match");
         }
-        if room.members.values().any(|member| !member.spectator && !member.ready) {
+        if room
+            .members
+            .values()
+            .any(|member| !member.spectator && !member.ready)
+        {
             return Err("All pilots must be ready");
         }
-        let mut next_guest_seat: ShipId = 1;
+        let host_is_pilot = !room.members[&host].spectator;
+        let mut next_seat: ShipId = if host_is_pilot { 1 } else { 0 };
         let mut reservations = Vec::with_capacity(room.members.len());
+        let mut seat0_name: Option<String> = None;
         for (&member, entry) in &room.members {
             let seat = if entry.spectator {
                 None
             } else if member == host {
+                seat0_name = Some(entry.name.clone());
                 Some(0)
             } else {
-                let seat = next_guest_seat;
-                next_guest_seat += 1;
+                let seat = next_seat;
+                if seat == 0 {
+                    seat0_name = Some(entry.name.clone());
+                }
+                next_seat += 1;
                 Some(seat)
             };
-            reservations.push((member, Reservation::new(seat)?));
+            reservations.push((member, entry.spectator, Reservation::new(seat)?));
         }
-        let mut room = self.rooms.remove(&id).unwrap();
-        let Phase::Waiting(mut config) = room.phase else { unreachable!() };
-        // A waiting-room host may have left; the successor gets the starting ship and identity.
-        config.player_name.clone_from(&room.members[&host].name);
+
+        let room = self.rooms.get_mut(&id).unwrap();
+        let mut config = room.config.clone();
+        if let Some(name) = seat0_name {
+            config.player_name = name;
+        }
         let game = Arc::new(GameSession::new(Some(Match::new_room(id, config, host))));
-        for (member, reservation) in reservations {
+        for (member, _, reservation) in reservations {
             room.members.get_mut(&member).unwrap().state = MemberState::Reserved(reservation);
         }
         room.phase = Phase::Started(Arc::clone(&game));
-        self.rooms.insert(id, room);
+
+        self.send_room(id);
         self.broadcast_rooms();
-        for (&member, entry) in &self.rooms[&id].members {
-            if let (MemberState::Reserved(reservation), Some(client)) =
-                (&entry.state, self.clients.get_mut(&entry.client))
-            {
-                client.send(encode(Reply::Started {
-                    ticket: reservation.ticket(Membership { room: id, member }),
-                }));
-            }
+
+        let tickets: Vec<(ClientId, String, bool)> = self.rooms[&id]
+            .members
+            .iter()
+            .filter_map(|(&member, entry)| match &entry.state {
+                MemberState::Reserved(reservation) => Some((
+                    entry.client,
+                    reservation.ticket(Membership { room: id, member }),
+                    entry.spectator,
+                )),
+                _ => None,
+            })
+            .collect();
+        for (cid, ticket, spectator) in tickets {
+            self.send(cid, Reply::Started { ticket, spectator });
         }
+
         let state = Arc::clone(state);
+        let game_ref = Arc::clone(&game);
         tokio::spawn(async move {
-            game.run_clock(&state.metrics, false).await;
+            game_ref.run_clock(&state.metrics, false).await;
             let mut lobby = state.lobby.lock().await;
-            if lobby.remove_room(id) {
-                lobby.broadcast_rooms();
-            }
+            lobby.on_match_clock_finished(id, &game_ref);
         });
+        Ok(())
+    }
+
+    /// Player returns to the persistent room after extraction/death or voluntarily giving up
+    /// their ship to AI. If all players have now returned to the room, ends the match immediately.
+    async fn return_to_room(&mut self, client: ClientId) -> Result<(), &'static str> {
+        let membership = self.membership(client)?;
+        self.transition_member_to_room(membership).await;
+        Ok(())
+    }
+
+    fn spectate_match(&mut self, client: ClientId) -> Result<(), &'static str> {
+        let membership @ Membership { room: id, member } = self.membership(client)?;
+        let room = self.rooms.get_mut(&id).ok_or("Room not found")?;
+        if !room.started() {
+            return Err("No match is currently running");
+        }
+        let entry = room.members.get_mut(&member).ok_or("Not in room")?;
+        if entry.state.in_game() {
+            return Err("Already connected to match");
+        }
+        let reservation = Reservation::new(None)?;
+        let ticket = reservation.ticket(membership);
+        entry.state = MemberState::Reserved(reservation);
+        self.send_room(id);
+        self.send(
+            client,
+            Reply::Started {
+                ticket,
+                spectator: true,
+            },
+        );
         Ok(())
     }
 
@@ -373,23 +606,144 @@ impl Lobby {
         const INVALID: &str = "Invalid or expired gameplay ticket";
         let (Membership { room, member }, secret) = Reservation::parse(ticket).ok_or(INVALID)?;
         let entry = self.rooms.get_mut(&room).ok_or(INVALID)?;
-        let Phase::Started(session) = &entry.phase else { return Err(INVALID) };
+        let Phase::Started(session) = &entry.phase else {
+            return Err(INVALID);
+        };
         let entry = entry.members.get_mut(&member).ok_or(INVALID)?;
-        let MemberState::Reserved(reservation) = &entry.state else { return Err(INVALID) };
+        let MemberState::Reserved(reservation) = &entry.state else {
+            return Err(INVALID);
+        };
         if reservation.secret != secret || reservation.expires <= Instant::now() {
             return Err(INVALID);
         }
         let mut slot = session.game.lock().await;
         GameSession::expire(&mut slot);
         let game = slot.as_mut().ok_or(INVALID)?;
-        let identity = reservation.seat.filter(|&seat| seat != 0).map(|_| (entry.name.clone(), color));
+        let identity = reservation
+            .seat
+            .filter(|&seat| seat != 0)
+            .map(|_| (entry.name.clone(), color));
         let was_empty = game.client_count() == 0;
         let (ship, host) = game.join_room(member, reservation.seat, identity);
         entry.state = MemberState::Playing;
         if was_empty {
             session.changed.notify_one();
         }
-        Ok(Admission { id: member, room: Some(room), game: Arc::clone(session), ship, host })
+        Ok(Admission {
+            id: member,
+            room: Some(room),
+            game: Arc::clone(session),
+            ship,
+            host,
+        })
+    }
+
+    /// Called when a gameplay `/ws` connection closes.
+    /// If the member's `/lobby` socket is still connected, they stay in the persistent room
+    /// (handing their ship to AI if alive); otherwise they are removed completely.
+    pub async fn on_gameplay_disconnect(&mut self, membership: Membership) {
+        let lobby_connected = self
+            .rooms
+            .get(&membership.room)
+            .and_then(|room| room.members.get(&membership.member))
+            .is_some_and(|entry| self.clients.contains_key(&entry.client));
+        if lobby_connected {
+            self.transition_member_to_room(membership).await;
+        } else {
+            self.leave(membership).await;
+        }
+    }
+
+    async fn transition_member_to_room(&mut self, membership: Membership) {
+        let Membership { room: id, member } = membership;
+        let session_opt = {
+            let Some(room) = self.rooms.get_mut(&id) else {
+                return;
+            };
+            let Some(entry) = room.members.get_mut(&member) else {
+                return;
+            };
+            entry.state = MemberState::InRoom;
+            entry.ready = !entry.spectator && room.host == Some(member);
+            match &room.phase {
+                Phase::Started(session) => Some(Arc::clone(session)),
+                Phase::Waiting => None,
+            }
+        };
+
+        if let Some(session) = session_opt {
+            {
+                let mut slot = session.game.lock().await;
+                if let Some(game) = slot.as_mut() {
+                    game.leave(member);
+                }
+            }
+            let end_now = self
+                .rooms
+                .get(&id)
+                .is_some_and(Room::all_players_returned_to_room);
+            if end_now {
+                // Every pilot has extracted/died/given up and returned to the room: end match immediately!
+                {
+                    let mut slot = session.game.lock().await;
+                    *slot = None;
+                }
+                session.changed.notify_one();
+                self.reset_room_to_waiting(id);
+            } else {
+                session.changed.notify_one();
+                if self.rooms.contains_key(&id) {
+                    self.send_room(id);
+                }
+            }
+        } else if self.rooms.contains_key(&id) {
+            self.send_room(id);
+        }
+    }
+
+    fn reset_room_to_waiting(&mut self, id: RoomId) {
+        let Some(room) = self.rooms.get_mut(&id) else {
+            return;
+        };
+        room.phase = Phase::Waiting;
+        // Drop any disconnected members whose lobby sockets already closed.
+        let connected_clients = &self.clients;
+        room.members
+            .retain(|_, entry| connected_clients.contains_key(&entry.client));
+        if room.members.is_empty() {
+            self.rooms.remove(&id);
+            self.broadcast_rooms();
+            return;
+        }
+        if room.host.is_none_or(|h| !room.members.contains_key(&h)) {
+            room.host = room.next_host();
+        }
+        let host = room.host;
+        for (&mid, entry) in &mut room.members {
+            entry.state = MemberState::InRoom;
+            entry.ready = !entry.spectator && host == Some(mid);
+        }
+        self.send_room(id);
+        self.broadcast_rooms();
+    }
+
+    fn on_match_clock_finished(&mut self, id: RoomId, finished_session: &Arc<GameSession>) {
+        let same_session = self.rooms.get(&id).is_some_and(|room| match &room.phase {
+            Phase::Started(current) => Arc::ptr_eq(current, finished_session),
+            Phase::Waiting => false,
+        });
+        if !same_session {
+            return;
+        }
+        let any_lobby_connected = self.rooms[&id]
+            .members
+            .values()
+            .any(|entry| self.clients.contains_key(&entry.client));
+        if any_lobby_connected {
+            self.reset_room_to_waiting(id);
+        } else if self.remove_room(id) {
+            self.broadcast_rooms();
+        }
     }
 
     pub async fn leave(&mut self, membership: Membership) {
@@ -403,57 +757,82 @@ impl Lobby {
 
     async fn remove_member(&mut self, membership: Membership) -> bool {
         let Membership { room: id, member } = membership;
-        let Some(room) = self.rooms.get_mut(&id) else { return false };
-        let Some(entry) = room.members.remove(&member) else { return false };
+        let Some(room) = self.rooms.get_mut(&id) else {
+            return false;
+        };
+        let Some(entry) = room.members.remove(&member) else {
+            return false;
+        };
         clear_membership(&mut self.clients, entry.client, membership);
         let host_changed = room.host == Some(member);
         if host_changed {
             room.host = room.next_host();
             if let Some(host) = room.host {
-                room.members.get_mut(&host).unwrap().ready = true;
+                let h = room.members.get_mut(&host).unwrap();
+                if !h.spectator {
+                    h.ready = true;
+                }
             }
         }
-        let remove = match &room.phase {
-            Phase::Waiting(_) => room.host.is_none(),
-            Phase::Started(session) => {
-                let mut slot = session.game.lock().await;
-                if let Some(game) = slot.as_mut() {
-                    game.leave(member);
-                    if host_changed {
-                        game.set_room_host(room.host);
-                    }
-                    if room.members.is_empty() && game.terminal.is_none() {
-                        *slot = None;
-                    }
-                }
-                if slot.as_ref().is_none_or(|game| game.client_count() == 0) {
-                    session.changed.notify_one();
-                }
-                slot.is_none()
-            }
+        let empty = room.members.is_empty();
+        let all_returned = !empty && room.all_players_returned_to_room();
+        let session_opt = match &room.phase {
+            Phase::Waiting => None,
+            Phase::Started(session) => Some(Arc::clone(session)),
         };
-        if remove {
+
+        if let Some(session) = session_opt {
+            let mut slot = session.game.lock().await;
+            if let Some(game) = slot.as_mut() {
+                game.leave(member);
+                if host_changed {
+                    game.set_room_host(self.rooms.get(&id).and_then(|r| r.host));
+                }
+                if (empty && game.terminal.is_none()) || all_returned {
+                    *slot = None;
+                }
+            }
+            let match_ended = slot.is_none();
+            drop(slot);
+            session.changed.notify_one();
+            if empty {
+                self.remove_room(id);
+            } else if match_ended {
+                self.reset_room_to_waiting(id);
+            }
+        } else if empty {
             self.remove_room(id);
         }
         true
     }
 
     fn remove_room(&mut self, id: RoomId) -> bool {
-        let Some(room) = self.rooms.remove(&id) else { return false };
+        let Some(room) = self.rooms.remove(&id) else {
+            return false;
+        };
         for (member, entry) in room.members {
-            clear_membership(&mut self.clients, entry.client, Membership { room: id, member });
+            clear_membership(
+                &mut self.clients,
+                entry.client,
+                Membership { room: id, member },
+            );
         }
         true
     }
 
     pub async fn expire_reservations(&mut self) {
         let now = Instant::now();
-        let expired: Vec<_> = self.rooms.iter().filter(|(_, entry)| entry.started()).flat_map(|(&room, entry)| {
-            entry.members.iter().filter_map(move |(&member, entry)| {
-                matches!(&entry.state, MemberState::Reserved(reservation) if reservation.expires <= now)
-                    .then_some(Membership { room, member })
+        let expired: Vec<_> = self
+            .rooms
+            .iter()
+            .filter(|(_, entry)| entry.started())
+            .flat_map(|(&room, entry)| {
+                entry.members.iter().filter_map(move |(&member, entry)| {
+                    matches!(&entry.state, MemberState::Reserved(reservation) if reservation.expires <= now)
+                        .then_some(Membership { room, member })
+                })
             })
-        }).collect();
+            .collect();
         let mut changed_room = None;
         for membership in expired {
             if changed_room != Some(membership.room) {
@@ -462,7 +841,7 @@ impl Lobby {
                 }
                 changed_room = Some(membership.room);
             }
-            self.remove_member(membership).await;
+            self.on_gameplay_disconnect(membership).await;
         }
         if let Some(room) = changed_room {
             if self.rooms.contains_key(&room) {
@@ -473,8 +852,11 @@ impl Lobby {
     }
 
     pub fn client_count(&self) -> usize {
-        self.rooms.values().flat_map(|room| room.members.values())
-            .filter(|member| matches!(member.state, MemberState::Playing)).count()
+        self.rooms
+            .values()
+            .flat_map(|room| room.members.values())
+            .filter(|member| matches!(member.state, MemberState::Playing))
+            .count()
     }
 
     fn send(&mut self, id: ClientId, reply: Reply<'_>) {
@@ -484,15 +866,27 @@ impl Lobby {
     }
 
     fn send_room(&mut self, id: RoomId) {
-        let room = &self.rooms[&id];
+        let Some(room) = self.rooms.get(&id) else {
+            return;
+        };
         let room_id = id.to_string();
-        let host = room.host.as_ref().map(ToString::to_string).unwrap_or_default();
-        let members: Vec<_> = room.members.iter().map(|(&member, entry)| MemberSummary {
-            id: member.to_string(),
-            name: &entry.name,
-            ready: entry.ready,
-            spectator: entry.spectator,
-        }).collect();
+        let host = room
+            .host
+            .as_ref()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let members: Vec<_> = room
+            .members
+            .iter()
+            .map(|(&member, entry)| MemberSummary {
+                id: member.to_string(),
+                name: &entry.name,
+                ready: entry.ready,
+                spectator: entry.spectator,
+                in_game: entry.state.in_game(),
+            })
+            .collect();
+        let started = room.started();
         for ((_, entry), member) in room.members.iter().zip(&members) {
             if let Some(client) = self.clients.get_mut(&entry.client) {
                 client.send(encode(Reply::Room {
@@ -500,6 +894,9 @@ impl Lobby {
                     name: &room.name,
                     member: &member.id,
                     host: &host,
+                    capacity: room.capacity,
+                    started,
+                    config: &room.config,
                     members: &members,
                 }));
             }
@@ -508,13 +905,17 @@ impl Lobby {
 
     fn room_list(&self) -> Message {
         encode(Reply::Rooms {
-            rooms: self.rooms.iter().map(|(&id, room)| RoomSummary {
-                id: id.to_string(),
-                name: &room.name,
-                players: room.players(),
-                capacity: room.capacity,
-                started: room.started(),
-            }).collect(),
+            rooms: self
+                .rooms
+                .iter()
+                .map(|(&id, room)| RoomSummary {
+                    id: id.to_string(),
+                    name: &room.name,
+                    players: room.players(),
+                    capacity: room.capacity,
+                    started: room.started(),
+                })
+                .collect(),
         })
     }
 
@@ -526,7 +927,11 @@ impl Lobby {
     }
 }
 
-fn clear_membership(clients: &mut BTreeMap<ClientId, Client>, id: ClientId, membership: Membership) {
+fn clear_membership(
+    clients: &mut BTreeMap<ClientId, Client>,
+    id: ClientId,
+    membership: Membership,
+) {
     if let Some(client) = clients.get_mut(&id) {
         if client.membership == Some(membership) {
             client.membership = None;
@@ -536,10 +941,17 @@ fn clear_membership(clients: &mut BTreeMap<ClientId, Client>, id: ClientId, memb
 
 fn checked_name(name: String) -> Result<String, &'static str> {
     let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed.chars().count() > MAX_NAME_CHARS || trimmed.chars().any(char::is_control) {
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_NAME_CHARS
+        || trimmed.chars().any(char::is_control)
+    {
         return Err("Names must have 1–80 characters and no control characters");
     }
-    if trimmed.len() == name.len() { Ok(name) } else { Ok(trimmed.to_owned()) }
+    if trimmed.len() == name.len() {
+        Ok(name)
+    } else {
+        Ok(trimmed.to_owned())
+    }
 }
 
 fn encode(reply: Reply<'_>) -> Message {
@@ -547,7 +959,8 @@ fn encode(reply: Reply<'_>) -> Message {
 }
 
 pub(crate) async fn handler(ws: WebSocketUpgrade, State(state): State<Shared>) -> impl IntoResponse {
-    ws.max_message_size(8 * 1024).on_upgrade(move |socket| serve(socket, state))
+    ws.max_message_size(16 * 1024)
+        .on_upgrade(move |socket| serve(socket, state))
 }
 
 async fn serve(mut socket: WebSocket, state: Shared) {

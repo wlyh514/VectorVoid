@@ -3,8 +3,13 @@ import test from 'node:test';
 import {
   circleIntersectsViewport,
   computeMaskClipRect,
+  computeVisibilityPolygon,
+  dustOpticalDistance,
+  dustRayReach,
   FogMemory,
   isViewportInsideCircle,
+  starSystemRevealRadius,
+  SYSTEM_REVEAL_GRACE,
 } from '../src/render/fogOfWar.ts';
 
 function makeView(overrides = {}) {
@@ -35,6 +40,7 @@ function makeView(overrides = {}) {
       max_hp: 180,
       taking_wall_damage: false,
       sensor_range: overrides.sensor_range ?? 1600,
+      sensor_range_lv2: overrides.sensor_range_lv2 ?? (overrides.sensor_range ?? 1600) * 2.2,
       resources: { fuel: 100, biomass: 100, mineral: 100 },
       caps: { fuel: 120, biomass: 120, mineral: 120 },
       population: 40,
@@ -60,6 +66,7 @@ function makeView(overrides = {}) {
       completed_tech_mask: 0,
       tech_progress: [],
       active_projects: [],
+      active_special_project: null,
       max_research_projects: 1,
       nav_mode: 'manual',
       cruise_speed: 100,
@@ -78,8 +85,11 @@ function makeView(overrides = {}) {
     gates: [],
     contacts: [],
     mines: [],
+    blackholes: [],
     tracers: [],
     debris: [],
+    special_projects: [],
+    dust_clouds: overrides.dust_clouds ?? [],
     route_preview: { points: [], estimated_time: 0, estimated_fuel_cost: 0, fuel_after: 100, runs_out_of_fuel: false, impact_hazard: false },
     events: [],
     civs: [],
@@ -106,7 +116,12 @@ test('FogMemory tracks unexplored, explored, and current FOV (including pulsar e
   assert.equal(mem.classifyPoint(0, 0, v1), 'explored');
   assert.equal(mem.classifyPoint(1600, 0, v1), 'fov'); // edge of new FOV + explored midpoint
   assert.equal(mem.classifyPoint(3200, 0, v1), 'fov');
-  assert.equal(mem.classifyPoint(3800, 2600, v1), 'unexplored');
+  // Star 2 (Antares at 3800, 2600) is within Lv2 range (dist ≈ 2668 <= 3520), so the star system itself is explored ("been there")
+  assert.equal(mem.classifyPoint(3800, 2600, v1), 'explored');
+  // Empty void between the ship and Antares (e.g. 3400, 2000 — outside Lv1 and outside Antares's system radius) stays unexplored!
+  assert.equal(mem.classifyPoint(3400, 2000, v1), 'unexplored');
+  // Beyond Lv2 vision remains unexplored
+  assert.equal(mem.classifyPoint(3800, 4200, v1), 'unexplored');
 
   // When ship is destroyed, its sensor FOV drops back to explored while pulsar stays live FOV
   const vDead = makeView({ pos: { x: 3200, y: 0 }, sensor_range: 1600, tick: 30, alive: false });
@@ -201,4 +216,74 @@ test('circleIntersectsViewport and isViewportInsideCircle cull off-screen and en
 
   // Off-center circle whose arc crosses into viewport -> intersects
   assert.equal(circleIntersectsViewport(-200, 400, 300, 1000, 800, 4), true);
+});
+
+test('Cosmic dust clouds attenuate Lv1 (0.1x) and Lv2 (0.4x) directional vision accurately', () => {
+  const clouds = [
+    {
+      id: 0,
+      center: { x: 500, y: 0 },
+      bound_radius: 300,
+      seed: 1,
+      lobes: [{ x: 500, y: 0, radius: 250 }],
+    },
+  ];
+  // Sightline straight through center of dust lobe: 500 km clear + 500 km dust
+  // With Lv1 mult 0.1 -> optical distance = 500 + 500/0.1 = 5500 km
+  const optLv1 = dustOpticalDistance(0, 0, 1000, 0, 0.1, clouds);
+  assert.ok(Math.abs(optLv1 - 5500) < 1e-4, `expected 5500 km optical distance, got ${optLv1}`);
+
+  // Clear direction (+y): full reach for both Lv1 (1000) and Lv2 (2200)
+  const clearLv1 = dustRayReach(0, 0, 0, 1, 1000, 0.1, clouds);
+  const clearLv2 = dustRayReach(0, 0, 0, 1, 2200, 0.4, clouds);
+  assert.ok(Math.abs(clearLv1 - 1000) < 1e-3);
+  assert.ok(Math.abs(clearLv2 - 2200) < 1e-3);
+
+  // Blocked direction (+x through cloud): Lv1 shrinks drastically (effective distance = clear + 10*dust)
+  // After 250 km clear, remaining budget 750 km -> only 75 km into dust = 325 km total!
+  const blockedLv1 = dustRayReach(0, 0, 1, 0, 1000, 0.1, clouds);
+  assert.ok(Math.abs(blockedLv1 - 325) < 2, `expected ~325 km Lv1 reach, got ${blockedLv1}`);
+
+  // Lv2 (0.4x -> 2.5x cost inside dust): 250 clear + 500*2.5 = 1500 budget consumed through cloud, leaving 700 clear after -> 1450 km total!
+  const blockedLv2 = dustRayReach(0, 0, 1, 0, 2200, 0.4, clouds);
+  assert.ok(Math.abs(blockedLv2 - 1450) < 3, `expected ~1450 km Lv2 reach, got ${blockedLv2}`);
+
+  const poly = computeVisibilityPolygon(0, 0, 1000, 0.1, clouds, 36);
+  assert.ok(poly !== null);
+  assert.equal(poly.length, 36 * 2);
+  assert.ok(poly[0] < 340, 'ray 0 (+x) is clipped by dust cloud');
+
+  // FogMemory.classifyPoint respects dust cloud shadow for Lv1 and Lv2 star-system reveals
+  const mem = new FogMemory();
+  const v = makeView({
+    pos: { x: 0, y: 0 },
+    sensor_range: 1000,
+    sensor_range_lv2: 2200,
+    dust_clouds: clouds,
+    stars: [
+      { id: 0, name: 'Solis', pos: { x: 0, y: 0 }, radius: 80, mu: 1200000, style: 'gold', is_pulsar: false, exposure_radius: 0, seed: 1, surveyed: true },
+      // Star 1 behind dust cloud at x=1200: inside Lv2 (1450 reach) -> system marked explored
+      { id: 1, name: 'Vega', pos: { x: 1200, y: 0 }, radius: 80, mu: 1200000, style: 'blue', is_pulsar: false, exposure_radius: 0, seed: 2, surveyed: false },
+      // Star 2 further behind dust cloud at x=1800: blocked from Lv2 (1450 reach) -> stays unexplored
+      { id: 2, name: 'Shadow', pos: { x: 1800, y: 0 }, radius: 80, mu: 1200000, style: 'ember', is_pulsar: false, exposure_radius: 0, seed: 3, surveyed: false },
+      // Star 3 in clear +Y at y=1900 with furthest planet at orbit 420: inside Lv2 -> system explored up to 420+radius+grace, void between stays unexplored
+      { id: 3, name: 'ClearSys', pos: { x: 0, y: 1900 }, radius: 80, mu: 1200000, style: 'gold', is_pulsar: false, exposure_radius: 0, seed: 4, surveyed: false },
+    ],
+    planets: [
+      { id: 10, star_id: 3, name: 'ClearSys Outer', kind: 'ringed', pos: { x: 420, y: 1900 }, radius: 20, orbit_range: 420, seed: 10, currently_visible: false },
+    ],
+  });
+  mem.sync(v);
+  assert.equal(mem.classifyPoint(0, 900, v), 'fov');
+  // Empty void between ship Lv1 (1000) and ClearSys (1900 - 600 = 1300): stays unexplored!
+  assert.equal(mem.classifyPoint(0, 1180, v), 'unexplored');
+  // Inside ClearSys system (star + furthest planet 420 + 20 + grace 160 = 600 km): marked explored ("been there")!
+  assert.equal(starSystemRevealRadius(v.stars[3], v.planets), 420 + 20 + SYSTEM_REVEAL_GRACE);
+  assert.equal(mem.classifyPoint(0, 1900, v), 'explored');
+  assert.equal(mem.classifyPoint(450, 1900, v), 'explored');
+  assert.equal(mem.classifyPoint(800, 1900, v), 'unexplored');
+  // Behind dust cloud: Vega (1200, 0) within Lv2 dust reach is explored; Shadow (1800, 0) blocked by dust stays unexplored; void at (750, 0) stays unexplored!
+  assert.equal(mem.classifyPoint(1200, 0, v), 'explored');
+  assert.equal(mem.classifyPoint(750, 0, v), 'unexplored');
+  assert.equal(mem.classifyPoint(1800, 0, v), 'unexplored');
 });

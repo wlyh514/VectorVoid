@@ -1,5 +1,5 @@
 import { makeGlow, TAU } from './art.ts';
-import type { PlayerView } from '../protocol.ts';
+import type { DustCloud, PlanetView, PlayerView, StarView } from '../protocol.ts';
 
 export type FogState = 'unexplored' | 'explored' | 'fov';
 
@@ -7,6 +7,8 @@ export interface FogStamp {
   readonly x: number;
   readonly y: number;
   readonly radius: number;
+  /** `null` = unclipped star-system circle; number = directional dust attenuation mult (defaults to Lv1). */
+  readonly dustMult?: number | null;
 }
 
 export interface FogSyncResult {
@@ -25,11 +27,188 @@ export interface MaskClipRect {
   readonly dstH: number;
 }
 
+export const DUST_LV1_MULT = 0.1;
+export const DUST_LV2_MULT = 0.4;
+export const DEFAULT_LV2_MULT = 2.2;
+export const SYSTEM_REVEAL_GRACE = 160;
+
 const GRID_SIZE = 128;
 const MASK_SIZE = 512;
 const FOG_RESOLUTION_SCALE = 0.5;
 const WORLD_EXTENT_FACTOR = 1.35;
 const MAX_SEGMENT_STEPS = 24;
+const VIS_RAY_COUNT = 144;
+
+function segmentCircleInterval(
+  ox: number,
+  oy: number,
+  ux: number,
+  uy: number,
+  segLen: number,
+  cx: number,
+  cy: number,
+  radius: number,
+): [number, number] | null {
+  const ocx = ox - cx;
+  const ocy = oy - cy;
+  const b = ocx * ux + ocy * uy;
+  const c = ocx * ocx + ocy * ocy - radius * radius;
+  const disc = b * b - c;
+  if (disc <= 0) return null;
+  const root = Math.sqrt(disc);
+  const t0 = Math.max(0, -b - root);
+  const t1 = Math.min(segLen, -b + root);
+  return t1 > t0 ? [t0, t1] : null;
+}
+
+/**
+ * Exact optical distance along segment `(ox, oy) -> (tx, ty)` through cosmic dust clouds,
+ * matching `vv-core::world::Galaxy::dust_optical_distance`.
+ */
+export function dustOpticalDistance(
+  ox: number,
+  oy: number,
+  tx: number,
+  ty: number,
+  visionMult: number,
+  clouds: readonly DustCloud[],
+): number {
+  const dx = tx - ox;
+  const dy = ty - oy;
+  const distSq = dx * dx + dy * dy;
+  if (distSq < 1e-12 || clouds.length === 0) return Math.sqrt(distSq);
+  const dist = Math.sqrt(distSq);
+  const invD = 1 / dist;
+  const ux = dx * invD;
+  const uy = dy * invD;
+
+  const intervals: [number, number][] = [];
+  for (const cloud of clouds) {
+    if (!segmentCircleInterval(ox, oy, ux, uy, dist, cloud.center.x, cloud.center.y, cloud.bound_radius)) {
+      continue;
+    }
+    for (const lobe of cloud.lobes) {
+      const iv = segmentCircleInterval(ox, oy, ux, uy, dist, lobe.x, lobe.y, lobe.radius);
+      if (iv) intervals.push(iv);
+    }
+  }
+  if (intervals.length === 0) return dist;
+  intervals.sort((a, b) => a[0] - b[0]);
+
+  let dustLen = 0;
+  let curA = intervals[0]![0];
+  let curB = intervals[0]![1];
+  for (let i = 1; i < intervals.length; i++) {
+    const [a, b] = intervals[i]!;
+    if (a <= curB) {
+      if (b > curB) curB = b;
+    } else {
+      dustLen += curB - curA;
+      curA = a;
+      curB = b;
+    }
+  }
+  dustLen += curB - curA;
+
+  const clearLen = Math.max(0, dist - dustLen);
+  return clearLen + dustLen / Math.max(0.01, visionMult);
+}
+
+/**
+ * Computes exact effective sight distance along unit ray `(ux, uy)` from `(ox, oy)`
+ * given `baseRange` and dust attenuation multiplier (`0.1` for Lv1, `0.4` for Lv2).
+ */
+export function dustRayReach(
+  ox: number,
+  oy: number,
+  ux: number,
+  uy: number,
+  baseRange: number,
+  visionMult: number,
+  clouds: readonly DustCloud[],
+): number {
+  if (baseRange <= 0 || clouds.length === 0) return Math.max(0, baseRange);
+  const intervals: [number, number][] = [];
+  for (const cloud of clouds) {
+    if (!segmentCircleInterval(ox, oy, ux, uy, baseRange, cloud.center.x, cloud.center.y, cloud.bound_radius)) {
+      continue;
+    }
+    for (const lobe of cloud.lobes) {
+      const iv = segmentCircleInterval(ox, oy, ux, uy, baseRange, lobe.x, lobe.y, lobe.radius);
+      if (iv) intervals.push(iv);
+    }
+  }
+  if (intervals.length === 0) return baseRange;
+  intervals.sort((a, b) => a[0] - b[0]);
+
+  const invMult = 1 / Math.max(0.01, visionMult);
+  let budget = baseRange;
+  let pos = 0;
+  let idx = 0;
+  while (idx < intervals.length) {
+    let a = intervals[idx]![0];
+    let b = intervals[idx]![1];
+    idx += 1;
+    while (idx < intervals.length && intervals[idx]![0] <= b) {
+      if (intervals[idx]![1] > b) b = intervals[idx]![1];
+      idx += 1;
+    }
+    // Clear space before this dust span
+    const clearGap = Math.max(0, a - pos);
+    if (budget <= clearGap) {
+      return pos + budget;
+    }
+    budget -= clearGap;
+    pos = a;
+    // Dust span (each km costs 1/visionMult of budget)
+    const dustSpan = Math.max(0, b - pos);
+    const dustCost = dustSpan * invMult;
+    if (budget <= dustCost) {
+      return pos + budget * visionMult;
+    }
+    budget -= dustCost;
+    pos = b;
+  }
+  return Math.min(baseRange, pos + budget);
+}
+
+/**
+ * Computes a world-space visibility polygon `[x0, y0, x1, y1, ...]` around `(ox, oy)`
+ * if any dust cloud overlaps `baseRange`; returns `null` when space is clear (fast circle path).
+ */
+export function computeVisibilityPolygon(
+  ox: number,
+  oy: number,
+  baseRange: number,
+  visionMult: number,
+  clouds: readonly DustCloud[],
+  rayCount = VIS_RAY_COUNT,
+): Float64Array | null {
+  if (baseRange <= 0 || clouds.length === 0) return null;
+  let relevant: DustCloud[] | null = null;
+  for (const cloud of clouds) {
+    const dx = cloud.center.x - ox;
+    const dy = cloud.center.y - oy;
+    const reach = baseRange + cloud.bound_radius;
+    if (dx * dx + dy * dy <= reach * reach) {
+      (relevant ??= []).push(cloud);
+    }
+  }
+  if (!relevant) return null;
+
+  const pts = new Float64Array(rayCount * 2);
+  let distorted = false;
+  for (let i = 0; i < rayCount; i++) {
+    const ang = (i / rayCount) * TAU;
+    const ux = Math.cos(ang);
+    const uy = Math.sin(ang);
+    const r = dustRayReach(ox, oy, ux, uy, baseRange, visionMult, relevant);
+    if (r < baseRange - 0.5) distorted = true;
+    pts[i * 2] = ox + ux * r;
+    pts[i * 2 + 1] = oy + uy * r;
+  }
+  return distorted ? pts : null;
+}
 
 /**
  * Returns true if the rectangle [0, width] x [0, height] lies strictly inside
@@ -80,14 +259,38 @@ function computeLayoutFingerprint(view: PlayerView): string {
   return `${stars.length}:${first.id}:${first.seed}:${last.id}:${last.seed}`;
 }
 
+function effectiveLv2Range(view: PlayerView): number {
+  const ship = view.self_ship;
+  return ship.sensor_range_lv2 > 0 ? ship.sensor_range_lv2 : ship.sensor_range * DEFAULT_LV2_MULT;
+}
+
 /**
- * Pure world-space exploration tracker for RTS-style three-state fog of war:
- * - unexplored: never swept by sensors (and outside live pulsar exposure)
- * - explored: previously swept by sensors, outside current live FOV
- * - fov: currently within ship sensor range or Rare Pulse Star exposure zone
+ * Computes the "been there" reveal radius of a star system: from the star center out to
+ * its furthest orbiting planet plus grace margin (or star radius + 220 km if planetless).
+ */
+export function starSystemRevealRadius(
+  star: StarView,
+  planets: readonly PlanetView[],
+): number {
+  let maxOrbit = 0;
+  for (const p of planets) {
+    if (p.star_id !== star.id) continue;
+    const reach = p.orbit_range + p.radius;
+    if (reach > maxOrbit) maxOrbit = reach;
+  }
+  return Math.max(star.radius + 220, maxOrbit > 0 ? maxOrbit + SYSTEM_REVEAL_GRACE : 0);
+}
+
+/**
+ * Pure world-space exploration tracker for RTS-style three-state fog of war with Lv1/Lv2 vision:
+ * - unexplored: never swept by Lv1 sensors and not part of an Lv2-discovered star system
+ * - explored: previously swept by Lv1 flight path, OR any star system revealed by Lv2 vision
+ *   (marked from star center to furthest orbiting planet + grace; space between systems stays uncharted)
+ * - fov: currently within ship Lv1 sensor reach (attenuated by cosmic dust) or Rare Pulse Star exposure zone
  */
 export class FogMemory {
   private readonly grid = new Uint8Array(GRID_SIZE * GRID_SIZE);
+  private readonly stampedStars = new Map<number, number>();
   private worldExtent = 5600 * WORLD_EXTENT_FACTOR;
   private initialized = false;
   private lastShipId = -1;
@@ -105,6 +308,7 @@ export class FogMemory {
 
   reset(mapHalf = 5600): void {
     this.grid.fill(0);
+    this.stampedStars.clear();
     this.worldExtent = Math.max(1000, mapHalf * WORLD_EXTENT_FACTOR);
     this.initialized = false;
     this.lastShipId = -1;
@@ -117,11 +321,18 @@ export class FogMemory {
     this.lastStampRadius = 0;
   }
 
-  private markGridCircle(wx: number, wy: number, radius: number): void {
+  private markGridCircle(
+    wx: number,
+    wy: number,
+    radius: number,
+    clouds: readonly DustCloud[] = [],
+    dustMult: number | null = DUST_LV1_MULT,
+  ): void {
     if (radius <= 0) return;
     const ext = this.worldExtent;
     const span = ext * 2;
     const scale = GRID_SIZE / span;
+    const cellWorld = span / GRID_SIZE;
     const cx = (wx + ext) * scale;
     const cy = (wy + ext) * scale;
     const rCells = radius * scale;
@@ -131,31 +342,81 @@ export class FogMemory {
     const minY = Math.max(0, Math.floor(cy - rCells));
     const maxY = Math.min(GRID_SIZE - 1, Math.ceil(cy + rCells));
 
+    const hasNearbyDust =
+      dustMult !== null &&
+      clouds.length > 0 &&
+      clouds.some((c) => {
+        const dx = c.center.x - wx;
+        const dy = c.center.y - wy;
+        const reach = radius + c.bound_radius;
+        return dx * dx + dy * dy <= reach * reach;
+      });
+
     for (let gy = minY; gy <= maxY; gy++) {
       const dy = gy + 0.5 - cy;
       const dySq = dy * dy;
       const rowOffset = gy * GRID_SIZE;
+      const py = -ext + (gy + 0.5) * cellWorld;
       for (let gx = minX; gx <= maxX; gx++) {
         const dx = gx + 0.5 - cx;
         if (dx * dx + dySq <= rSq) {
+          if (hasNearbyDust && dustMult !== null) {
+            const px = -ext + (gx + 0.5) * cellWorld;
+            if (dustOpticalDistance(wx, wy, px, py, dustMult, clouds) > radius) {
+              continue;
+            }
+          }
           this.grid[rowOffset + gx] = 1;
         }
       }
     }
   }
 
-  private pushStamp(stamps: FogStamp[], x: number, y: number, radius: number): void {
+  private pushStamp(
+    stamps: FogStamp[],
+    x: number,
+    y: number,
+    radius: number,
+    clouds: readonly DustCloud[] = [],
+    dustMult: number | null = DUST_LV1_MULT,
+  ): void {
     if (radius <= 0) return;
-    this.markGridCircle(x, y, radius);
-    stamps.push({ x, y, radius });
+    this.markGridCircle(x, y, radius, clouds, dustMult);
+    stamps.push({ x, y, radius, dustMult });
   }
 
-  /**
-   * Reconstruct explored fog memory directly from authoritative simulation sweep stamps
-   * (used on POV switches, replay timeline seeks, and mid-match snapshots).
-   */
+  private stampSurveyedSystems(view: PlayerView, stamps: FogStamp[]): void {
+    const ship = view.self_ship;
+    const clouds = view.dust_clouds ?? [];
+    const lv2 = effectiveLv2Range(view);
+    const lv2Sq = lv2 * lv2;
+
+    for (const star of view.stars) {
+      if (star.is_pulsar) continue;
+      let revealed = star.surveyed;
+      if (!revealed && ship.alive && lv2 > 0) {
+        const dx = star.pos.x - ship.pos.x;
+        const dy = star.pos.y - ship.pos.y;
+        if (
+          dx * dx + dy * dy <= lv2Sq &&
+          dustOpticalDistance(ship.pos.x, ship.pos.y, star.pos.x, star.pos.y, DUST_LV2_MULT, clouds) <= lv2
+        ) {
+          revealed = true;
+        }
+      }
+      if (!revealed) continue;
+      const sysR = starSystemRevealRadius(star, view.planets);
+      const prevR = this.stampedStars.get(star.id) ?? 0;
+      if (sysR > prevR + 1) {
+        this.stampedStars.set(star.id, sysR);
+        this.pushStamp(stamps, star.pos.x, star.pos.y, sysR, [], null);
+      }
+    }
+  }
+
   hydrate(view: PlayerView, stamps: readonly FogStamp[]): FogSyncResult {
     const ship = view.self_ship;
+    const clouds = view.dust_clouds ?? [];
     this.reset(view.map_half_size);
     this.initialized = true;
     this.lastShipId = ship.id;
@@ -165,7 +426,8 @@ export class FogMemory {
 
     const out: FogStamp[] = [];
     for (const stamp of stamps) {
-      this.pushStamp(out, stamp.x, stamp.y, stamp.radius);
+      const dustMult = stamp.dustMult === undefined ? DUST_LV1_MULT : stamp.dustMult;
+      this.pushStamp(out, stamp.x, stamp.y, stamp.radius, clouds, dustMult);
     }
     const last = out[out.length - 1];
     if (last) {
@@ -174,25 +436,27 @@ export class FogMemory {
       this.lastStampY = last.y;
       this.lastStampRadius = last.radius;
     }
-    if (ship.alive && ship.sensor_range > 0) {
-      const r = ship.sensor_range;
+    const lv1 = ship.sensor_range;
+    if (ship.alive && lv1 > 0) {
       if (
         !this.hasStampedShip ||
         Math.hypot(ship.pos.x - this.lastStampX, ship.pos.y - this.lastStampY) >= 4 ||
-        r - this.lastStampRadius >= 4
+        lv1 - this.lastStampRadius >= 4
       ) {
-        this.pushStamp(out, ship.pos.x, ship.pos.y, r);
+        this.pushStamp(out, ship.pos.x, ship.pos.y, lv1, clouds, DUST_LV1_MULT);
         this.hasStampedShip = true;
         this.lastStampX = ship.pos.x;
         this.lastStampY = ship.pos.y;
-        this.lastStampRadius = r;
+        this.lastStampRadius = lv1;
       }
     }
+    this.stampSurveyedSystems(view, out);
     return { reset: true, stamps: out };
   }
 
   sync(view: PlayerView): FogSyncResult {
     const ship = view.self_ship;
+    const clouds = view.dust_clouds ?? [];
     const layoutKey = computeLayoutFingerprint(view);
     const needsReset =
       !this.initialized ||
@@ -202,6 +466,7 @@ export class FogMemory {
       layoutKey !== this.lastLayoutKey;
 
     const stamps: FogStamp[] = [];
+    const lv1 = ship.sensor_range;
 
     if (needsReset) {
       this.reset(view.map_half_size);
@@ -209,57 +474,53 @@ export class FogMemory {
       this.lastShipId = ship.id;
       this.lastMapHalf = view.map_half_size;
       this.lastLayoutKey = layoutKey;
-
-      // Seed explored memory from any previously surveyed non-pulsar systems or memoized planets
-      // (supports mid-match reconnects and static Storybook snapshots).
-      const starSeedRadius = Math.min(Math.max(920, ship.sensor_range * 0.58), 1400);
-      for (const star of view.stars) {
-        if (star.surveyed && !star.is_pulsar) {
-          this.pushStamp(stamps, star.pos.x, star.pos.y, starSeedRadius);
-        }
-      }
-      for (const planet of view.planets) {
-        if (!planet.currently_visible) {
-          this.pushStamp(stamps, planet.pos.x, planet.pos.y, Math.max(460, planet.orbit_range * 0.9));
-        }
-      }
     }
 
     this.lastTick = view.tick;
 
-    if (ship.alive && ship.sensor_range > 0) {
-      const r = ship.sensor_range;
+    // Stamp only Lv1 flight corridor for the ship itself (space between systems stays uncharted).
+    if (ship.alive && lv1 > 0) {
       if (!this.hasStampedShip) {
-        this.pushStamp(stamps, ship.pos.x, ship.pos.y, r);
+        this.pushStamp(stamps, ship.pos.x, ship.pos.y, lv1, clouds, DUST_LV1_MULT);
         this.hasStampedShip = true;
         this.lastStampX = ship.pos.x;
         this.lastStampY = ship.pos.y;
-        this.lastStampRadius = r;
+        this.lastStampRadius = lv1;
       } else {
         const dx = ship.pos.x - this.lastStampX;
         const dy = ship.pos.y - this.lastStampY;
         const dist = Math.hypot(dx, dy);
-        const moveThresh = Math.max(20, r * 0.04);
-        const radiusGrowth = r - this.lastStampRadius;
+        const moveThresh = Math.max(20, lv1 * 0.04);
+        const radiusGrowth = lv1 - this.lastStampRadius;
 
         if (dist >= moveThresh || radiusGrowth >= 12) {
-          const stepDist = Math.max(32, r * 0.16);
+          const stepDist = Math.max(32, lv1 * 0.16);
           if (dist > stepDist) {
             const steps = Math.min(MAX_SEGMENT_STEPS, Math.ceil(dist / stepDist));
             for (let s = 1; s <= steps; s++) {
               const t = s / steps;
-              const sr = this.lastStampRadius + (r - this.lastStampRadius) * t;
-              this.pushStamp(stamps, this.lastStampX + dx * t, this.lastStampY + dy * t, sr);
+              const sr = this.lastStampRadius + (lv1 - this.lastStampRadius) * t;
+              this.pushStamp(
+                stamps,
+                this.lastStampX + dx * t,
+                this.lastStampY + dy * t,
+                sr,
+                clouds,
+                DUST_LV1_MULT,
+              );
             }
           } else {
-            this.pushStamp(stamps, ship.pos.x, ship.pos.y, r);
+            this.pushStamp(stamps, ship.pos.x, ship.pos.y, lv1, clouds, DUST_LV1_MULT);
           }
           this.lastStampX = ship.pos.x;
           this.lastStampY = ship.pos.y;
-          this.lastStampRadius = r;
+          this.lastStampRadius = lv1;
         }
       }
     }
+
+    // Stamp each star system revealed by Lv2 vision (up to furthest orbiting planet + grace).
+    this.stampSurveyedSystems(view, stamps);
 
     return { reset: needsReset, stamps };
   }
@@ -274,10 +535,14 @@ export class FogMemory {
 
   classifyPoint(wx: number, wy: number, view: PlayerView): FogState {
     const ship = view.self_ship;
+    const clouds = view.dust_clouds ?? [];
     if (ship.alive && ship.sensor_range > 0) {
       const dx = wx - ship.pos.x;
       const dy = wy - ship.pos.y;
-      if (dx * dx + dy * dy <= ship.sensor_range * ship.sensor_range) {
+      if (
+        dx * dx + dy * dy <= ship.sensor_range * ship.sensor_range &&
+        dustOpticalDistance(ship.pos.x, ship.pos.y, wx, wy, DUST_LV1_MULT, clouds) <= ship.sensor_range
+      ) {
         return 'fov';
       }
     }
@@ -293,10 +558,6 @@ export class FogMemory {
   }
 }
 
-/**
- * Computes the visible intersection between the world-space explored mask
- * (covering [-worldExtent, +worldExtent]) and the current camera viewport.
- */
 export function computeMaskClipRect(
   worldExtent: number,
   maskSize: number,
@@ -350,7 +611,6 @@ function makeOffscreen(w: number, h: number): {
 function createUnexploredHatchPattern(targetCtx: CanvasRenderingContext2D): CanvasPattern | null {
   const tile = 24;
   const { canvas, ctx } = makeOffscreen(tile, tile);
-  // Subtle tactical uncharted shroud diagonal hatch
   ctx.strokeStyle = 'rgba(94, 134, 186, 0.12)';
   ctx.lineWidth = 1;
   ctx.beginPath();
@@ -362,7 +622,6 @@ function createUnexploredHatchPattern(targetCtx: CanvasRenderingContext2D): Canv
   ctx.lineTo(tile + 4, tile - 4);
   ctx.stroke();
 
-  // Faint chart cross-dots inside uncharted shroud
   ctx.fillStyle = 'rgba(110, 152, 204, 0.11)';
   ctx.fillRect(11, 11, 1.5, 1.5);
 
@@ -439,9 +698,69 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
   let cachedShipY = NaN;
   let cachedShipR = NaN;
 
-  function stampExploredCircle(stamp: FogStamp): void {
+  // Cached Lv1 dust-attenuated visibility polygon for current ship position.
+  let polyShipX = NaN;
+  let polyShipY = NaN;
+  let polyLv1R = NaN;
+  let polyCloudCount = -1;
+  let cachedLv1Poly: Float64Array | null = null;
+
+  function ensureLv1Poly(view: PlayerView): Float64Array | null {
+    const ship = view.self_ship;
+    const clouds = view.dust_clouds ?? [];
+    const lv1R = ship.sensor_range;
+    if (
+      ship.pos.x === polyShipX &&
+      ship.pos.y === polyShipY &&
+      lv1R === polyLv1R &&
+      clouds.length === polyCloudCount
+    ) {
+      return cachedLv1Poly;
+    }
+    polyShipX = ship.pos.x;
+    polyShipY = ship.pos.y;
+    polyLv1R = lv1R;
+    polyCloudCount = clouds.length;
+    cachedLv1Poly =
+      ship.alive && lv1R > 0
+        ? computeVisibilityPolygon(ship.pos.x, ship.pos.y, lv1R, DUST_LV1_MULT, clouds)
+        : null;
+    return cachedLv1Poly;
+  }
+
+  function traceWorldPoly(
+    target: CanvasRenderingContext2D,
+    poly: Float64Array,
+    tx: (wx: number) => number,
+    ty: (wy: number) => number,
+  ): void {
+    target.beginPath();
+    target.moveTo(tx(poly[0]!), ty(poly[1]!));
+    for (let i = 2; i < poly.length; i += 2) {
+      target.lineTo(tx(poly[i]!), ty(poly[i + 1]!));
+    }
+    target.closePath();
+  }
+
+  function stampExploredRegion(stamp: FogStamp, clouds: readonly DustCloud[]): void {
     const ext = memory.getWorldExtent();
     const scale = MASK_SIZE / (ext * 2);
+    const dustMult = stamp.dustMult === undefined ? DUST_LV1_MULT : stamp.dustMult;
+    const poly =
+      dustMult !== null && clouds.length > 0
+        ? computeVisibilityPolygon(stamp.x, stamp.y, stamp.radius, dustMult, clouds, 96)
+        : null;
+    if (poly) {
+      explored.ctx.fillStyle = 'rgba(255, 255, 255, 1)';
+      traceWorldPoly(
+        explored.ctx,
+        poly,
+        (wx) => (wx + ext) * scale,
+        (wy) => (wy + ext) * scale,
+      );
+      explored.ctx.fill();
+      return;
+    }
     const mx = (stamp.x + ext) * scale;
     const my = (stamp.y + ext) * scale;
     const mr = Math.max(1.5, stamp.radius * scale);
@@ -473,25 +792,29 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     explored.ctx.clearRect(0, 0, MASK_SIZE, MASK_SIZE);
     exploredVersion += 1;
     cachedFogValid = false;
+    polyCloudCount = -1;
   }
 
   function hydrate(view: PlayerView, stamps: readonly FogStamp[]): void {
+    const clouds = view.dust_clouds ?? [];
     const res = memory.hydrate(view, stamps);
     explored.ctx.clearRect(0, 0, MASK_SIZE, MASK_SIZE);
     for (const stamp of res.stamps) {
-      stampExploredCircle(stamp);
+      stampExploredRegion(stamp, clouds);
     }
     exploredVersion += 1;
     cachedFogValid = false;
+    polyCloudCount = -1;
   }
 
   function sync(view: PlayerView): void {
+    const clouds = view.dust_clouds ?? [];
     const res = memory.sync(view);
     if (res.reset) {
       explored.ctx.clearRect(0, 0, MASK_SIZE, MASK_SIZE);
     }
     for (const stamp of res.stamps) {
-      stampExploredCircle(stamp);
+      stampExploredRegion(stamp, clouds);
     }
     if (res.reset || res.stamps.length > 0) {
       exploredVersion += 1;
@@ -510,11 +833,20 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
   ): void {
     const ship = view.self_ship;
     if (ship.alive && ship.sensor_range > 0) {
+      const lv1 = ensureLv1Poly(view);
       const x = sx(ship.pos.x);
       const y = sy(ship.pos.y);
       const r = ship.sensor_range * zoom;
       if (x + r >= 0 && x - r <= width && y + r >= 0 && y - r <= height && r > 1) {
-        ctx.drawImage(shipFovGlow, x - r, y - r, r * 2, r * 2);
+        if (lv1) {
+          ctx.save();
+          traceWorldPoly(ctx, lv1, sx, sy);
+          ctx.clip();
+          ctx.drawImage(shipFovGlow, x - r, y - r, r * 2, r * 2);
+          ctx.restore();
+        } else {
+          ctx.drawImage(shipFovGlow, x - r, y - r, r * 2, r * 2);
+        }
       }
     }
 
@@ -541,13 +873,17 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     const cy = height * 0.5;
     const ship = view.self_ship;
     const shipAlive = ship.alive && ship.sensor_range > 0;
+    const lv1Poly = ensureLv1Poly(view);
     const shipSx = shipAlive ? cx + (ship.pos.x - cameraX) * zoom : 0;
     const shipSy = shipAlive ? cy + (ship.pos.y - cameraY) * zoom : 0;
     const shipSr = shipAlive ? ship.sensor_range * zoom : 0;
 
-    // Fast path: if the entire viewport sits strictly inside the opaque carve core of
-    // any live FOV circle (ship sensors or pulsar), the fog layer is 100% transparent.
-    if (shipAlive && isViewportInsideCircle(shipSx, shipSy, shipSr * 0.92, width, height)) {
+    // Fast path: if there's no dust distortion AND entire viewport sits inside live Lv1 circle or pulsar.
+    if (
+      shipAlive &&
+      !lv1Poly &&
+      isViewportInsideCircle(shipSx, shipSy, shipSr * 0.92, width, height)
+    ) {
       return;
     }
     for (const star of view.stars) {
@@ -590,6 +926,9 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
 
     if (needsRedraw) {
       const fctx = fog.ctx;
+      const sxLocal = (wx: number) => cx + (wx - cameraX) * zoom;
+      const syLocal = (wy: number) => cy + (wy - cameraY) * zoom;
+
       fctx.save();
       fctx.setTransform(fw / Math.max(1, width), 0, 0, fh / Math.max(1, height), 0, 0);
       fctx.globalCompositeOperation = 'source-over';
@@ -604,7 +943,8 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
         fctx.fillRect(0, 0, width, height);
       }
 
-      // 2. Carve explored areas cleanly out of the unexplored shroud
+      // 2. Carve explored areas (Lv1 travel path + Lv2-revealed star systems) out of unexplored shroud
+      fctx.globalCompositeOperation = 'destination-out';
       const clip = computeMaskClipRect(
         memory.getWorldExtent(),
         MASK_SIZE,
@@ -615,7 +955,6 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
         height,
       );
       if (clip) {
-        fctx.globalCompositeOperation = 'destination-out';
         fctx.drawImage(
           explored.canvas,
           clip.srcX,
@@ -629,16 +968,21 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
         );
       }
 
-      // 3. Fill explored fog veil behind remaining unexplored shroud (leaves unexplored dark+hatched,
-      //    explored smoothly veiled with no hatch)
+      // 3. Fill "been there" smooth veil behind remaining unexplored shroud
       fctx.globalCompositeOperation = 'destination-over';
       fctx.fillStyle = 'rgba(5, 11, 22, 0.42)';
       fctx.fillRect(0, 0, width, height);
 
-      // 4. Carve live Current FOV (ship sensors + Rare Pulse Star exposure zones) completely clear
+      // 4. Carve live Lv1 FOV (dust-attenuated) + Rare Pulse Star exposure zones completely clear
       fctx.globalCompositeOperation = 'destination-out';
       if (shipAlive) {
-        carveSoftCircle(fctx, shipSx, shipSy, shipSr, width, height);
+        if (lv1Poly) {
+          fctx.fillStyle = '#ffffff';
+          traceWorldPoly(fctx, lv1Poly, sxLocal, syLocal);
+          fctx.fill();
+        } else {
+          carveSoftCircle(fctx, shipSx, shipSy, shipSr, width, height);
+        }
       }
       for (const star of view.stars) {
         if (!star.is_pulsar || star.exposure_radius <= 0) continue;
@@ -679,6 +1023,7 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     height: number,
   ): void {
     const ship = view.self_ship;
+    const lv1Poly = ensureLv1Poly(view);
     let saved = false;
     const ensureSaved = () => {
       if (!saved) {
@@ -690,27 +1035,36 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     if (ship.alive && ship.sensor_range > 0) {
       const shipX = sx(ship.pos.x);
       const shipY = sy(ship.pos.y);
+
+      // Lv1 live tactical FOV perimeter (bright cyan glow + dashed contour, bends around dust)
       const sensorR = ship.sensor_range * zoom;
-      if (circleIntersectsViewport(shipX, shipY, sensorR, width, height, 6)) {
+      if (lv1Poly || circleIntersectsViewport(shipX, shipY, sensorR, width, height, 6)) {
         ensureSaved();
-        // Subtle luminous outer halo on the live FOV edge
         ctx.strokeStyle = 'rgba(116, 226, 242, 0.14)';
         ctx.lineWidth = 4;
-        ctx.beginPath();
-        ctx.arc(shipX, shipY, sensorR, 0, TAU);
+        if (lv1Poly) {
+          traceWorldPoly(ctx, lv1Poly, sx, sy);
+        } else {
+          ctx.beginPath();
+          ctx.arc(shipX, shipY, sensorR, 0, TAU);
+        }
         ctx.stroke();
 
-        ctx.strokeStyle = 'rgba(116, 226, 242, 0.52)';
+        ctx.strokeStyle = 'rgba(116, 226, 242, 0.56)';
         ctx.lineWidth = 1.25;
         ctx.setLineDash([7, 6]);
-        ctx.beginPath();
-        ctx.arc(shipX, shipY, sensorR, 0, TAU);
+        if (lv1Poly) {
+          traceWorldPoly(ctx, lv1Poly, sx, sy);
+        } else {
+          ctx.beginPath();
+          ctx.arc(shipX, shipY, sensorR, 0, TAU);
+        }
         ctx.stroke();
         ctx.setLineDash([]);
       }
     }
 
-    // Rare Pulse Star exposure perimeters (pierces fog of war!)
+    // Rare Pulse Star exposure perimeters (pierces fog of war & dust)
     for (const star of view.stars) {
       if (!star.is_pulsar || star.exposure_radius <= 0) continue;
       const x = sx(star.pos.x);

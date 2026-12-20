@@ -14,13 +14,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for field in [
         "tick", "time", "time_years", "years_per_second", "map_half_size", "match_state", "walls",
         "self_ship", "stars", "planets", "gates", "contacts", "mines", "tracers", "debris",
-        "route_preview", "events", "civs",
+        "route_preview", "events", "civs", "blackholes", "special_projects", "dust_clouds",
     ] {
         config.field_attribute(format!(".vv.ViewPatch.{field}"), skip_none);
     }
     for message in [
         "StarsPatch", "PlanetsPatch", "GatesPatch", "ContactsPatch", "MinesPatch", "TracersPatch",
-        "DebrisPatch", "CivsPatch",
+        "DebrisPatch", "CivsPatch", "BlackholesPatch", "SpecialProjectsPatch", "DustCloudsPatch",
     ] {
         config.field_attribute(format!(".vv.{message}.order"), skip_none);
         for field in ["upserts", "removals"] {
@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "population max_population active_ratio biomass_depleted slots weapon_cooldowns ",
             "inventory factory_queue factory_progress rates completed_tech_mask tech_progress ",
             "active_projects max_research_projects nav_mode cruise_speed route orbit_captured ",
-            "target_ship auto_engage drone_jamming",
+            "target_ship auto_engage drone_jamming sensor_range_lv2 active_special_project",
         )),
         ("PlanetUpdate", "star_id name kind pos radius orbit_range seed currently_visible"),
         ("ContactUpdate", "name color pos vel heading engine_power hp max_hp drone_jamming exposed_by_pulsar"),

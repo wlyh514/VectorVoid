@@ -352,6 +352,8 @@ fn valid_command(world: &GameWorld, command: &Command) -> bool {
         Command::SetTargetShip { target_id } => target_id.is_none_or(ship),
         Command::SetManualThrust { x, y } => number(*x) && number(*y),
         Command::DeployMine { dir_x, dir_y } => number(*dir_x) && number(*dir_y),
+        Command::Teleport { x, y } | Command::SpawnBlackhole { x, y } => number(*x) && number(*y),
+        Command::StartSpecialProject { .. } | Command::CancelSpecialProject => true,
         Command::SetCruiseSpeed { speed } | Command::SetGameSpeed { speed } => number(*speed),
         Command::SetActivePopRatio { ratio } => number(*ratio),
         Command::SetResearchProjects { projects } => projects.len() <= MAX_COMMAND_ITEMS,

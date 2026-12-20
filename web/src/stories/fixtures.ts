@@ -1,13 +1,23 @@
+import { DEFAULT_MATCH_CONFIG } from '../configStorage.ts';
 import type {
   BlueprintSpec,
   FacilitySlot,
   PlayerView,
+  SpecialProjectSpec,
   StaticCatalog,
   TechSpec,
 } from '../protocol.ts';
 import type { LobbyRoom, LobbyState } from '../kernel/lobbyClient.ts';
 
-export const MENU_STATES = ['title', 'paused', 'online', 'finished', 'leave'] as const;
+export const MENU_STATES = [
+  'title',
+  'paused',
+  'online',
+  'room-pilot',
+  'room-spectator',
+  'finished',
+  'leave',
+] as const;
 
 export const MOCK_REMOTE_SESSION = {
   guestShipId: 1,
@@ -24,10 +34,13 @@ const MOCK_ROOM: LobbyRoom = {
   name: MOCK_ROOMS[0].name,
   self: 'host',
   host: 'host',
+  capacity: 4,
+  started: false,
+  config: { ...DEFAULT_MATCH_CONFIG, ai_count: 3 },
   members: [
-    { id: 'host', name: 'Vanguard', ready: true, spectator: false },
-    { id: 'pilot', name: 'Nightjar', ready: false, spectator: false },
-    { id: 'spectator', name: 'Meridian', ready: false, spectator: true },
+    { id: 'host', name: 'Vanguard', ready: true, spectator: false, in_game: false },
+    { id: 'pilot', name: 'Nightjar', ready: false, spectator: false, in_game: false },
+    { id: 'spectator', name: 'Meridian', ready: false, spectator: true, in_game: false },
   ],
 };
 
@@ -42,6 +55,18 @@ export const LOBBY_STATES = {
   host: { ...MOCK_BROWSE, room: MOCK_ROOM },
   pilot: { ...MOCK_BROWSE, room: { ...MOCK_ROOM, self: 'pilot' } },
   spectator: { ...MOCK_BROWSE, room: { ...MOCK_ROOM, self: 'spectator' } },
+  liveRoom: {
+    ...MOCK_BROWSE,
+    room: {
+      ...MOCK_ROOM,
+      started: true,
+      members: [
+        { id: 'host', name: 'Vanguard', ready: true, spectator: false, in_game: false },
+        { id: 'pilot', name: 'Nightjar', ready: true, spectator: false, in_game: true },
+        { id: 'spectator', name: 'Meridian', ready: false, spectator: true, in_game: true },
+      ],
+    },
+  },
 } satisfies Record<string, LobbyState>;
 
 export const MOCK_BLUEPRINTS: readonly BlueprintSpec[] = [
@@ -305,6 +330,40 @@ export const MOCK_BLUEPRINTS: readonly BlueprintSpec[] = [
     weapon: null,
     hull_repair: { hp_per_worker: 0.10, workstations: 5 },
   },
+  {
+    id: 'phase_teleporter',
+    kind: 'teleporter',
+    tier: 2,
+    equip_time: 10,
+    build_cost: { fuel: 14, biomass: 0, mineral: 58 },
+    build_work: 40,
+    fuel_upkeep: 0.16,
+    unlock_tech: 'phase_folding',
+    pop_growth_per_worker: 0,
+    pop_cap_bonus: 0,
+    research_per_worker: 0,
+    factory_work_per_worker: 0,
+    storage_bonus: { fuel: 0, biomass: 0, mineral: 0 },
+    weapon: null,
+    ability: { range: 520, fuel_cost: 16, cooldown: 8, duration: 0 },
+  },
+  {
+    id: 'singularity_generator',
+    kind: 'blackhole_generator',
+    tier: 3,
+    equip_time: 13,
+    build_cost: { fuel: 22, biomass: 0, mineral: 86 },
+    build_work: 56,
+    fuel_upkeep: 0.24,
+    unlock_tech: 'singularity_forge',
+    pop_growth_per_worker: 0,
+    pop_cap_bonus: 0,
+    research_per_worker: 0,
+    factory_work_per_worker: 0,
+    storage_bonus: { fuel: 0, biomass: 0, mineral: 0 },
+    weapon: null,
+    ability: { range: 460, fuel_cost: 34, cooldown: 16, duration: 4 },
+  },
 ];
 
 export const MOCK_TECHS: readonly TechSpec[] = [
@@ -322,6 +381,61 @@ export const MOCK_TECHS: readonly TechSpec[] = [
   { id: 'proximity_mines', category: 'blueprints', cost: 48, tier: 2, prereq_a: 'core_drills', prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: 'mine_launcher' },
   { id: 'ancient_cipher', category: 'extraction', cost: 76, tier: 2, prereq_a: 'wideband_sensors', prereq_b: null, sensor_bonus: 250, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0.12, unlocks_gate_activation: false, unlocks_blueprint: null },
   { id: 'warp_gate_activation', category: 'extraction', cost: 135, tier: 3, prereq_a: 'ancient_cipher', prereq_b: 'ion_injectors', sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: true, unlocks_blueprint: null },
+  { id: 'phase_folding', category: 'blueprints', cost: 74, tier: 2, prereq_a: 'ion_injectors', prereq_b: 'wideband_sensors', sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: 'phase_teleporter' },
+  { id: 'singularity_forge', category: 'blueprints', cost: 96, tier: 3, prereq_a: 'phase_folding', prereq_b: 'rapid_fab', sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: 'singularity_generator' },
+];
+
+export const MOCK_SPECIAL_PROJECTS: readonly SpecialProjectSpec[] = [
+  {
+    id: 'ancient_data_vault',
+    queue: 'research',
+    work_required: 34,
+    loot: [
+      { probability: 0.45, reward: { kind: 'research_progress', amount: 65 } },
+      { probability: 0.35, reward: { kind: 'complete_tech', preferred: 'ancient_cipher' } },
+      { probability: 0.2, reward: { kind: 'complete_tech', preferred: null } },
+    ],
+  },
+  {
+    id: 'precursor_relic',
+    queue: 'research',
+    work_required: 44,
+    loot: [
+      { probability: 0.4, reward: { kind: 'complete_tech', preferred: 'phase_folding' } },
+      { probability: 0.35, reward: { kind: 'grant_module', blueprint: 'quantum_observatory' } },
+      { probability: 0.25, reward: { kind: 'combo_resources_and_research', fuel: 60, biomass: 40, mineral: 80, research: 45 } },
+    ],
+  },
+  {
+    id: 'solar_anomaly',
+    queue: 'research',
+    work_required: 30,
+    loot: [
+      { probability: 0.5, reward: { kind: 'combo_resources_and_research', fuel: 95, biomass: 0, mineral: 40, research: 40 } },
+      { probability: 0.3, reward: { kind: 'complete_tech', preferred: 'solar_collectors' } },
+      { probability: 0.2, reward: { kind: 'grant_module', blueprint: 'phase_teleporter' } },
+    ],
+  },
+  {
+    id: 'derelict_shipyard',
+    queue: 'manufacture',
+    work_required: 36,
+    loot: [
+      { probability: 0.4, reward: { kind: 'grant_module', blueprint: 'rail_artillery' } },
+      { probability: 0.35, reward: { kind: 'resources', fuel: 70, biomass: 25, mineral: 130, pop: 0 } },
+      { probability: 0.25, reward: { kind: 'grant_module', blueprint: 'heavy_fabricator' } },
+    ],
+  },
+  {
+    id: 'bio_sanctuary',
+    queue: 'manufacture',
+    work_required: 32,
+    loot: [
+      { probability: 0.45, reward: { kind: 'resources', fuel: 30, biomass: 120, mineral: 40, pop: 18 } },
+      { probability: 0.35, reward: { kind: 'grant_module', blueprint: 'bio_arcology' } },
+      { probability: 0.2, reward: { kind: 'complete_tech', preferred: 'closed_loop_bio' } },
+    ],
+  },
 ];
 
 export const MOCK_CATALOG: StaticCatalog = {
@@ -332,6 +446,7 @@ export const MOCK_CATALOG: StaticCatalog = {
   gate_extract_radius: 62,
   blueprints: MOCK_BLUEPRINTS,
   techs: MOCK_TECHS,
+  special_projects: MOCK_SPECIAL_PROJECTS,
 };
 
 function makeSlots(repairBay: boolean): FacilitySlot[] {
@@ -348,8 +463,8 @@ function makeSlots(repairBay: boolean): FacilitySlot[] {
     { state: 'active', module: { item_id: 10, blueprint: 'light_artillery' }, enabled: false },
     repairBay
       ? { state: 'active', module: { item_id: 11, blueprint: 'repair_bay' }, enabled: true }
-      : { state: 'empty' },
-    { state: 'empty' },
+      : { state: 'active', module: { item_id: 12, blueprint: 'phase_teleporter' }, enabled: true },
+    { state: 'active', module: { item_id: 13, blueprint: 'singularity_generator' }, enabled: true },
     { state: 'empty' },
     { state: 'empty' },
     { state: 'empty' },
@@ -416,6 +531,7 @@ export function createMockPlayerView(overrides?: {
       max_hp: repairBay ? 260 : 180,
       taking_wall_damage: criticalHull,
       sensor_range: 1900,
+      sensor_range_lv2: 4180,
       resources: {
         fuel: lowFuel ? 14 : 112,
         biomass: biomassDepleted ? 0 : 94,
@@ -466,8 +582,9 @@ export function createMockPlayerView(overrides?: {
         },
       },
       completed_tech_mask: completedMask,
-      tech_progress: [28, 22, 0, 34, 0, 12, 44, repairBay ? 52 : 0, 0, 0, 0, 48, 52, 0],
+      tech_progress: [28, 22, 0, 34, 0, 12, 44, repairBay ? 52 : 0, 0, 0, 0, 48, 52, 0, 0, 0],
       active_projects: ['ancient_cipher', 'deep_scan_array'],
+      active_special_project: null,
       max_research_projects: 2,
       nav_mode: navMode,
       cruise_speed: 108,
@@ -537,6 +654,17 @@ export function createMockPlayerView(overrides?: {
       { id: 90, owner: 0, is_friendly: true, pos: { x: 1680, y: -1020 }, armed: true },
       { id: 91, owner: 1, is_friendly: false, pos: { x: 1380, y: -810 }, armed: true },
     ],
+    blackholes: [
+      {
+        id: 150,
+        owner: 0,
+        is_friendly: true,
+        pos: { x: 1540, y: -760 },
+        radius: 28,
+        remaining: 2.8,
+        max_lifetime: 4.0,
+      },
+    ],
     tracers: [
       { id: 200, kind: 'artillery', attacker: 0, from: { x: 1840, y: -1120 }, to: { x: 1480, y: -920 }, hit: true, ttl: 0.34, max_ttl: 0.45 },
       { id: 201, kind: 'drone_beam', attacker: 1, from: { x: 1480, y: -920 }, to: incomingAttack ? { x: 1840, y: -1120 } : { x: 1710, y: -1050 }, hit: incomingAttack, ttl: 0.18, max_ttl: 0.25 },
@@ -550,6 +678,60 @@ export function createMockPlayerView(overrides?: {
         resources: { fuel: 44, biomass: 52, mineral: 68 },
         module_count: 3,
         salvage_progress: 0.45,
+      },
+    ],
+    special_projects: [
+      {
+        id: 400,
+        kind: 'solar_anomaly',
+        host: { kind: 'star', star_id: 1 },
+        progress: 12,
+        work_required: 30,
+        active: false,
+        can_work: false,
+      },
+      {
+        id: 401,
+        kind: 'bio_sanctuary',
+        host: { kind: 'planet', planet_id: 0 },
+        progress: 16,
+        work_required: 32,
+        active: false,
+        can_work: true,
+      },
+    ],
+    dust_clouds: [
+      {
+        id: 500,
+        center: { x: 480, y: -1860 },
+        bound_radius: 1220,
+        seed: 701,
+        lobes: [
+          { x: -180, y: -1620, radius: 340 },
+          { x: 160, y: -1780, radius: 460 },
+          { x: 540, y: -1980, radius: 410 },
+          { x: 920, y: -1860, radius: 330 },
+          { x: 1220, y: -2060, radius: 240 },
+          { x: 310, y: -2280, radius: 290 },
+          { x: 640, y: -2420, radius: 210 },
+          { x: 680, y: -1580, radius: 260 },
+        ],
+      },
+      {
+        id: 501,
+        center: { x: -560, y: 180 },
+        bound_radius: 1320,
+        seed: 702,
+        lobes: [
+          { x: -1140, y: -120, radius: 350 },
+          { x: -820, y: 120, radius: 480 },
+          { x: -420, y: 310, radius: 430 },
+          { x: -40, y: 140, radius: 360 },
+          { x: 260, y: 340, radius: 250 },
+          { x: -540, y: 690, radius: 310 },
+          { x: -240, y: 840, radius: 220 },
+          { x: -940, y: 520, radius: 270 },
+        ],
       },
     ],
     route_preview: {

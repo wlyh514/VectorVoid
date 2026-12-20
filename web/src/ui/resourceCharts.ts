@@ -313,6 +313,8 @@ export function computeFlowBreakdown(
     storage: 0,
     factory: 0,
     repair: 0,
+    teleporter: 0,
+    blackhole_generator: 0,
   };
   let totalWorkingSlots = 0;
 
@@ -323,7 +325,13 @@ export function computeFlowBreakdown(
     totalWorkingSlots += 1;
     slotsByKind[spec.kind] += 1;
     if (spec.kind === 'research') upkeepByGroup.research += spec.fuel_upkeep;
-    else if (spec.kind === 'artillery' || spec.kind === 'drones' || spec.kind === 'mine_launcher') {
+    else if (
+      spec.kind === 'artillery' ||
+      spec.kind === 'drones' ||
+      spec.kind === 'mine_launcher' ||
+      spec.kind === 'teleporter' ||
+      spec.kind === 'blackhole_generator'
+    ) {
       upkeepByGroup.weapons += spec.fuel_upkeep;
     } else if (spec.kind === 'factory') {
       upkeepByGroup.factory += spec.fuel_upkeep;
@@ -364,7 +372,12 @@ export function computeFlowBreakdown(
     );
     if (flows.biomass_out_crew > 0.004 && totalWorkingSlots > 0) {
       const perSlotBio = flows.biomass_out_crew / totalWorkingSlots;
-      const weaponSlots = slotsByKind.artillery + slotsByKind.drones + slotsByKind.mine_launcher;
+      const weaponSlots =
+        slotsByKind.artillery +
+        slotsByKind.drones +
+        slotsByKind.mine_launcher +
+        slotsByKind.teleporter +
+        slotsByKind.blackhole_generator;
       rawExpense.push(
         { id: 'crew-res', label: t('res.src_crew_research'), value: slotsByKind.research * perSlotBio, color: '#b38cf7', icon: 'microscope' },
         { id: 'crew-wep', label: t('res.src_crew_weapons'), value: weaponSlots * perSlotBio, color: '#ef6c72', icon: 'target' },

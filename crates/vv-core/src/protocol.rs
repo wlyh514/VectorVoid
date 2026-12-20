@@ -1,4 +1,6 @@
-use crate::catalog::{BlueprintId, ResourcePool, TechId, TECH_COUNT};
+use crate::catalog::{
+    BlueprintId, ResourcePool, SpecialProjectKind, SpecialRewardKind, TechId, TECH_COUNT,
+};
 use crate::combat::{CombatTracer, ProjectileKind};
 use crate::math::Vec2;
 use crate::physics::RoutePreview;
@@ -6,11 +8,11 @@ use crate::ship::{
     DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode, RouteStop, ShipId, FACILITY_SLOTS,
 };
 use crate::world::{
-    DeathWalls, GalaxyConfig, GateStatus, PlanetKind, StarStyle, DEFAULT_YEARS_PER_SECOND,
-    MAP_HALF_SIZE, MAX_AI_COUNT, MAX_GATE_COUNT, MAX_MAP_HALF_SIZE, MAX_PLANET_RARITY,
-    MAX_PULSAR_COUNT, MAX_STAR_DENSITY, MAX_WALL_CLOSE_SPEED, MAX_YEARS_PER_SECOND, MIN_AI_COUNT,
-    MIN_GATE_COUNT, MIN_MAP_HALF_SIZE, MIN_PLANET_RARITY, MIN_STAR_DENSITY, MIN_YEARS_PER_SECOND,
-    WALL_CLOSE_SPEED,
+    DeathWalls, DustCloud, GalaxyConfig, GateStatus, PlanetKind, ProjectHost, StarStyle,
+    DEFAULT_YEARS_PER_SECOND, MAP_HALF_SIZE, MAX_AI_COUNT, MAX_GATE_COUNT, MAX_MAP_HALF_SIZE,
+    MAX_PLANET_RARITY, MAX_PULSAR_COUNT, MAX_STAR_DENSITY, MAX_WALL_CLOSE_SPEED,
+    MAX_YEARS_PER_SECOND, MIN_AI_COUNT, MIN_GATE_COUNT, MIN_MAP_HALF_SIZE, MIN_PLANET_RARITY,
+    MIN_STAR_DENSITY, MIN_YEARS_PER_SECOND, WALL_CLOSE_SPEED,
 };
 use serde::{Deserialize, Serialize};
 
@@ -171,6 +173,18 @@ pub enum Command {
         dir_x: f64,
         dir_y: f64,
     },
+    Teleport {
+        x: f64,
+        y: f64,
+    },
+    SpawnBlackhole {
+        x: f64,
+        y: f64,
+    },
+    StartSpecialProject {
+        project_id: u32,
+    },
+    CancelSpecialProject,
     SetPaused {
         paused: bool,
     },
@@ -227,6 +241,11 @@ pub enum GameEvent {
     },
     WallWarning {
         time: f64,
+    },
+    SpecialProjectCompleted {
+        time: f64,
+        project_kind: SpecialProjectKind,
+        reward: SpecialRewardKind,
     },
 }
 
@@ -286,6 +305,7 @@ pub struct OwnShipView {
     pub max_hp: f64,
     pub taking_wall_damage: bool,
     pub sensor_range: f64,
+    pub sensor_range_lv2: f64,
     pub resources: ResourcePool,
     pub caps: ResourcePool,
     pub population: f64,
@@ -297,6 +317,7 @@ pub struct OwnShipView {
     pub inventory: Vec<ModuleItem>,
     pub factory_queue: Vec<BlueprintId>,
     pub factory_progress: f64,
+    pub active_special_project: Option<u32>,
     pub rates: EconomyRates,
     pub completed_tech_mask: u32,
     pub tech_progress: [f64; TECH_COUNT],
@@ -347,6 +368,28 @@ pub struct DebrisView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MiniBlackholeView {
+    pub id: u32,
+    pub owner: ShipId,
+    pub is_friendly: bool,
+    pub pos: Vec2,
+    pub radius: f64,
+    pub remaining: f64,
+    pub max_lifetime: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpecialProjectView {
+    pub id: u32,
+    pub kind: SpecialProjectKind,
+    pub host: ProjectHost,
+    pub progress: f64,
+    pub work_required: f64,
+    pub active: bool,
+    pub can_work: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CivSummary {
     pub id: ShipId,
     pub name: String,
@@ -372,8 +415,11 @@ pub struct PlayerView {
     pub gates: Vec<WarpGateView>,
     pub contacts: Vec<ContactShipView>,
     pub mines: Vec<MineView>,
+    pub blackholes: Vec<MiniBlackholeView>,
     pub tracers: Vec<CombatTracer>,
     pub debris: Vec<DebrisView>,
+    pub special_projects: Vec<SpecialProjectView>,
+    pub dust_clouds: Vec<DustCloud>,
     pub route_preview: RoutePreview,
     pub events: Vec<GameEvent>,
     pub civs: Vec<CivSummary>,

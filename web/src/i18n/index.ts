@@ -1,4 +1,13 @@
-import type { BlueprintId, DeathReason, FacilityKind, PlanetKind, TechCategory, TechId } from '../protocol.ts';
+import type {
+  BlueprintId,
+  DeathReason,
+  FacilityKind,
+  PlanetKind,
+  SpecialProjectKind,
+  SpecialRewardKind,
+  TechCategory,
+  TechId,
+} from '../protocol.ts';
 
 export type Locale = 'en' | 'zh-CN';
 
@@ -15,7 +24,7 @@ const en = {
   'status.civs_alive': '{alive}/{total} civs',
   'status.solar_trickle': 'Solar trickle',
   'status.fuel_standby': 'Low-power standby',
-  'status.sim_speed': 'Game speed ({speed}×) · [ / ]',
+  'status.sim_speed': 'Game speed ({speed}×) · F / [ / ]',
 
   'objective.label': 'Objective',
   'objective.research_gate': 'Unlock Warp Gate tech ({done}/4)',
@@ -30,9 +39,9 @@ const en = {
   'guide.goal_title': 'How to Extract',
   'guide.goal_body': 'Escape through a Warp Gate before the Void Walls close or rivals destroy you. Research Warp Gate Activation (Wideband Sensors → Elder Cipher + Ion Injectors → Warp Gate Activation) and dock with at least one active crew member. Anyone can escape during the next 30 years. After that, a crew must reactivate the gate.',
   'guide.resources_title': 'Resources & Pulsars',
-  'guide.resources_body': 'Normal stars refill {fuel}. Habitable planets supply {biomass} for active {pop}. Rocky planets supply {mineral} for fabricating modules. Rare Pulsars grant up to +300% {research} speed with zero {fuel} and broadcast every ship in the system.',
-  'guide.controls_title': 'Controls',
-  'guide.controls_body': 'Left-click any object to inspect/order · Right-click object or empty space to fly immediately · Drag ship (or WASD) for manual thrust · Pinch or scroll to zoom · Shift+Click to append waypoints · Space to pause · [ / ] for 0.25×–4× speed · T for movement traces · X to cut thrust · M to deploy a mine behind your ship.',
+  'guide.resources_body': 'Normal stars refill {fuel} rapidly. Habitable planets supply {biomass} for active {pop}. Rocky planets supply {mineral} for fabricating modules. Rare Pulsars grant up to +300% {research} speed, provide a smaller {fuel} field, and broadcast every ship in the system. Cosmic dust clouds block Lv1 (0.1×) and Lv2 (0.4×) vision along sightlines.',
+  'guide.controls_title': 'Controls & Hotkeys',
+  'guide.controls_body': 'Left-click: inspect/order · Right-click: fly/order · Drag ship (WASD): thrust · Shift+Click: queue · Scroll/Pinch: zoom · 1–5: panels · Space: pause · F / [ / ]: speed · Q: Phase Blink · E: Mini Blackhole · M: Mine · O: orbit/dock selected · L: lock target · J: special project · N: auto-engage · X: cut thrust · K: clear route · C: center · G: galaxy · V: vectors · T: traces.',
   'guide.dismiss': 'Start command',
 
   'kernel.local': 'Local WASM',
@@ -40,6 +49,9 @@ const en = {
   'menu.label': 'Game menu',
   'menu.return': 'Back to game',
   'menu.leave': 'Exit to main menu',
+  'menu.give_up_return': 'Give up to AI & Return to room',
+  'menu.give_up_hint': 'Hand your civilization to AI control and return to the room. The match ends immediately once all players have returned.',
+  'menu.return_room': 'Return to room',
   'menu.confirm': 'Leave this session?',
   'menu.warning': 'You’ll lose your place and any unsaved recording.',
   'menu.live': 'Multiplayer is live. Only the host can pause the match.',
@@ -106,6 +118,62 @@ const en = {
   'lobby.invalid_url': 'Enter a server URL starting with ws:// or wss://.',
   'lobby.server_unavailable': 'Could not reach the lobby. Check the server address and connect again.',
   'lobby.room_closed': 'The room has closed. Choose another room or create one.',
+  'lobby.title_tagline': 'Explore structured galaxies, harness anomalies, outmaneuver rivals, and extract before the Void Walls close.',
+  'lobby.subtitle_browser': 'Connect to a host server, create a room, or join an open fleet.',
+  'lobby.subtitle_room': 'Persistent room — configure the galaxy, ready up, and launch multiple matches.',
+  'lobby.room_settings': 'Match configuration',
+  'lobby.room_settings_readonly': 'Host configures galaxy rules before launch.',
+  'lobby.role_pilot': 'Pilot',
+  'lobby.role_spectator': 'Spectator',
+  'lobby.in_game': 'In match',
+  'lobby.in_room': 'In room',
+  'lobby.match_live_banner': 'Match is currently running. Wait here for pilots to return, or spectate live.',
+  'lobby.spectate_live': 'Spectate live match',
+  'lobby.randomize_seed': 'Random',
+  'lobby.connected': 'Connected',
+  'lobby.offline': 'Disconnected',
+  'lobby.return_to_room': 'Return to room',
+
+  'ability.teleport': 'Phase Blink',
+  'ability.blackhole': 'Mini Blackhole',
+  'ability.mine': 'Proximity Mine',
+  'ability.targeting_teleport': 'Click within range to Phase Blink (Right-click / Esc to cancel)',
+  'ability.targeting_blackhole': 'Click within range to spawn Mini Blackhole (Right-click / Esc to cancel)',
+  'ability.ready': 'Ready',
+  'ability.no_fuel': 'Need {fuel} F',
+  'ability.range': '{range} km',
+  'ability.cost': '{fuel} F',
+  'ability.cooldown': '{dur} cd',
+  'ability.duration': '{dur} life',
+
+  'sp.title': 'Anomaly / Special Project',
+  'sp.queue_research': 'Research queue',
+  'sp.queue_manufacture': 'Factory queue',
+  'sp.start': 'Investigate',
+  'sp.stop': 'Pause project',
+  'sp.need_orbit': 'Orbit to investigate',
+  'sp.loot_title': 'Possible outcomes',
+  'sp.kind.ancient_data_vault': 'Ancient Data Vault',
+  'sp.kind.precursor_relic': 'Precursor Monolith',
+  'sp.kind.solar_anomaly': 'Chronal Corona Anomaly',
+  'sp.kind.derelict_shipyard': 'Derelict Drydock',
+  'sp.kind.bio_sanctuary': 'Precursor Bio-Sanctuary',
+  'sp.reward_resources': '+{parts}',
+  'sp.reward_research': '+{amount} Research',
+  'sp.reward_complete_tech': 'Complete {tech}',
+  'sp.reward_complete_random_tech': 'Complete random tech',
+  'sp.reward_module': 'Module: {bp}',
+  'sp.reward_combo': '+{parts} & +{research} Research',
+  'event.special_project_completed': 'Anomaly resolved ({kind}): {reward}',
+
+  'ship.crew_gauge': '{workers}/{cap} crew',
+  'ship.crew_gauge_open': '{workers} crew',
+  'ship.cat_abilities': 'Tactical Systems',
+  'chart.gate_open_badge': 'OPEN · {dur}',
+  'chart.gate_charging_badge': 'CHARGING {pct}%',
+  'chart.gate_dormant_badge': 'DORMANT',
+  'chart.gate_unknown_badge': 'UNKNOWN',
+  'chart.blackhole_badge': 'SINGULARITY {dur}',
 
   'time.year_short': '{val} yr',
   'time.per_year': '/yr',
@@ -323,6 +391,7 @@ const en = {
   'alert.gate_race_desc': '{gate} is {pct}% charged.',
   'alert.tech_done_title': 'Research completed',
   'alert.module_done_title': 'Module fabricated',
+  'alert.sp_done_title': 'Anomaly resolved',
 
   'nav.title': 'Flight plan',
   'nav.mode_manual': 'Manual thrust',
@@ -384,7 +453,7 @@ const en = {
   'inspect.follow_ship': 'Follow',
   'inspect.loot_debris': 'Loot debris',
   'inspect.star_normal': 'Normal star — refills fuel',
-  'inspect.star_pulsar': 'Rare Pulse Star — research boost, no fuel, exposes system',
+  'inspect.star_pulsar': 'Rare Pulse Star — research boost, smaller fuel field, exposes system',
   'inspect.gate_unknown': 'Status hidden (outside sensor range)',
   'inspect.gate_dormant': 'Dormant',
   'inspect.gate_own_progress': 'Your activation: {pct}%',
@@ -473,6 +542,8 @@ const en = {
   'kind.storage': 'Storage',
   'kind.factory': 'Factory',
   'kind.repair': 'Hull repair',
+  'kind.teleporter': 'Phase Blink',
+  'kind.blackhole_generator': 'Singularity Gen',
 
   'bp.habitat_module': 'Habitat District',
   'bp.bio_arcology': 'Bio-Arcology',
@@ -488,6 +559,8 @@ const en = {
   'bp.fabricator': 'Module Factory',
   'bp.heavy_fabricator': 'Heavy Factory',
   'bp.repair_bay': 'Repair Bay',
+  'bp.phase_teleporter': 'Phase Teleporter',
+  'bp.singularity_generator': 'Mini Blackhole Gen',
 
   'tech.wideband_sensors': 'Wideband Sensors',
   'tech.deep_scan_array': 'Deep Scan Array',
@@ -503,6 +576,8 @@ const en = {
   'tech.proximity_mines': 'Proximity Mines',
   'tech.ancient_cipher': 'Elder Cipher',
   'tech.warp_gate_activation': 'Warp Gate Activation',
+  'tech.phase_folding': 'Phase Folding',
+  'tech.singularity_forge': 'Singularity Forge',
   'tech.lab_capacity': 'Each lab uses up to 7 active crew. Add more labs to put more crew to work.',
   'tech.gate_path': 'Required for Warp Gate Activation',
   'tech.sensor_gain': 'Sensors +{value} km',
@@ -529,7 +604,7 @@ const zhCN: Record<MessageKey, string> = {
   'status.civs_alive': '{alive}/{total} 文明存活',
   'status.solar_trickle': '恒星微充能',
   'status.fuel_standby': '低功耗待机',
-  'status.sim_speed': '模拟倍速 ({speed}×) · [ / ]',
+  'status.sim_speed': '模拟倍速 ({speed}×) · F / [ / ]',
 
   'objective.label': '当前目标',
   'objective.research_gate': '解锁跃迁门科技 ({done}/4)',
@@ -544,9 +619,9 @@ const zhCN: Record<MessageKey, string> = {
   'guide.goal_title': '撤离目标',
   'guide.goal_body': '在虚空死墙吞噬星系或被敌对文明摧毁前，穿过跃迁门撤离。研发「跃迁门激活协议」（宽频传感器 → 远古密文 + 离子喷注器 → 跃迁门激活协议）后，保持至少一名船员在岗并停靠跃迁门以激活。激活后 30 年内，任何文明均可撤离。此后需重新激活跃迁门。',
   'guide.resources_title': '资源与脉冲星',
-  'guide.resources_body': '普通恒星补充 {fuel}；宜居行星为活跃 {pop} 提供 {biomass}；岩石行星产出制造模块所需的 {mineral}。稀有脉冲星最高提供 +300% {research} 加速，但无 {fuel} 且会向全星系暴露星系内所有飞船。',
-  'guide.controls_title': '操作说明',
-  'guide.controls_body': '左键点击天体查看/下令 · 右键点击天体或空域立即飞行 · 拖拽飞船（或 WASD）手动推进 · 双指捏合或滚轮缩放 · Shift+点击追加航点 · 空格暂停 · [ / ] 切换 0.25×–4× 倍速 · T 显示历史航迹 · X 关闭推进 · M 在船后布设水雷。',
+  'guide.resources_body': '普通恒星高效补充 {fuel}；宜居行星为活跃 {pop} 提供 {biomass}；岩石行星产出制造模块所需的 {mineral}。稀有脉冲星最高提供 +300% {research} 加速并附带小型 {fuel} 场，同时向全星系暴露星系内所有飞船。星际尘埃云会将穿过方向的 Lv1 视野缩至 0.1×、Lv2 视野缩至 0.4×。',
+  'guide.controls_title': '操作与快捷键',
+  'guide.controls_body': '左键：查看/下令 · 右键：立即飞行 · 拖拽飞船/WASD：推进 · Shift+点击：追加航点 · 滚轮/捏合：缩放 · 1–5：功能面板 · 空格：暂停 · F / [ / ]：切速 · Q：相位跃迁 · E：微型黑洞 · M：布设水雷 · O：环绕/停靠选中目标 · L：锁定敌舰 · J：执行特殊项目 · N：自动开火 · X：停机 · K：清空航线 · C：居中 · G：全景 · V：矢量 · T：航迹。',
   'guide.dismiss': '开始指挥',
 
   'kernel.local': '本地 WASM',
@@ -554,6 +629,9 @@ const zhCN: Record<MessageKey, string> = {
   'menu.label': '游戏菜单',
   'menu.return': '返回游戏',
   'menu.leave': '退出到主菜单',
+  'menu.give_up_return': '托管给 AI 并返回房间',
+  'menu.give_up_hint': '将你的文明交由 AI 接管并返回房间。所有玩家均返回房间后对局将立即结束。',
+  'menu.return_room': '返回房间',
   'menu.confirm': '退出当前对局？',
   'menu.warning': '当前席位和未保存的录像将丢失。',
   'menu.live': '多人对局仍在进行，只有房主可以暂停。',
@@ -620,6 +698,62 @@ const zhCN: Record<MessageKey, string> = {
   'lobby.invalid_url': '请输入以 ws:// 或 wss:// 开头的服务器地址。',
   'lobby.server_unavailable': '无法连接大厅。请检查服务器地址并重试。',
   'lobby.room_closed': '房间已关闭。请选择其他房间或创建房间。',
+  'lobby.title_tagline': '探索结构化星系，发掘远古异常，智斗群雄，在虚空死墙合拢前跃迁撤离。',
+  'lobby.subtitle_browser': '连接服务器、创建房间或加入开放舰队。',
+  'lobby.subtitle_room': '持久房间 — 在房内自由调整星系参数，可连续开启多局游戏。',
+  'lobby.room_settings': '对局配置',
+  'lobby.room_settings_readonly': '由房主在开局前调整星系规则。',
+  'lobby.role_pilot': '驾驶员',
+  'lobby.role_spectator': '观战者',
+  'lobby.in_game': '对局中',
+  'lobby.in_room': '在房内',
+  'lobby.match_live_banner': '对局正在进行中。你可以在此等待其他玩家返回，或进入观战。',
+  'lobby.spectate_live': '观战当前对局',
+  'lobby.randomize_seed': '随机',
+  'lobby.connected': '已连接',
+  'lobby.offline': '未连接',
+  'lobby.return_to_room': '返回房间',
+
+  'ability.teleport': '相位跃迁',
+  'ability.blackhole': '微型黑洞',
+  'ability.mine': '近炸水雷',
+  'ability.targeting_teleport': '点击射程内任意位置进行相位跃迁（右键 / Esc 取消）',
+  'ability.targeting_blackhole': '点击射程内任意位置生成微型黑洞（右键 / Esc 取消）',
+  'ability.ready': '就绪',
+  'ability.no_fuel': '需 {fuel} 燃料',
+  'ability.range': '{range} km',
+  'ability.cost': '{fuel} 燃料',
+  'ability.cooldown': '冷却 {dur}',
+  'ability.duration': '持续 {dur}',
+
+  'sp.title': '远古异常 / 特殊项目',
+  'sp.queue_research': '消耗科研队列',
+  'sp.queue_manufacture': '消耗制造队列',
+  'sp.start': '开始调查',
+  'sp.stop': '暂停项目',
+  'sp.need_orbit': '环绕该天体后可开展',
+  'sp.loot_title': '可能收获',
+  'sp.kind.ancient_data_vault': '远古资料库',
+  'sp.kind.precursor_relic': '先驱者巨碑',
+  'sp.kind.solar_anomaly': '时序日冕异常',
+  'sp.kind.derelict_shipyard': '废弃星港船坞',
+  'sp.kind.bio_sanctuary': '先驱生态圣所',
+  'sp.reward_resources': '+{parts}',
+  'sp.reward_research': '+{amount} 科研进度',
+  'sp.reward_complete_tech': '立即完成「{tech}」',
+  'sp.reward_complete_random_tech': '随机完成一项可研发科技',
+  'sp.reward_module': '获得模块：{bp}',
+  'sp.reward_combo': '+{parts} 并获得 +{research} 科研进度',
+  'event.special_project_completed': '完成特殊项目（{kind}）：{reward}',
+
+  'ship.crew_gauge': '{workers}/{cap} 船员',
+  'ship.crew_gauge_open': '{workers} 船员',
+  'ship.cat_abilities': '战术主动系统',
+  'chart.gate_open_badge': '已开启 · {dur}',
+  'chart.gate_charging_badge': '充能中 {pct}%',
+  'chart.gate_dormant_badge': '休眠中',
+  'chart.gate_unknown_badge': '状态未知',
+  'chart.blackhole_badge': '微型黑洞 {dur}',
 
   'time.year_short': '{val} 年',
   'time.per_year': '/年',
@@ -837,6 +971,7 @@ const zhCN: Record<MessageKey, string> = {
   'alert.gate_race_desc': '{gate} 已充能 {pct}%。',
   'alert.tech_done_title': '科研项目完成',
   'alert.module_done_title': '模块制造完成',
+  'alert.sp_done_title': '异象研究完成',
 
   'nav.title': '航线规划',
   'nav.mode_manual': '手动推进',
@@ -898,7 +1033,7 @@ const zhCN: Record<MessageKey, string> = {
   'inspect.follow_ship': '跟随目标',
   'inspect.loot_debris': '前往打捞',
   'inspect.star_normal': '普通恒星 — 靠近补充燃料',
-  'inspect.star_pulsar': '稀有脉冲星 — 科研倍增、无燃料、暴露星系内全部目标',
+  'inspect.star_pulsar': '稀有脉冲星 — 科研倍增、附带小型燃料场、暴露星系内全部目标',
   'inspect.gate_unknown': '状态未知（位于侦测范围外）',
   'inspect.gate_dormant': '休眠中',
   'inspect.gate_own_progress': '己方激活进度：{pct}%',
@@ -987,6 +1122,8 @@ const zhCN: Record<MessageKey, string> = {
   'kind.storage': '储藏室',
   'kind.factory': '工厂',
   'kind.repair': '船体维修',
+  'kind.teleporter': '相位跃迁',
+  'kind.blackhole_generator': '黑洞发生器',
 
   'bp.habitat_module': '居住舱段',
   'bp.bio_arcology': '生态穹顶',
@@ -1002,6 +1139,8 @@ const zhCN: Record<MessageKey, string> = {
   'bp.fabricator': '模块工厂',
   'bp.heavy_fabricator': '重型工厂',
   'bp.repair_bay': '维修舱',
+  'bp.phase_teleporter': '相位跃迁仪',
+  'bp.singularity_generator': '微型黑洞发生器',
 
   'tech.wideband_sensors': '宽频传感器',
   'tech.deep_scan_array': '深空扫描阵列',
@@ -1017,6 +1156,8 @@ const zhCN: Record<MessageKey, string> = {
   'tech.proximity_mines': '近炸水雷',
   'tech.ancient_cipher': '远古密文',
   'tech.warp_gate_activation': '跃迁门激活协议',
+  'tech.phase_folding': '空间折叠跃迁',
+  'tech.singularity_forge': '奇点引力锻造',
   'tech.lab_capacity': '每间实验室最多可安排 7 名在岗船员。增设实验室可让更多船员参与科研。',
   'tech.gate_path': '跃迁门激活协议的前置科技',
   'tech.sensor_gain': '侦测距离 +{value} 公里',
@@ -1085,6 +1226,40 @@ export function tPlanetKind(kind: PlanetKind): string {
 
 export function tTechCategory(c: TechCategory): string {
   return t(`cat.${c}` as MessageKey);
+}
+
+export function tSpecialProject(kind: SpecialProjectKind): string {
+  return t(`sp.kind.${kind}` as MessageKey);
+}
+
+export function formatSpecialReward(reward: SpecialRewardKind): string {
+  const formatParts = (fuel: number, biomass: number, mineral: number, pop = 0): string => {
+    const parts: string[] = [];
+    if (fuel > 0) parts.push(`${Math.round(fuel)} ${t('telemetry.fuel')}`);
+    if (biomass > 0) parts.push(`${Math.round(biomass)} ${t('telemetry.biomass')}`);
+    if (mineral > 0) parts.push(`${Math.round(mineral)} ${t('telemetry.mineral')}`);
+    if (pop > 0) parts.push(`${Math.round(pop)} ${t('telemetry.pop')}`);
+    return parts.join(', ');
+  };
+  switch (reward.kind) {
+    case 'resources':
+      return t('sp.reward_resources', {
+        parts: formatParts(reward.fuel, reward.biomass, reward.mineral, reward.pop),
+      });
+    case 'research_progress':
+      return t('sp.reward_research', { amount: Math.round(reward.amount) });
+    case 'complete_tech':
+      return reward.preferred
+        ? t('sp.reward_complete_tech', { tech: tTech(reward.preferred) })
+        : t('sp.reward_complete_random_tech');
+    case 'grant_module':
+      return t('sp.reward_module', { bp: tBlueprint(reward.blueprint) });
+    case 'combo_resources_and_research':
+      return t('sp.reward_combo', {
+        parts: formatParts(reward.fuel, reward.biomass, reward.mineral),
+        research: Math.round(reward.research),
+      });
+  }
 }
 
 export function tDeathReason(reason: DeathReason): string {

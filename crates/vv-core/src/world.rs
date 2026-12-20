@@ -1,22 +1,24 @@
-use crate::math::{Rng, Vec2, TAU};
+use crate::catalog::SpecialProjectKind;
+use crate::math::{cos, sin, Rng, Vec2, TAU};
+use crate::ship::{DUST_LV1_VISION_MULT, DUST_LV2_VISION_MULT};
 use serde::{Deserialize, Serialize};
 
 pub const MAP_HALF_SIZE: f64 = 5600.0;
 pub const MIN_MAP_HALF_SIZE: f64 = 3200.0;
-pub const MAX_MAP_HALF_SIZE: f64 = 12000.0;
-pub const MIN_STAR_DENSITY: f64 = 0.4;
+pub const MAX_MAP_HALF_SIZE: f64 = 24000.0;
+pub const MIN_STAR_DENSITY: f64 = 0.25;
 pub const MAX_STAR_DENSITY: f64 = 2.5;
 pub const MIN_PLANET_RARITY: f64 = 0.4;
-pub const MAX_PLANET_RARITY: f64 = 2.5;
+pub const MAX_PLANET_RARITY: f64 = 3.0;
 pub const MIN_AI_COUNT: usize = 1;
-pub const MAX_AI_COUNT: usize = 30;
-pub const MAX_PULSAR_COUNT: usize = 8;
+pub const MAX_AI_COUNT: usize = 40;
+pub const MAX_PULSAR_COUNT: usize = 16;
 pub const MIN_GATE_COUNT: usize = 1;
-pub const MAX_GATE_COUNT: usize = 8;
-pub const MAX_WALL_CLOSE_SPEED: f64 = 30.0;
+pub const MAX_GATE_COUNT: usize = 12;
+pub const MAX_WALL_CLOSE_SPEED: f64 = 50.0;
 pub const DEFAULT_YEARS_PER_SECOND: f64 = 0.5;
 pub const MIN_YEARS_PER_SECOND: f64 = 0.1;
-pub const MAX_YEARS_PER_SECOND: f64 = 8.0;
+pub const MAX_YEARS_PER_SECOND: f64 = 12.0;
 
 pub const WALL_MIN_HALF: f64 = 780.0;
 pub const WALL_GRACE_TIME: f64 = 20.0;
@@ -54,7 +56,7 @@ pub const PULSAR_EXPOSURE_RADIUS: f64 = 1280.0;
 pub const PULSAR_RESEARCH_FLUX: f64 = 180_000.0;
 pub const PULSAR_BONUS_CAP: f64 = 3.0; // Up to +3.0x (4.0x total research rate)
 
-pub const PLANET_EXTRACT_RANGE_FACTOR: f64 = 2.6; // Orbit within radius*2.6 + 85 km
+pub const PLANET_EXTRACT_RANGE_FACTOR: f64 = 2.6; // Orbit within radius*2.6 + 95 km
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -116,10 +118,7 @@ impl Planet {
     #[inline]
     pub fn velocity_at(&self, time: f64) -> Vec2 {
         let dir = Vec2::from_angle(self.orbit_phase + self.orbit_rate * time);
-        Vec2::new(
-            -self.orbit_speed * dir.y,
-            self.orbit_speed * dir.x,
-        )
+        Vec2::new(-self.orbit_speed * dir.y, self.orbit_speed * dir.x)
     }
 
     #[inline]
@@ -128,14 +127,49 @@ impl Planet {
     }
 }
 
+/// Host entity to which an ancient anomaly / special project is attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProjectHost {
+    Star { star_id: u16 },
+    Planet { planet_id: u16 },
+}
+
+/// An anomaly or ancient artifact attached to a star or planet.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpecialProject {
+    pub id: u32,
+    pub kind: SpecialProjectKind,
+    pub host: ProjectHost,
+    pub completed: bool,
+    /// Per-civilization accumulated progress (indexed densely by ShipId).
+    pub progress_by_ship: Vec<f64>,
+}
+
+/// Circular lobe making up an irregular cosmic dust cloud.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DustLobe {
+    pub x: f64,
+    pub y: f64,
+    pub radius: f64,
+}
+
+/// Irregular interstellar cosmic dust cloud that attenuates directional vision
+/// (0.1× Lv1 vision distance and 0.4× Lv2 vision distance along sightlines through dust).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DustCloud {
+    pub id: u16,
+    pub center: Vec2,
+    pub bound_radius: f64,
+    pub lobes: Vec<DustLobe>,
+    pub seed: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum GateStatus {
     Dormant,
-    Activating {
-        by_ship: u16,
-        progress: f64,
-    },
+    Activating { by_ship: u16, progress: f64 },
     Active { closes_at_tick: u64 },
 }
 
@@ -209,6 +243,93 @@ impl DeathWalls {
     }
 }
 
+/// Static uniform spatial hash grid over stars for O(local) gravity/planet queries on large galaxies.
+#[derive(Clone, Default)]
+pub struct StarSpatialGrid {
+    origin: f64,
+    cell_size: f64,
+    dim: usize,
+    /// Prefix sums of length `dim * dim + 1`.
+    offsets: Vec<u32>,
+    /// Flat star indices sorted by cell.
+    indices: Vec<u16>,
+}
+
+impl StarSpatialGrid {
+    pub fn build(stars: &[Star], map_half_size: f64) -> Self {
+        if stars.is_empty() {
+            return Self::default();
+        }
+        let cell_size = 2048.0;
+        let extent = map_half_size + cell_size;
+        let origin = -extent;
+        let dim = (((extent * 2.0) / cell_size).ceil() as usize).clamp(1, 64);
+        let cell_count = dim * dim;
+        let mut counts = vec![0u32; cell_count];
+        let cell_of = |pos: Vec2| -> usize {
+            let cx = (((pos.x - origin) / cell_size).floor() as isize).clamp(0, dim as isize - 1)
+                as usize;
+            let cy = (((pos.y - origin) / cell_size).floor() as isize).clamp(0, dim as isize - 1)
+                as usize;
+            cy * dim + cx
+        };
+        for s in stars {
+            counts[cell_of(s.pos)] += 1;
+        }
+        let mut offsets = vec![0u32; cell_count + 1];
+        for c in 0..cell_count {
+            offsets[c + 1] = offsets[c] + counts[c];
+        }
+        let mut cursor = offsets[..cell_count].to_vec();
+        let mut indices = vec![0u16; stars.len()];
+        for s in stars {
+            let c = cell_of(s.pos);
+            indices[cursor[c] as usize] = s.id;
+            cursor[c] += 1;
+        }
+        Self {
+            origin,
+            cell_size,
+            dim,
+            offsets,
+            indices,
+        }
+    }
+
+    #[inline]
+    pub fn for_each_in_range(
+        &self,
+        stars: &[Star],
+        pos: Vec2,
+        range: f64,
+        mut visit: impl FnMut(&Star),
+    ) {
+        if self.dim == 0 || stars.is_empty() {
+            for s in stars {
+                visit(s);
+            }
+            return;
+        }
+        let inv = 1.0 / self.cell_size;
+        let max_c = self.dim as isize - 1;
+        let min_x = (((pos.x - range - self.origin) * inv).floor() as isize).clamp(0, max_c) as usize;
+        let max_x = (((pos.x + range - self.origin) * inv).floor() as isize).clamp(0, max_c) as usize;
+        let min_y = (((pos.y - range - self.origin) * inv).floor() as isize).clamp(0, max_c) as usize;
+        let max_y = (((pos.y + range - self.origin) * inv).floor() as isize).clamp(0, max_c) as usize;
+        for cy in min_y..=max_y {
+            let row = cy * self.dim;
+            for cx in min_x..=max_x {
+                let c = row + cx;
+                let start = self.offsets[c] as usize;
+                let end = self.offsets[c + 1] as usize;
+                for &sid in &self.indices[start..end] {
+                    visit(&stars[sid as usize]);
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Galaxy {
     pub seed: u64,
@@ -217,16 +338,19 @@ pub struct Galaxy {
     pub stars: Vec<Star>,
     pub planets: Vec<Planet>,
     pub gates: Vec<WarpGate>,
+    pub dust_clouds: Vec<DustCloud>,
+    pub special_projects: Vec<SpecialProject>,
     pub walls: DeathWalls,
     pub spawn_star_ids: Vec<u16>,
+    pub star_grid: StarSpatialGrid,
 }
 
 const STAR_NAMES: &[&str] = &[
-    "Ilex", "Antares", "Serein", "Lumen", "Oriel", "Aster", "Kestrel", "Lyra",
-    "Calyx", "Tern", "Vesper", "Helios", "Cinder", "Nadir", "Solis", "Draco",
-    "Tethys", "Orpheus", "Halcyon", "Aurelia", "Myra", "Vega", "Cygnus", "Corvus",
-    "Boreal", "Zephyr", "Arctis", "Sable", "Altair", "Rigel", "Deneb", "Mira",
-    "Talon", "Cetus", "Vela", "Pavo", "Lynx", "Aries", "Fornax", "Pyxis",
+    "Ilex", "Antares", "Serein", "Lumen", "Oriel", "Aster", "Kestrel", "Lyra", "Calyx", "Tern",
+    "Vesper", "Helios", "Cinder", "Nadir", "Solis", "Draco", "Tethys", "Orpheus", "Halcyon",
+    "Aurelia", "Myra", "Vega", "Cygnus", "Corvus", "Boreal", "Zephyr", "Arctis", "Sable",
+    "Altair", "Rigel", "Deneb", "Mira", "Talon", "Cetus", "Vela", "Pavo", "Lynx", "Aries",
+    "Fornax", "Pyxis",
 ];
 
 const PULSAR_NAMES: &[&str] = &[
@@ -238,11 +362,19 @@ const PULSAR_NAMES: &[&str] = &[
     "Lorentz Beacon",
     "Nyctos Pulsar",
     "Siren-4 Pulsar",
+    "Quasar-V Beacon",
+    "Tachyon Pulsar",
+    "Hyperion Beacon",
+    "Cygnet-7 Pulsar",
+    "Erebus Beacon",
+    "Nyx-3 Pulsar",
+    "Solstice Beacon",
+    "Vortex-11 Pulsar",
 ];
 
 const PLANET_NAMES: &[&str] = &[
-    "Pallas", "Mirra", "Eos", "Dione", "Leto", "Ione", "Hesper", "Vela",
-    "Opal", "Enyo", "Rhea", "Thalassa", "Ceres", "Kora", "Nysa", "Leda",
+    "Pallas", "Mirra", "Eos", "Dione", "Leto", "Ione", "Hesper", "Vela", "Opal", "Enyo", "Rhea",
+    "Thalassa", "Ceres", "Kora", "Nysa", "Leda",
 ];
 
 const GATE_NAMES: &[&str] = &[
@@ -254,7 +386,178 @@ const GATE_NAMES: &[&str] = &[
     "Gate Zeta",
     "Gate Eta",
     "Gate Theta",
+    "Gate Iota",
+    "Gate Kappa",
+    "Gate Lambda",
+    "Gate Omega",
 ];
+
+#[derive(Clone, Copy)]
+enum SystemArchetype {
+    Starter,
+    Balanced,
+    MiningCluster,
+    BioOasis,
+    RingedBelt,
+    SparseFuelDepot,
+}
+
+/// Non-uniform galactic generation template (generation phase only, not a runtime entity).
+#[derive(Clone, Copy)]
+enum GalacticStructure {
+    Spiral { arms: usize, twist: f64, base_angle: f64 },
+    Archipelago { count: usize, base_angle: f64 },
+    RingAndSpokes { spokes: usize, base_angle: f64 },
+    TwinRift { axis_angle: f64 },
+}
+
+impl GalacticStructure {
+    fn choose(rng: &mut Rng) -> Self {
+        let base_angle = rng.range_f64(0.0, TAU);
+        match rng.range_usize(5) {
+            0 => Self::Spiral {
+                arms: 2,
+                twist: rng.range_f64(2.1, 3.4),
+                base_angle,
+            },
+            1 => Self::Spiral {
+                arms: 3,
+                twist: rng.range_f64(1.7, 2.8),
+                base_angle,
+            },
+            2 => Self::Archipelago {
+                count: 4 + rng.range_usize(3),
+                base_angle,
+            },
+            3 => Self::RingAndSpokes {
+                spokes: 3 + rng.range_usize(3),
+                base_angle,
+            },
+            _ => Self::TwinRift {
+                axis_angle: base_angle,
+            },
+        }
+    }
+
+    /// Sample a non-uniform candidate star position adhering to the underlying structure.
+    fn sample_star_pos(&self, map_half_size: f64, margin: f64, rng: &mut Rng) -> Vec2 {
+        let usable = (map_half_size - margin).max(1200.0);
+        // ~20% lone frontier/stepping-stone stars across voids for strategic risk/reward.
+        if rng.chance(0.20) {
+            return Vec2::new(
+                rng.range_f64(-usable, usable),
+                rng.range_f64(-usable, usable),
+            );
+        }
+        let raw = match *self {
+            Self::Spiral {
+                arms,
+                twist,
+                base_angle,
+            } => {
+                let arm = rng.range_usize(arms) as f64;
+                let frac = rng.next_f64().powf(0.75);
+                let r = (0.18 + frac * 0.80) * usable;
+                let spread = 0.24 * (1.0 - frac * 0.35);
+                let angle =
+                    base_angle + arm * (TAU / arms as f64) + frac * twist + rng.range_f64(-spread, spread);
+                Vec2::from_angle(angle) * r
+            }
+            Self::Archipelago { count, base_angle } => {
+                let c_idx = rng.range_usize(count) as f64;
+                let c_angle = base_angle + c_idx * (TAU / count as f64);
+                let c_dist = usable * (0.48 + ((c_idx as usize % 2) as f64) * 0.24);
+                let center = Vec2::from_angle(c_angle) * c_dist;
+                if rng.chance(0.22) {
+                    // Bridge star between adjacent clusters
+                    let next_angle = base_angle + (c_idx + 1.0) * (TAU / count as f64);
+                    let next_center = Vec2::from_angle(next_angle) * (usable * 0.56);
+                    let lerp = rng.range_f64(0.25, 0.75);
+                    let jitter = Vec2::from_angle(rng.range_f64(0.0, TAU))
+                        * rng.range_f64(0.0, usable * 0.12);
+                    center * (1.0 - lerp) + next_center * lerp + jitter
+                } else {
+                    let local_r = rng.next_f64().sqrt() * usable * 0.28;
+                    center + Vec2::from_angle(rng.range_f64(0.0, TAU)) * local_r
+                }
+            }
+            Self::RingAndSpokes { spokes, base_angle } => {
+                if rng.chance(0.52) {
+                    // Dense outer rim
+                    let angle = rng.range_f64(0.0, TAU);
+                    let r = usable * rng.range_f64(0.66, 0.94);
+                    Vec2::from_angle(angle) * r
+                } else {
+                    // Spoke corridor leading inward toward the central gates
+                    let spoke = rng.range_usize(spokes) as f64;
+                    let angle = base_angle + spoke * (TAU / spokes as f64);
+                    let r = usable * rng.range_f64(0.22, 0.85);
+                    let dir = Vec2::from_angle(angle);
+                    let perp = Vec2::new(-dir.y, dir.x);
+                    dir * r + perp * rng.range_f64(-usable * 0.08, usable * 0.08)
+                }
+            }
+            Self::TwinRift { axis_angle } => {
+                let axis = Vec2::from_angle(axis_angle);
+                let perp = Vec2::new(-axis.y, axis.x);
+                let side = if rng.chance(0.5) { 1.0 } else { -1.0 };
+                if rng.chance(0.14) {
+                    // Rare stepping-stone star inside the central rift
+                    let along = rng.range_f64(-usable * 0.65, usable * 0.65);
+                    let across = rng.range_f64(-usable * 0.16, usable * 0.16);
+                    perp * along + axis * across
+                } else {
+                    let lobe_center = axis * (side * usable * 0.56);
+                    let across = rng.range_f64(-usable * 0.28, usable * 0.28);
+                    let along = rng.range_f64(-usable * 0.72, usable * 0.72);
+                    lobe_center + axis * across + perp * along
+                }
+            }
+        };
+        Vec2::new(raw.x.clamp(-usable, usable), raw.y.clamp(-usable, usable))
+    }
+
+    /// Sample a preferred void/inter-arm point for placing cosmic dust clouds.
+    fn sample_dust_anchor(&self, map_half_size: f64, rng: &mut Rng) -> Vec2 {
+        let usable = (map_half_size * 0.82).max(1200.0);
+        let raw = match *self {
+            Self::Spiral {
+                arms,
+                twist,
+                base_angle,
+            } => {
+                // Half-phase offset places dust cleanly inside the dark inter-arm lanes!
+                let arm = rng.range_usize(arms) as f64 + 0.5;
+                let frac = rng.range_f64(0.18, 0.92);
+                let r = frac * usable;
+                let angle =
+                    base_angle + arm * (TAU / arms as f64) + frac * twist + rng.range_f64(-0.25, 0.25);
+                Vec2::from_angle(angle) * r
+            }
+            Self::TwinRift { axis_angle } => {
+                let axis = Vec2::from_angle(axis_angle);
+                let perp = Vec2::new(-axis.y, axis.x);
+                if rng.chance(0.55) {
+                    // Heavy dust belt running down the central rift!
+                    perp * rng.range_f64(-usable * 0.85, usable * 0.85)
+                        + axis * rng.range_f64(-usable * 0.22, usable * 0.22)
+                } else {
+                    Vec2::new(rng.range_f64(-usable, usable), rng.range_f64(-usable, usable))
+                }
+            }
+            Self::RingAndSpokes { spokes, base_angle } => {
+                let gap = rng.range_usize(spokes) as f64 + 0.5;
+                let angle = base_angle + gap * (TAU / spokes as f64) + rng.range_f64(-0.22, 0.22);
+                let r = usable * rng.range_f64(0.28, 0.72);
+                Vec2::from_angle(angle) * r
+            }
+            Self::Archipelago { .. } => {
+                Vec2::new(rng.range_f64(-usable, usable), rng.range_f64(-usable, usable))
+            }
+        };
+        Vec2::new(raw.x.clamp(-usable, usable), raw.y.clamp(-usable, usable))
+    }
+}
 
 fn push_star_system(
     stars: &mut Vec<Star>,
@@ -262,7 +565,7 @@ fn push_star_system(
     name_idx: &mut usize,
     pos: Vec2,
     is_pulsar: bool,
-    guaranteed_starter: bool,
+    archetype: SystemArchetype,
     pulsar_name_idx: usize,
     planet_rarity: f64,
     rng: &mut Rng,
@@ -283,10 +586,15 @@ fn push_star_system(
     let style = if is_pulsar {
         StarStyle::Pulsar
     } else {
-        match rng.range_usize(3) {
-            0 => StarStyle::Ember,
-            1 => StarStyle::Gold,
-            _ => StarStyle::Blue,
+        match archetype {
+            SystemArchetype::SparseFuelDepot => StarStyle::Ember,
+            SystemArchetype::BioOasis => StarStyle::Gold,
+            SystemArchetype::MiningCluster => StarStyle::Blue,
+            _ => match rng.range_usize(3) {
+                0 => StarStyle::Ember,
+                1 => StarStyle::Gold,
+                _ => StarStyle::Blue,
+            },
         }
     };
     let radius = if is_pulsar {
@@ -302,7 +610,7 @@ fn push_star_system(
     let star_seed = rng.next_u32();
     let planet_start = planets.len() as u16;
     let rarity = planet_rarity.clamp(MIN_PLANET_RARITY, MAX_PLANET_RARITY);
-    let planet_count = if guaranteed_starter {
+    let planet_count = if matches!(archetype, SystemArchetype::Starter) {
         if rarity <= 0.65 {
             4
         } else if rarity <= 1.35 {
@@ -310,16 +618,15 @@ fn push_star_system(
         } else {
             2
         }
-    } else if (rarity - 1.0).abs() < 1e-6 {
-        if is_pulsar {
-            2 + rng.range_usize(2)
-        } else {
-            2 + rng.range_usize(3)
-        }
     } else {
+        let archetype_mean = match archetype {
+            SystemArchetype::SparseFuelDepot => 0.8,
+            SystemArchetype::MiningCluster | SystemArchetype::BioOasis => 3.2,
+            SystemArchetype::RingedBelt => 2.7,
+            _ => if is_pulsar { 2.3 } else { 2.6 },
+        };
         let abundance = 1.0 / rarity;
-        let base_mean = (if is_pulsar { 2.5 } else { 3.0 }) * abundance;
-        let raw = (base_mean + rng.range_f64(-0.9, 0.9)).clamp(0.0, 6.0);
+        let raw = (archetype_mean * abundance + rng.range_f64(-0.85, 0.85)).clamp(0.0, 6.0);
         let whole = raw.floor() as usize;
         let frac = raw - (whole as f64);
         (whole + usize::from(rng.chance(frac))).min(6)
@@ -328,8 +635,8 @@ fn push_star_system(
     let p_name_base = rng.range_usize(PLANET_NAMES.len());
 
     for p in 0..planet_count {
-        let kind = if guaranteed_starter {
-            match p {
+        let kind = match archetype {
+            SystemArchetype::Starter => match p {
                 0 => PlanetKind::Habitable,
                 1 => PlanetKind::Rocky,
                 2 => PlanetKind::Ringed,
@@ -338,12 +645,28 @@ fn push_star_system(
                     4..=6 => PlanetKind::Habitable,
                     _ => PlanetKind::Ringed,
                 },
-            }
-        } else {
-            match rng.range_usize(10) {
-                0..=3 => PlanetKind::Rocky,
-                4..=6 => PlanetKind::Habitable,
-                _ => PlanetKind::Ringed,
+            },
+            SystemArchetype::MiningCluster => match rng.range_usize(10) {
+                0..=6 => PlanetKind::Rocky,
+                7..=8 => PlanetKind::Ringed,
+                _ => PlanetKind::Habitable,
+            },
+            SystemArchetype::BioOasis => match rng.range_usize(10) {
+                0..=5 => PlanetKind::Habitable,
+                6..=7 => PlanetKind::Ringed,
+                _ => PlanetKind::Rocky,
+            },
+            SystemArchetype::RingedBelt => match rng.range_usize(10) {
+                0..=5 => PlanetKind::Ringed,
+                6..=8 => PlanetKind::Rocky,
+                _ => PlanetKind::Habitable,
+            },
+            SystemArchetype::SparseFuelDepot | SystemArchetype::Balanced => {
+                match rng.range_usize(10) {
+                    0..=3 => PlanetKind::Rocky,
+                    4..=6 => PlanetKind::Habitable,
+                    _ => PlanetKind::Ringed,
+                }
             }
         };
         let size = match kind {
@@ -391,6 +714,312 @@ fn push_star_system(
     star_id
 }
 
+fn generate_dust_clouds(
+    structure: GalacticStructure,
+    map_half_size: f64,
+    stars: &[Star],
+    gates: &[WarpGate],
+    rng: &mut Rng,
+) -> Vec<DustCloud> {
+    let area_scale = (map_half_size / MAP_HALF_SIZE).powi(2);
+    let target_clouds = (6.5 * area_scale.sqrt()).round().clamp(4.0, 24.0) as usize;
+    let mut clouds = Vec::with_capacity(target_clouds);
+
+    let lobe_clear = |x: f64, y: f64, r: f64| -> bool {
+        let p = Vec2::new(x, y);
+        // Never overlap star cores or starter immediate orbits, nor warp gate dock rings.
+        if stars.iter().any(|s| {
+            let min_d = s.radius + r + 105.0;
+            s.pos.dist_sq(p) < min_d * min_d
+        }) {
+            return false;
+        }
+        if gates.iter().any(|g| {
+            let min_d = GATE_DOCK_RADIUS + r + 85.0;
+            g.pos.dist_sq(p) < min_d * min_d
+        }) {
+            return false;
+        }
+        true
+    };
+
+    let max_attempts = target_clouds * 32;
+    let mut attempts = 0;
+    while clouds.len() < target_clouds && attempts < max_attempts {
+        attempts += 1;
+        let anchor = structure.sample_dust_anchor(map_half_size, rng);
+        // Keep large clouds spread across distinct interstellar lanes.
+        if clouds
+            .iter()
+            .any(|c: &DustCloud| c.center.dist_sq(anchor) < 1380.0 * 1380.0)
+        {
+            continue;
+        }
+        let base_r = rng.range_f64(320.0, 560.0);
+        if !lobe_clear(anchor.x, anchor.y, base_r) {
+            continue;
+        }
+
+        // Choose an asymmetric nebula morphology: sinuous filament, jagged crescent, or branching cluster.
+        let morph = rng.range_usize(3);
+        let spine_angle = rng.range_f64(0.0, TAU);
+        let curve = match morph {
+            0 => rng.range_f64(-0.35, 0.35), // Sweeping sinuous filament
+            1 => {
+                // Sharp crescent arc
+                let s = if rng.range_usize(2) == 0 { 1.0 } else { -1.0 };
+                s * rng.range_f64(0.42, 0.78)
+            }
+            _ => rng.range_f64(-0.65, 0.65), // Jagged multi-tendril cloud
+        };
+        let spine_steps = 5 + rng.range_usize(5); // 5..=9 spine lobes
+        let branch_count = 1 + rng.range_usize(3); // 1..=3 side tendrils
+        let mut lobes = Vec::with_capacity(spine_steps + branch_count * 2);
+        lobes.push(DustLobe {
+            x: anchor.x,
+            y: anchor.y,
+            radius: base_r,
+        });
+
+        let try_push = |lobes: &mut Vec<DustLobe>, pt: Vec2, r: f64| -> bool {
+            let margin = (r * 0.4).max(160.0);
+            if pt.x.abs() >= map_half_size - margin || pt.y.abs() >= map_half_size - margin {
+                return false;
+            }
+            if !lobe_clear(pt.x, pt.y, r) {
+                return false;
+            }
+            lobes.push(DustLobe {
+                x: pt.x,
+                y: pt.y,
+                radius: r,
+            });
+            true
+        };
+
+        // Grow both directions along an irregular meandering spine with wide radius variation.
+        for dir_idx in 0..2 {
+            let mut cur = anchor;
+            let mut cur_r = base_r;
+            let mut ang = if dir_idx == 0 {
+                spine_angle
+            } else {
+                spine_angle + std::f64::consts::PI + rng.range_f64(-0.55, 0.55)
+            };
+            let half_steps = if dir_idx == 0 {
+                (spine_steps + 1) / 2
+            } else {
+                spine_steps / 2
+            };
+            let dir_sign = if dir_idx == 0 { 1.0 } else { -1.0 };
+
+            for step in 0..half_steps {
+                let jitter = if morph == 2 {
+                    rng.range_f64(-0.95, 0.95)
+                } else {
+                    rng.range_f64(-0.58, 0.58)
+                };
+                ang += curve * dir_sign + jitter;
+                let taper = (1.0 - step as f64 * 0.08).max(0.45);
+                let r = (base_r * taper * rng.range_f64(0.42, 1.16)).clamp(160.0, 620.0);
+                let step_len = (cur_r + r) * rng.range_f64(0.46, 0.78);
+                let next = Vec2::new(cur.x + cos(ang) * step_len, cur.y + sin(ang) * step_len);
+                if try_push(&mut lobes, next, r) {
+                    cur = next;
+                    cur_r = r;
+                } else {
+                    // Try deflecting around the nearby star/gate so tendrils wrap organically.
+                    let alt_ang = ang + dir_sign * 0.85;
+                    let alt_r = (r * 0.72).max(150.0);
+                    let alt_len = (cur_r + alt_r) * 0.56;
+                    let alt = Vec2::new(
+                        cur.x + cos(alt_ang) * alt_len,
+                        cur.y + sin(alt_ang) * alt_len,
+                    );
+                    if try_push(&mut lobes, alt, alt_r) {
+                        cur = alt;
+                        cur_r = alt_r;
+                        ang = alt_ang;
+                    }
+                }
+            }
+        }
+
+        // Spawn irregular offshoot tendrils branching off interior spine lobes.
+        let spine_len = lobes.len();
+        for _ in 0..branch_count {
+            if spine_len == 0 {
+                break;
+            }
+            let parent = lobes[rng.range_usize(spine_len)];
+            let side = if rng.range_usize(2) == 0 { 1.0 } else { -1.0 };
+            let mut b_ang = spine_angle + side * rng.range_f64(0.75, 1.65);
+            let mut cur = Vec2::new(parent.x, parent.y);
+            let mut cur_r = parent.radius;
+            let b_steps = 1 + rng.range_usize(3); // 1..=3 wisp lobes per branch
+            for _ in 0..b_steps {
+                let r = (cur_r * rng.range_f64(0.48, 0.82)).clamp(135.0, 440.0);
+                let step_len = (cur_r + r) * rng.range_f64(0.48, 0.74);
+                let next = Vec2::new(cur.x + cos(b_ang) * step_len, cur.y + sin(b_ang) * step_len);
+                if try_push(&mut lobes, next, r) {
+                    cur = next;
+                    cur_r = r;
+                    b_ang += rng.range_f64(-0.75, 0.75);
+                } else {
+                    break;
+                }
+            }
+        }
+
+        if lobes.len() < 4 {
+            continue;
+        }
+        let mut cx = 0.0;
+        let mut cy = 0.0;
+        for l in &lobes {
+            cx += l.x;
+            cy += l.y;
+        }
+        let center = Vec2::new(cx / lobes.len() as f64, cy / lobes.len() as f64);
+        let mut bound_radius = 0.0f64;
+        for l in &lobes {
+            let d = center.dist(Vec2::new(l.x, l.y)) + l.radius;
+            if d > bound_radius {
+                bound_radius = d;
+            }
+        }
+        clouds.push(DustCloud {
+            id: clouds.len() as u16,
+            center,
+            bound_radius,
+            lobes,
+            seed: rng.next_u32(),
+        });
+    }
+    clouds
+}
+
+fn generate_special_projects(
+    stars: &[Star],
+    planets: &[Planet],
+    spawn_star_ids: &[u16],
+    civ_count: usize,
+    rng: &mut Rng,
+) -> Vec<SpecialProject> {
+    let mut projects = Vec::new();
+    let mut next_id = 1u32;
+
+    for star in stars {
+        if spawn_star_ids.contains(&star.id) {
+            continue;
+        }
+        // ~34% of non-starter systems host an ancient anomaly or precursor artifact.
+        if !rng.chance(0.34) {
+            continue;
+        }
+        let p_start = star.planet_start as usize;
+        let p_end = p_start + star.planet_count as usize;
+        let sys_planets = &planets[p_start..p_end];
+
+        let attach_to_planet = !sys_planets.is_empty() && rng.chance(0.62);
+        let (host, kind) = if attach_to_planet {
+            let planet = &sys_planets[rng.range_usize(sys_planets.len())];
+            let kind = match planet.kind {
+                PlanetKind::Habitable => match rng.range_usize(3) {
+                    0 | 1 => SpecialProjectKind::BioSanctuary,
+                    _ => SpecialProjectKind::AncientDataVault,
+                },
+                PlanetKind::Rocky => match rng.range_usize(3) {
+                    0 => SpecialProjectKind::PrecursorRelic,
+                    1 => SpecialProjectKind::DerelictShipyard,
+                    _ => SpecialProjectKind::AncientDataVault,
+                },
+                PlanetKind::Ringed => match rng.range_usize(3) {
+                    0 => SpecialProjectKind::DerelictShipyard,
+                    1 => SpecialProjectKind::PrecursorRelic,
+                    _ => SpecialProjectKind::AncientDataVault,
+                },
+            };
+            (ProjectHost::Planet { planet_id: planet.id }, kind)
+        } else {
+            let kind = if star.is_pulsar {
+                SpecialProjectKind::SolarAnomaly
+            } else {
+                match rng.range_usize(3) {
+                    0 => SpecialProjectKind::SolarAnomaly,
+                    1 => SpecialProjectKind::AncientDataVault,
+                    _ => SpecialProjectKind::DerelictShipyard,
+                }
+            };
+            (ProjectHost::Star { star_id: star.id }, kind)
+        };
+
+        projects.push(SpecialProject {
+            id: next_id,
+            kind,
+            host,
+            completed: false,
+            progress_by_ship: vec![0.0; civ_count],
+        });
+        next_id += 1;
+    }
+
+    // Guarantee at least 2 special projects on sparse/small galaxies when non-starter stars exist.
+    if projects.len() < 2 {
+        for star in stars {
+            if spawn_star_ids.contains(&star.id) {
+                continue;
+            }
+            let already = projects.iter().any(|p| match p.host {
+                ProjectHost::Star { star_id } => star_id == star.id,
+                ProjectHost::Planet { planet_id } => planets[planet_id as usize].star_id == star.id,
+            });
+            if already {
+                continue;
+            }
+            projects.push(SpecialProject {
+                id: next_id,
+                kind: if next_id % 2 == 1 {
+                    SpecialProjectKind::AncientDataVault
+                } else {
+                    SpecialProjectKind::PrecursorRelic
+                },
+                host: ProjectHost::Star { star_id: star.id },
+                completed: false,
+                progress_by_ship: vec![0.0; civ_count],
+            });
+            next_id += 1;
+            if projects.len() >= 2 {
+                break;
+            }
+        }
+    }
+
+    projects
+}
+
+/// Ray-circle intersection interval `[t0, t1]` along segment `origin + u * t` (`0 <= t <= len`).
+#[inline]
+fn segment_circle_interval(
+    origin: Vec2,
+    u: Vec2,
+    seg_len: f64,
+    center: Vec2,
+    radius: f64,
+) -> Option<(f64, f64)> {
+    let oc = origin - center;
+    let b = oc.dot(u);
+    let c = oc.len_sq() - radius * radius;
+    let disc = b * b - c;
+    if disc <= 0.0 {
+        return None;
+    }
+    let root = disc.sqrt();
+    let t0 = (-b - root).max(0.0);
+    let t1 = (-b + root).min(seg_len);
+    (t1 > t0).then_some((t0, t1))
+}
+
 impl Galaxy {
     pub fn generate(seed: u64, civ_count: usize, cfg: GalaxyConfig) -> Self {
         let map_half_size = cfg.map_half_size.clamp(MIN_MAP_HALF_SIZE, MAX_MAP_HALF_SIZE);
@@ -399,9 +1028,10 @@ impl Galaxy {
         let pulsar_count = cfg.pulsar_count.min(MAX_PULSAR_COUNT);
         let gate_count = cfg.gate_count.clamp(MIN_GATE_COUNT, MAX_GATE_COUNT);
         let wall_close_speed = cfg.wall_close_speed.clamp(0.0, MAX_WALL_CLOSE_SPEED);
-        let wall_min_half = (map_half_size * (WALL_MIN_HALF / MAP_HALF_SIZE)).clamp(480.0, 1200.0);
+        let wall_min_half = (map_half_size * (WALL_MIN_HALF / MAP_HALF_SIZE)).clamp(480.0, 2200.0);
 
         let mut rng = Rng::new(seed);
+        let structure = GalacticStructure::choose(&mut rng);
         let mut stars = Vec::with_capacity(civ_count + 24);
         let mut planets = Vec::with_capacity((civ_count + 24) * 3);
         let mut spawn_star_ids = Vec::with_capacity(civ_count);
@@ -427,8 +1057,6 @@ impl Galaxy {
         let mut name_idx = rng.range_usize(STAR_NAMES.len());
 
         // 2. Place outer-ring starter systems (1 per civilization, evenly spaced).
-        // When spawning more than 12 civilizations, stagger odd/even systems across
-        // inner and outer spawn rings so adjacent starter orbits remain well separated.
         let spawn_count = civ_count.max(4);
         let spawn_base = rng.range_f64(0.0, TAU);
         let spawn_min_r = map_half_size * (3750.0 / MAP_HALF_SIZE);
@@ -448,9 +1076,8 @@ impl Galaxy {
             .min(map_half_size - 540.0)
             .max(outer_spawn_min_r + 80.0);
         for i in 0..spawn_count {
-            let angle = spawn_base
-                + (i as f64) * angle_step
-                + rng.range_f64(-angle_jitter, angle_jitter);
+            let angle =
+                spawn_base + (i as f64) * angle_step + rng.range_f64(-angle_jitter, angle_jitter);
             let dist = if stagger_rings {
                 if i % 2 == 0 {
                     rng.range_f64(outer_spawn_min_r, outer_spawn_max_r)
@@ -467,7 +1094,7 @@ impl Galaxy {
                 &mut name_idx,
                 pos,
                 false,
-                true,
+                SystemArchetype::Starter,
                 0,
                 planet_rarity,
                 &mut rng,
@@ -475,14 +1102,43 @@ impl Galaxy {
             spawn_star_ids.push(id);
         }
 
-        // 3. Place Rare Pulse Stars in the mid-ring (strategic research hotspots).
+        // Reorder spawn_star_ids via greedy farthest-point dispersion so any prefix of
+        // sequential multiplayer seats (0, 1, 2, ...) spawns maximally scattered across
+        // opposite sectors of the galaxy rather than on adjacent slices of the ring.
+        if spawn_star_ids.len() > 2 {
+            let mut remaining = spawn_star_ids;
+            let mut scattered = Vec::with_capacity(remaining.len());
+            scattered.push(remaining.swap_remove(0));
+            while !remaining.is_empty() {
+                let mut best_idx = 0;
+                let mut best_min_dist_sq = -1.0f64;
+                for (idx, &cand_id) in remaining.iter().enumerate() {
+                    let cand_pos = stars[cand_id as usize].pos;
+                    let mut min_d_sq = f64::MAX;
+                    for &picked_id in &scattered {
+                        let d_sq = cand_pos.dist_sq(stars[picked_id as usize].pos);
+                        if d_sq < min_d_sq {
+                            min_d_sq = d_sq;
+                        }
+                    }
+                    if min_d_sq > best_min_dist_sq {
+                        best_min_dist_sq = min_d_sq;
+                        best_idx = idx;
+                    }
+                }
+                scattered.push(remaining.swap_remove(best_idx));
+            }
+            spawn_star_ids = scattered;
+        }
+
+        // 3. Place Rare Pulse Stars in strategic mid-ring positions.
         let pulsar_base = spawn_base + 0.52;
-        let pulsar_min_r = map_half_size * (2150.0 / MAP_HALF_SIZE);
-        let pulsar_max_r = (map_half_size * (2900.0 / MAP_HALF_SIZE)).max(pulsar_min_r + 150.0);
+        let pulsar_min_r = map_half_size * (2050.0 / MAP_HALF_SIZE);
+        let pulsar_max_r = (map_half_size * (3050.0 / MAP_HALF_SIZE)).max(pulsar_min_r + 150.0);
         for i in 0..pulsar_count {
             let angle = pulsar_base
                 + (i as f64) * (TAU / pulsar_count.max(1) as f64)
-                + rng.range_f64(-0.22, 0.22);
+                + rng.range_f64(-0.28, 0.28);
             let dist = rng.range_f64(pulsar_min_r, pulsar_max_r);
             let pos = Vec2::from_angle(angle) * dist;
             push_star_system(
@@ -491,45 +1147,60 @@ impl Galaxy {
                 &mut name_idx,
                 pos,
                 true,
-                false,
+                SystemArchetype::Balanced,
                 i,
                 planet_rarity,
                 &mut rng,
             );
         }
 
-        // 4. Fill remaining galaxy with normal stars scaled by map area and star_density.
+        // 4. Fill remaining galaxy with generally lower-density, non-uniform structured stars.
         let area_scale = (map_half_size / MAP_HALF_SIZE).powi(2);
-        let extra_stars = (13.0 * area_scale * star_density).round().clamp(0.0, 72.0) as usize;
+        let extra_stars = (8.5 * area_scale.powf(0.82) * star_density)
+            .round()
+            .clamp(0.0, 110.0) as usize;
         let target_stars = spawn_count + pulsar_count + extra_stars;
-        let min_star_dist = (1450.0 / star_density.sqrt()).clamp(880.0, 2200.0);
+        let min_star_dist = (1640.0 / star_density.sqrt()).clamp(950.0, 2900.0);
         let min_star_dist_sq = min_star_dist * min_star_dist;
-        let margin = (map_half_size * 0.15).clamp(550.0, 950.0);
-        let max_attempts = (target_stars * 45).max(600);
+        let margin = (map_half_size * 0.12).clamp(550.0, 1400.0);
+        let max_attempts = (target_stars * 55).max(700);
         let mut attempts = 0;
         while stars.len() < target_stars && attempts < max_attempts {
             attempts += 1;
-            let pos = Vec2::new(
-                rng.range_f64(-map_half_size + margin, map_half_size - margin),
-                rng.range_f64(-map_half_size + margin, map_half_size - margin),
-            );
-            // Keep clear of other stars and warp gates.
+            let pos = structure.sample_star_pos(map_half_size, margin, &mut rng);
             let too_close_star = stars.iter().any(|s| s.pos.dist_sq(pos) < min_star_dist_sq);
-            let too_close_gate = gates.iter().any(|g| g.pos.dist_sq(pos) < 720.0 * 720.0);
+            let too_close_gate = gates.iter().any(|g| g.pos.dist_sq(pos) < 760.0 * 760.0);
             if !too_close_star && !too_close_gate {
+                let archetype = match rng.range_usize(10) {
+                    0..=1 => SystemArchetype::MiningCluster,
+                    2..=3 => SystemArchetype::BioOasis,
+                    4..=5 => SystemArchetype::RingedBelt,
+                    6..=7 => SystemArchetype::SparseFuelDepot,
+                    _ => SystemArchetype::Balanced,
+                };
                 push_star_system(
                     &mut stars,
                     &mut planets,
                     &mut name_idx,
                     pos,
                     false,
-                    false,
+                    archetype,
                     0,
                     planet_rarity,
                     &mut rng,
                 );
             }
         }
+
+        // 5. Place irregular cosmic dust clouds in voids & interstellar corridors between stars.
+        let dust_clouds = generate_dust_clouds(structure, map_half_size, &stars, &gates, &mut rng);
+
+        // 6. Attach ancient anomalies / special projects to non-starter stars and planets.
+        let special_projects =
+            generate_special_projects(&stars, &planets, &spawn_star_ids, civ_count, &mut rng);
+
+        // 7. Build static spatial grid over stars for O(local) physics & vision queries.
+        let star_grid = StarSpatialGrid::build(&stars, map_half_size);
 
         Self {
             seed,
@@ -538,8 +1209,11 @@ impl Galaxy {
             stars,
             planets,
             gates,
+            dust_clouds,
+            special_projects,
             walls: DeathWalls::new(map_half_size, wall_close_speed),
             spawn_star_ids,
+            star_grid,
         }
     }
 
@@ -557,11 +1231,118 @@ impl Galaxy {
         p.position_at(s.pos, time)
     }
 
+    #[inline]
+    pub fn project_host_position(&self, host: ProjectHost, time: f64) -> Vec2 {
+        match host {
+            ProjectHost::Star { star_id } => self.stars[star_id as usize].pos,
+            ProjectHost::Planet { planet_id } => self.planet_position(planet_id, time),
+        }
+    }
+
     /// Returns whether a world position is exposed by any Rare Pulse Star.
     #[inline]
     pub fn is_pulsar_exposed(&self, pos: Vec2) -> bool {
         self.stars.iter().any(|s| {
             s.is_pulsar && s.pos.dist_sq(pos) <= s.exposure_radius * s.exposure_radius
+        })
+    }
+
+    /// Effective optical distance from `origin` to `target` accounting for cosmic dust clouds.
+    /// Inside dust, each km costs `1 / vision_mult` km of sight range (`10×` for Lv1, `2.5×` for Lv2).
+    /// Zero heap allocations.
+    pub fn dust_optical_distance(&self, origin: Vec2, target: Vec2, vision_mult: f64) -> f64 {
+        let delta = target - origin;
+        let dist_sq = delta.len_sq();
+        if dist_sq < 1e-12 || self.dust_clouds.is_empty() {
+            return dist_sq.sqrt();
+        }
+        let dist = dist_sq.sqrt();
+        let u = delta * (1.0 / dist);
+
+        let mut intervals = [(0.0f64, 0.0f64); 32];
+        let mut count = 0usize;
+
+        for cloud in &self.dust_clouds {
+            if segment_circle_interval(origin, u, dist, cloud.center, cloud.bound_radius).is_none()
+            {
+                continue;
+            }
+            for lobe in &cloud.lobes {
+                if let Some(iv) = segment_circle_interval(
+                    origin,
+                    u,
+                    dist,
+                    Vec2::new(lobe.x, lobe.y),
+                    lobe.radius,
+                ) {
+                    if count < intervals.len() {
+                        intervals[count] = iv;
+                        count += 1;
+                    }
+                }
+            }
+        }
+
+        if count == 0 {
+            return dist;
+        }
+
+        // Insertion sort small stack array by interval start.
+        for i in 1..count {
+            let key = intervals[i];
+            let mut j = i;
+            while j > 0 && intervals[j - 1].0 > key.0 {
+                intervals[j] = intervals[j - 1];
+                j -= 1;
+            }
+            intervals[j] = key;
+        }
+
+        let mut dust_len = 0.0;
+        let (mut cur_a, mut cur_b) = intervals[0];
+        for &(a, b) in &intervals[1..count] {
+            if a <= cur_b {
+                if b > cur_b {
+                    cur_b = b;
+                }
+            } else {
+                dust_len += cur_b - cur_a;
+                cur_a = a;
+                cur_b = b;
+            }
+        }
+        dust_len += cur_b - cur_a;
+
+        let clear_len = (dist - dust_len).max(0.0);
+        clear_len + dust_len / vision_mult.max(0.01)
+    }
+
+    /// Strict Lv1 vision check (full entity visibility) respecting cosmic dust clouds.
+    #[inline]
+    pub fn can_see_lv1(&self, origin: Vec2, target: Vec2, lv1_range: f64) -> bool {
+        if lv1_range <= 0.0 || origin.dist_sq(target) > lv1_range * lv1_range {
+            return false;
+        }
+        self.dust_optical_distance(origin, target, DUST_LV1_VISION_MULT) <= lv1_range
+    }
+
+    /// Lv2 vision check (reveals star planets & anomalies) respecting cosmic dust clouds.
+    #[inline]
+    pub fn can_see_lv2(&self, origin: Vec2, target: Vec2, lv2_range: f64) -> bool {
+        if lv2_range <= 0.0 || origin.dist_sq(target) > lv2_range * lv2_range {
+            return false;
+        }
+        self.dust_optical_distance(origin, target, DUST_LV2_VISION_MULT) <= lv2_range
+    }
+
+    /// Whether a point lies inside any cosmic dust cloud.
+    #[inline]
+    pub fn is_in_dust(&self, pos: Vec2) -> bool {
+        self.dust_clouds.iter().any(|c| {
+            c.center.dist_sq(pos) <= c.bound_radius * c.bound_radius
+                && c.lobes
+                    .iter()
+                    .any(|l| Vec2::new(l.x, l.y).dist_sq(pos) <= l.radius * l.radius)
         })
     }
 }

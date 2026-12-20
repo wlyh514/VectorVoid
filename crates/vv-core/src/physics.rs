@@ -1,3 +1,4 @@
+use crate::combat::MiniBlackhole;
 use crate::math::{impact_fraction, Vec2, TAU};
 use crate::ship::{NavMode, OrbitFollowLock, RouteStop, ShipId, ShipNav, ShipPhysics};
 use crate::world::{Galaxy, Planet, Star, PULSAR_BONUS_CAP, PULSAR_RESEARCH_FLUX};
@@ -15,8 +16,13 @@ pub const ENGINE_ACCELERATION: f64 = 46.0;
 /// Fuel units per second at 100% engine power (base tank = 120 units -> ~25s full burn, matching gravity).
 pub const FULL_POWER_FUEL_RATE: f64 = 4.6;
 pub const FULL_TANK_DELTA_V_PER_FUEL: f64 = ENGINE_ACCELERATION / FULL_POWER_FUEL_RATE;
-/// Star refueling flux in fuel units * km^2 / s (at r=200 km -> ~2.6 fuel/s).
-pub const STAR_FUEL_FLUX: f64 = 104_000.0;
+/// Star refueling flux in fuel units * km^2 / s (at r=200 km -> ~3.4 fuel/s).
+pub const STAR_FUEL_FLUX: f64 = 136_000.0;
+/// Smaller pulsar fuel field flux (at r=200 km -> ~0.9 fuel/s) over a tighter radius.
+pub const PULSAR_FUEL_FLUX: f64 = 36_000.0;
+pub const PULSAR_FUEL_RANGE: f64 = 820.0;
+pub const PULSAR_FUEL_RANGE_SQ: f64 = PULSAR_FUEL_RANGE * PULSAR_FUEL_RANGE;
+pub const PULSAR_FULL_FUEL_RANGE_SQ: f64 = 560.0 * 560.0;
 
 const APPROACH_RATE: f64 = 0.36;
 const APPROACH_SPEED: f64 = 64.0;
@@ -60,7 +66,22 @@ pub struct StepOutcome {
     pub pulsar_bonus: f64,
     pub star_impact: bool,
     pub planet_impact_damage: f64,
+    pub blackhole_impact_damage: f64,
     pub advance_stop: bool,
+}
+
+#[inline]
+fn has_active_blackhole_gravity(
+    pos: Vec2,
+    blackholes: &[MiniBlackhole],
+    bh_elapsed: f64,
+) -> bool {
+    if blackholes.is_empty() {
+        return false;
+    }
+    blackholes
+        .iter()
+        .any(|bh| bh.remaining > bh_elapsed && bh.pos.dist_sq(pos) < GRAVITY_RANGE_SQ)
 }
 
 #[inline]
@@ -270,26 +291,28 @@ fn point_course(
     target: Vec2,
     galaxy: &Galaxy,
     planet_host: Option<u16>,
+    blackholes: &[MiniBlackhole],
+    bh_elapsed: f64,
 ) -> (Vec2, bool) {
     let delta = target - pos;
     let dist = delta.len();
     let direct = delta.normalized_or_zero();
     let mut course = direct;
     let mut first = dist.min(1050.0);
+    let search_range = first + 350.0;
     let mut detouring = false;
-    for star in &galaxy.stars {
-        let rel = pos - star.pos;
+    let mut consider_body = |body_pos: Vec2, body_radius: f64, margin: f64| {
+        let rel = pos - body_pos;
         let ahead = -rel.dot(direct);
         if ahead <= 0.0 || ahead > first {
-            continue;
+            return;
         }
-        let margin = if planet_host == Some(star.id) { 96.0 } else { 150.0 };
-        let safe = (star.radius + margin)
-            .min(target.dist(star.pos) - 12.0)
-            .max(star.radius + SHIP_RADIUS + 30.0);
+        let safe = (body_radius + margin)
+            .min(target.dist(body_pos) - 12.0)
+            .max(body_radius + SHIP_RADIUS + 30.0);
         let miss = rel.cross(direct);
         if miss.abs() >= safe {
-            continue;
+            return;
         }
         let range = rel.len().max(1.0);
         let outward = rel * (1.0 / range);
@@ -313,6 +336,17 @@ fn point_course(
         course = outward * radial_weight + tangent * (side_weight * side);
         first = ahead;
         detouring = true;
+    };
+    galaxy
+        .star_grid
+        .for_each_in_range(&galaxy.stars, pos, search_range, |star| {
+            let margin = if planet_host == Some(star.id) { 96.0 } else { 150.0 };
+            consider_body(star.pos, star.radius, margin);
+        });
+    for bh in blackholes {
+        if bh.remaining > bh_elapsed {
+            consider_body(bh.pos, bh.radius, 115.0);
+        }
     }
     (course, detouring)
 }
@@ -327,6 +361,8 @@ fn guide_point_rendezvous(
     cruise_speed: f64,
     stop_on_arrival: bool,
     galaxy: &Galaxy,
+    blackholes: &[MiniBlackhole],
+    bh_elapsed: f64,
 ) -> (Vec2, bool) {
     let to_target = target_pos - pos;
     let dist = to_target.len();
@@ -336,7 +372,7 @@ fn guide_point_rendezvous(
     let desired_rel_vel = if effective_dist < 1e-3 {
         Vec2::ZERO
     } else {
-        let (dir, _) = point_course(pos, vel, target_pos, galaxy, None);
+        let (dir, _) = point_course(pos, vel, target_pos, galaxy, None, blackholes, bh_elapsed);
         let speed = if stop_on_arrival {
             // Smooth braking curve sqrt(2 * a * d) capped by cruise_speed.
             let brake_speed = (2.0 * ENGINE_ACCELERATION * 0.55 * effective_dist).sqrt();
@@ -374,6 +410,8 @@ fn sample_environment(
     time: f64,
     solar_refuel_mult: f64,
     known_planets: Option<&[bool]>,
+    blackholes: &[MiniBlackhole],
+    bh_elapsed: f64,
 ) -> EnvSample {
     let mut gravity = Vec2::ZERO;
     let mut refill_rate = 0.0;
@@ -381,50 +419,80 @@ fn sample_environment(
     let mut best_refuel_flux = 0.0;
     let mut pulsar_bonus = 0.0;
 
-    for star in &galaxy.stars {
-        let d = star.pos - pos;
+    galaxy
+        .star_grid
+        .for_each_in_range(&galaxy.stars, pos, GRAVITY_RANGE + 1300.0, |star| {
+            let d = star.pos - pos;
+            let r2 = d.len_sq();
+            if r2 < GRAVITY_RANGE_SQ {
+                let fade =
+                    ((GRAVITY_RANGE_SQ - r2) / (GRAVITY_RANGE_SQ - FULL_GRAVITY_RANGE_SQ)).min(1.0);
+                let safe_r2 = r2.max(star.radius * star.radius);
+                let range = safe_r2.sqrt();
+                let force = (star.mu * fade) / (safe_r2 * range);
+                gravity += d * force;
+
+                if star.is_pulsar {
+                    let bonus = (PULSAR_RESEARCH_FLUX * fade / safe_r2).min(PULSAR_BONUS_CAP);
+                    if bonus > pulsar_bonus {
+                        pulsar_bonus = bonus;
+                    }
+                    // Smaller fuel field for pulsars within a tighter radius.
+                    if r2 < PULSAR_FUEL_RANGE_SQ {
+                        let pfade = ((PULSAR_FUEL_RANGE_SQ - r2)
+                            / (PULSAR_FUEL_RANGE_SQ - PULSAR_FULL_FUEL_RANGE_SQ))
+                            .min(1.0);
+                        let flux = PULSAR_FUEL_FLUX * solar_refuel_mult * pfade / safe_r2;
+                        refill_rate += flux;
+                        if flux > best_refuel_flux && flux > 0.08 {
+                            best_refuel_flux = flux;
+                            refueling_star = Some(star.id);
+                        }
+                    }
+                } else {
+                    let flux = STAR_FUEL_FLUX * solar_refuel_mult * fade / safe_r2;
+                    refill_rate += flux;
+                    if flux > best_refuel_flux && flux > 0.08 {
+                        best_refuel_flux = flux;
+                        refueling_star = Some(star.id);
+                    }
+                }
+            }
+
+            if d.x.abs() < GRAVITY_RANGE + 1300.0 && d.y.abs() < GRAVITY_RANGE + 1300.0 {
+                for planet in galaxy.star_planets(star.id) {
+                    if known_planets.is_some_and(|known| !known[planet.id as usize]) {
+                        continue;
+                    }
+                    let p_pos = planet.position_at(star.pos, time);
+                    let pd = p_pos - pos;
+                    let pr2 = pd.len_sq();
+                    if pr2 < GRAVITY_RANGE_SQ {
+                        let fade = ((GRAVITY_RANGE_SQ - pr2)
+                            / (GRAVITY_RANGE_SQ - FULL_GRAVITY_RANGE_SQ))
+                            .min(1.0);
+                        let safe_r2 = pr2.max(planet.radius * planet.radius);
+                        let range = safe_r2.sqrt();
+                        let force = (planet.mu * fade) / (safe_r2 * range);
+                        gravity += pd * force;
+                    }
+                }
+            }
+        });
+
+    for bh in blackholes {
+        if bh.remaining <= bh_elapsed {
+            continue;
+        }
+        let d = bh.pos - pos;
         let r2 = d.len_sq();
         if r2 < GRAVITY_RANGE_SQ {
             let fade =
                 ((GRAVITY_RANGE_SQ - r2) / (GRAVITY_RANGE_SQ - FULL_GRAVITY_RANGE_SQ)).min(1.0);
-            let safe_r2 = r2.max(star.radius * star.radius);
+            let safe_r2 = r2.max(bh.radius * bh.radius);
             let range = safe_r2.sqrt();
-            let force = (star.mu * fade) / (safe_r2 * range);
+            let force = (bh.mu * fade) / (safe_r2 * range);
             gravity += d * force;
-
-            if star.is_pulsar {
-                let bonus = (PULSAR_RESEARCH_FLUX * fade / safe_r2).min(PULSAR_BONUS_CAP);
-                if bonus > pulsar_bonus {
-                    pulsar_bonus = bonus;
-                }
-            } else {
-                let flux = STAR_FUEL_FLUX * solar_refuel_mult * fade / safe_r2;
-                refill_rate += flux;
-                if flux > best_refuel_flux && flux > 0.08 {
-                    best_refuel_flux = flux;
-                    refueling_star = Some(star.id);
-                }
-            }
-        }
-
-        if d.x.abs() < GRAVITY_RANGE + 1300.0 && d.y.abs() < GRAVITY_RANGE + 1300.0 {
-            for planet in galaxy.star_planets(star.id) {
-                if known_planets.is_some_and(|known| !known[planet.id as usize]) {
-                    continue;
-                }
-                let p_pos = planet.position_at(star.pos, time);
-                let pd = p_pos - pos;
-                let pr2 = pd.len_sq();
-                if pr2 < GRAVITY_RANGE_SQ {
-                    let fade = ((GRAVITY_RANGE_SQ - pr2)
-                        / (GRAVITY_RANGE_SQ - FULL_GRAVITY_RANGE_SQ))
-                        .min(1.0);
-                    let safe_r2 = pr2.max(planet.radius * planet.radius);
-                    let range = safe_r2.sqrt();
-                    let force = (planet.mu * fade) / (safe_r2 * range);
-                    gravity += pd * force;
-                }
-            }
         }
     }
 
@@ -514,6 +582,8 @@ fn guide_planet_orbit_insertion(
     gravity: Vec2,
     cruise_speed: f64,
     galaxy: &Galaxy,
+    blackholes: &[MiniBlackhole],
+    bh_elapsed: f64,
 ) -> Vec2 {
     let p_pos = planet.position_at(star.pos, time);
     let p_vel = planet.velocity_at(time);
@@ -529,7 +599,15 @@ fn guide_planet_orbit_insertion(
         let lead_vel = planet.velocity_at(time + lead_t);
         let aim_pos = lead_pos + (lead_pos - star.pos).normalized_or_zero() * target_r;
         let d_aim = aim_pos.dist(pos);
-        let (course, detouring) = point_course(pos, vel, aim_pos, galaxy, Some(star.id));
+        let (course, detouring) = point_course(
+            pos,
+            vel,
+            aim_pos,
+            galaxy,
+            Some(star.id),
+            blackholes,
+            bh_elapsed,
+        );
         let brake_speed = (2.0 * ENGINE_ACCELERATION * 0.50 * d_aim).sqrt();
         let speed = brake_speed.min(cruise_speed);
         let velocity_match = if detouring { 0.0 } else { (1.0 - d_aim / 850.0).clamp(0.0, 1.0) };
@@ -623,6 +701,8 @@ fn step_locked_state(
     dt: f64,
     targets: Option<&DynamicTargets<'_>>,
     known_planets: Option<&[bool]>,
+    blackholes: &[MiniBlackhole],
+    bh_elapsed: f64,
 ) -> Option<StepOutcome> {
     if !matches!(nav.mode, NavMode::Orbiting | NavMode::Following) {
         return None;
@@ -646,6 +726,11 @@ fn step_locked_state(
             angular_rate,
             fuel_per_sec,
         } => {
+            // Dynamic gravitational wells break pre-computed Keplerian orbital rails immediately.
+            if has_active_blackhole_gravity(ship.pos, blackholes, bh_elapsed) {
+                nav.enter_autopilot();
+                return None;
+            }
             let Some(star) = galaxy.stars.get(star_id as usize) else {
                 nav.enter_autopilot();
                 return None;
@@ -663,7 +748,15 @@ fn step_locked_state(
             ship.vel = Vec2::new(-u.y, u.x) * (dir_f * orbital_speed);
             ship.heading = ship.vel.angle();
 
-            let env = sample_environment(ship.pos, galaxy, time, solar_refuel_mult, known_planets);
+            let env = sample_environment(
+                ship.pos,
+                galaxy,
+                time,
+                solar_refuel_mult,
+                known_planets,
+                blackholes,
+                bh_elapsed,
+            );
             ship.gravity = env.gravity;
             ship.thrust = Vec2::ZERO;
             ship.drive_penalty = Vec2::ZERO;
@@ -687,6 +780,7 @@ fn step_locked_state(
                 pulsar_bonus: env.pulsar_bonus,
                 star_impact: false,
                 planet_impact_damage: 0.0,
+                blackhole_impact_damage: 0.0,
                 advance_stop: false,
             })
         }
@@ -698,6 +792,10 @@ fn step_locked_state(
             angular_rate,
             fuel_per_sec,
         } => {
+            if has_active_blackhole_gravity(ship.pos, blackholes, bh_elapsed) {
+                nav.enter_autopilot();
+                return None;
+            }
             let Some(planet) = galaxy.planets.get(planet_id as usize) else {
                 nav.enter_autopilot();
                 return None;
@@ -719,7 +817,15 @@ fn step_locked_state(
             ship.vel = p_vel + Vec2::new(-u.y, u.x) * (dir_f * rel_speed);
             ship.heading = ship.vel.angle();
 
-            let env = sample_environment(ship.pos, galaxy, time, solar_refuel_mult, known_planets);
+            let env = sample_environment(
+                ship.pos,
+                galaxy,
+                time,
+                solar_refuel_mult,
+                known_planets,
+                blackholes,
+                bh_elapsed,
+            );
             let p_accel = (star.pos - p_pos) * (planet.orbit_rate * planet.orbit_rate);
             let rel_centripetal = u * (-rel_speed * rel_speed / radius);
             let net_accel = p_accel + rel_centripetal;
@@ -749,6 +855,7 @@ fn step_locked_state(
                 pulsar_bonus: env.pulsar_bonus,
                 star_impact: false,
                 planet_impact_damage: 0.0,
+                blackhole_impact_damage: 0.0,
                 advance_stop: false,
             })
         }
@@ -794,7 +901,15 @@ fn step_locked_state(
                 return None;
             }
 
-            let env = sample_environment(next_pos, galaxy, time, solar_refuel_mult, known_planets);
+            let env = sample_environment(
+                next_pos,
+                galaxy,
+                time,
+                solar_refuel_mult,
+                known_planets,
+                blackholes,
+                bh_elapsed,
+            );
             let req_accel = target_ship.net_accel - env.gravity;
             let req_mag = req_accel.len();
             if req_mag > ENGINE_ACCELERATION * 1.15 {
@@ -832,6 +947,7 @@ fn step_locked_state(
                 pulsar_bonus: env.pulsar_bonus,
                 star_impact: false,
                 planet_impact_damage: 0.0,
+                blackhole_impact_damage: 0.0,
                 advance_stop: false,
             })
         }
@@ -857,10 +973,25 @@ pub fn step_ship_physics(
     time: f64,
     dt: f64,
     targets: Option<&DynamicTargets<'_>>,
+    blackholes: &[MiniBlackhole],
 ) -> StepOutcome {
-    step_ship_physics_known(ship, nav, fuel, fuel_eff_mult, solar_refuel_mult, galaxy, time, dt, targets, None)
+    step_ship_physics_known(
+        ship,
+        nav,
+        fuel,
+        fuel_eff_mult,
+        solar_refuel_mult,
+        galaxy,
+        time,
+        dt,
+        targets,
+        None,
+        blackholes,
+        0.0,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn step_ship_physics_known(
     ship: &mut ShipPhysics,
     nav: &mut ShipNav,
@@ -872,6 +1003,8 @@ fn step_ship_physics_known(
     dt: f64,
     targets: Option<&DynamicTargets<'_>>,
     known_planets: Option<&[bool]>,
+    blackholes: &[MiniBlackhole],
+    bh_elapsed: f64,
 ) -> StepOutcome {
     // Fast path: ship is in a pre-computed locked Orbiting or Following state.
     if let Some(outcome) = step_locked_state(
@@ -885,6 +1018,8 @@ fn step_ship_physics_known(
         dt,
         targets,
         known_planets,
+        blackholes,
+        bh_elapsed,
     ) {
         return outcome;
     }
@@ -913,48 +1048,21 @@ fn step_ship_physics_known(
     let planet_host_star_id = ignore_planet_id
         .and_then(|pid| galaxy.planets.get(pid as usize))
         .map(|p| p.star_id);
+    let perturbed_by_bh = has_active_blackhole_gravity(ship.pos, blackholes, bh_elapsed);
 
-    // Check immediate lock transition before burning (e.g. ship spawned or already arrived at exact orbit).
-    if let Some(stop) = active_stop {
-        match stop {
-            RouteStop::OrbitStar {
-                star_id,
-                radius,
-                direction,
-            } => {
-                if let Some(star) = galaxy.stars.get(star_id as usize) {
-                    if check_star_orbit_capture(ship.pos, ship.vel, star, radius, direction) {
-                        nav.enter_lock(build_star_orbit_lock(ship.pos, star, radius, direction));
-                        if let Some(outcome) = step_locked_state(
-                            ship,
-                            nav,
-                            fuel,
-                            fuel_eff_mult,
-                            solar_refuel_mult,
-                            galaxy,
-                            time,
-                            dt,
-                            targets,
-                            known_planets,
-                        ) {
-                            return outcome;
-                        }
-                    }
-                }
-            }
-            RouteStop::OrbitPlanet {
-                planet_id,
-                radius,
-                direction,
-            } => {
-                if fuel > 0.05 {
-                    if let Some(planet) = galaxy.planets.get(planet_id as usize) {
-                        let star = &galaxy.stars[planet.star_id as usize];
-                        if check_planet_orbit_capture(
-                            ship.pos, ship.vel, planet, star, time, radius, direction,
-                        ) {
-                            nav.enter_lock(build_planet_orbit_lock(
-                                ship.pos, planet, star, time, radius, direction,
+    // Check immediate lock transition before burning (only when free of dynamic blackhole gravity).
+    if !perturbed_by_bh {
+        if let Some(stop) = active_stop {
+            match stop {
+                RouteStop::OrbitStar {
+                    star_id,
+                    radius,
+                    direction,
+                } => {
+                    if let Some(star) = galaxy.stars.get(star_id as usize) {
+                        if check_star_orbit_capture(ship.pos, ship.vel, star, radius, direction) {
+                            nav.enter_lock(build_star_orbit_lock(
+                                ship.pos, star, radius, direction,
                             ));
                             if let Some(outcome) = step_locked_state(
                                 ship,
@@ -967,100 +1075,181 @@ fn step_ship_physics_known(
                                 dt,
                                 targets,
                                 known_planets,
+                                blackholes,
+                                bh_elapsed,
                             ) {
                                 return outcome;
                             }
                         }
                     }
                 }
+                RouteStop::OrbitPlanet {
+                    planet_id,
+                    radius,
+                    direction,
+                } => {
+                    if fuel > 0.05 {
+                        if let Some(planet) = galaxy.planets.get(planet_id as usize) {
+                            let star = &galaxy.stars[planet.star_id as usize];
+                            if check_planet_orbit_capture(
+                                ship.pos, ship.vel, planet, star, time, radius, direction,
+                            ) {
+                                nav.enter_lock(build_planet_orbit_lock(
+                                    ship.pos, planet, star, time, radius, direction,
+                                ));
+                                if let Some(outcome) = step_locked_state(
+                                    ship,
+                                    nav,
+                                    fuel,
+                                    fuel_eff_mult,
+                                    solar_refuel_mult,
+                                    galaxy,
+                                    time,
+                                    dt,
+                                    targets,
+                                    known_planets,
+                                    blackholes,
+                                    bh_elapsed,
+                                ) {
+                                    return outcome;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
-            _ => {}
         }
     }
 
-    // Accumulate gravity, star fuel flux, pulsar research flux, and obstacle avoidance.
-    for star in &galaxy.stars {
-        let d = star.pos - ship.pos;
+    // Accumulate gravity, star/pulsar fuel flux, pulsar research flux, and obstacle avoidance
+    // using the static star spatial grid for O(local) cost on large galaxies.
+    let ship_pos = ship.pos;
+    let ship_vel = ship.vel;
+    galaxy
+        .star_grid
+        .for_each_in_range(&galaxy.stars, ship_pos, GRAVITY_RANGE + 1300.0, |star| {
+            let d = star.pos - ship_pos;
+            let r2 = d.len_sq();
+            if r2 < GRAVITY_RANGE_SQ {
+                let fade =
+                    ((GRAVITY_RANGE_SQ - r2) / (GRAVITY_RANGE_SQ - FULL_GRAVITY_RANGE_SQ)).min(1.0);
+                let safe_r2 = r2.max(star.radius * star.radius);
+                let range = safe_r2.sqrt();
+                let force = (star.mu * fade) / (safe_r2 * range);
+                gravity += d * force;
+
+                if star.is_pulsar {
+                    let bonus = (PULSAR_RESEARCH_FLUX * fade / safe_r2).min(PULSAR_BONUS_CAP);
+                    if bonus > pulsar_bonus {
+                        pulsar_bonus = bonus;
+                    }
+                    // Smaller fuel field around pulsars.
+                    if r2 < PULSAR_FUEL_RANGE_SQ {
+                        let pfade = ((PULSAR_FUEL_RANGE_SQ - r2)
+                            / (PULSAR_FUEL_RANGE_SQ - PULSAR_FULL_FUEL_RANGE_SQ))
+                            .min(1.0);
+                        let flux = PULSAR_FUEL_FLUX * solar_refuel_mult * pfade / safe_r2;
+                        refill_rate += flux;
+                        if flux > best_refuel_flux && flux > 0.08 {
+                            best_refuel_flux = flux;
+                            refueling_star = Some(star.id);
+                        }
+                    }
+                } else {
+                    let flux = STAR_FUEL_FLUX * solar_refuel_mult * fade / safe_r2;
+                    refill_rate += flux;
+                    if flux > best_refuel_flux && flux > 0.08 {
+                        best_refuel_flux = flux;
+                        refueling_star = Some(star.id);
+                    }
+                }
+
+                if active_stop.is_some() && r2 < 1100.0 * 1100.0 {
+                    let clearance_margin =
+                        if let Some((_, radius)) = orbit_star_id.filter(|(id, _)| *id == star.id) {
+                            (radius - star.radius - 22.0).clamp(28.0, 90.0)
+                        } else if planet_host_star_id == Some(star.id) {
+                            55.0
+                        } else {
+                            105.0
+                        };
+                    consider_star_avoidance(
+                        ship_pos,
+                        ship_vel,
+                        star.pos,
+                        star.radius,
+                        clearance_margin,
+                        range,
+                        force * range,
+                        &mut avoidance,
+                    );
+                }
+            }
+
+            // Planets of nearby stars.
+            if d.x.abs() < GRAVITY_RANGE + 1300.0 && d.y.abs() < GRAVITY_RANGE + 1300.0 {
+                for planet in galaxy.star_planets(star.id) {
+                    if known_planets.is_some_and(|known| !known[planet.id as usize]) {
+                        continue;
+                    }
+                    let p_pos = planet.position_at(star.pos, time);
+                    let pd = p_pos - ship_pos;
+                    let pr2 = pd.len_sq();
+                    if pr2 < GRAVITY_RANGE_SQ {
+                        let fade = ((GRAVITY_RANGE_SQ - pr2)
+                            / (GRAVITY_RANGE_SQ - FULL_GRAVITY_RANGE_SQ))
+                            .min(1.0);
+                        let safe_r2 = pr2.max(planet.radius * planet.radius);
+                        let range = safe_r2.sqrt();
+                        let force = (planet.mu * fade) / (safe_r2 * range);
+                        gravity += pd * force;
+
+                        if active_stop.is_some()
+                            && pr2 < 900.0 * 900.0
+                            && ignore_planet_id != Some(planet.id)
+                        {
+                            let p_vel = planet.velocity_at(time);
+                            consider_planet_avoidance(
+                                ship_pos,
+                                ship_vel,
+                                p_pos,
+                                p_vel,
+                                planet.radius,
+                                &mut avoidance,
+                            );
+                        }
+                    }
+                }
+            }
+        });
+
+    // Dynamic gravitational fields from active mini blackholes.
+    for bh in blackholes {
+        if bh.remaining <= bh_elapsed {
+            continue;
+        }
+        let d = bh.pos - ship_pos;
         let r2 = d.len_sq();
         if r2 < GRAVITY_RANGE_SQ {
             let fade =
                 ((GRAVITY_RANGE_SQ - r2) / (GRAVITY_RANGE_SQ - FULL_GRAVITY_RANGE_SQ)).min(1.0);
-            let safe_r2 = r2.max(star.radius * star.radius);
+            let safe_r2 = r2.max(bh.radius * bh.radius);
             let range = safe_r2.sqrt();
-            let force = (star.mu * fade) / (safe_r2 * range);
+            let force = (bh.mu * fade) / (safe_r2 * range);
             gravity += d * force;
 
-            if star.is_pulsar {
-                // Rare Pulse Star: bonus research ~ 1/r^2 capped, NO fuel!
-                let bonus = (PULSAR_RESEARCH_FLUX * fade / safe_r2).min(PULSAR_BONUS_CAP);
-                if bonus > pulsar_bonus {
-                    pulsar_bonus = bonus;
-                }
-            } else {
-                let flux = STAR_FUEL_FLUX * solar_refuel_mult * fade / safe_r2;
-                refill_rate += flux;
-                if flux > best_refuel_flux && flux > 0.08 {
-                    best_refuel_flux = flux;
-                    refueling_star = Some(star.id);
-                }
-            }
-
-            if active_stop.is_some() && r2 < 1100.0 * 1100.0 {
-                // Give intended inner orbits room to capture without exempting their
-                // host stars from collision avoidance during the transfer.
-                let clearance_margin = if let Some((_, radius)) = orbit_star_id.filter(|(id, _)| *id == star.id) {
-                    (radius - star.radius - 22.0).clamp(28.0, 90.0)
-                } else if planet_host_star_id == Some(star.id) {
-                    55.0
-                } else {
-                    105.0
-                };
+            if active_stop.is_some() && r2 < 950.0 * 950.0 {
                 consider_star_avoidance(
-                    ship.pos,
-                    ship.vel,
-                    star.pos,
-                    star.radius,
-                    clearance_margin,
+                    ship_pos,
+                    ship_vel,
+                    bh.pos,
+                    bh.radius,
+                    75.0,
                     range,
                     force * range,
                     &mut avoidance,
                 );
-            }
-        }
-
-        // Planets of nearby stars.
-        if d.x.abs() < GRAVITY_RANGE + 1300.0 && d.y.abs() < GRAVITY_RANGE + 1300.0 {
-            for planet in galaxy.star_planets(star.id) {
-                if known_planets.is_some_and(|known| !known[planet.id as usize]) {
-                    continue;
-                }
-                let p_pos = planet.position_at(star.pos, time);
-                let pd = p_pos - ship.pos;
-                let pr2 = pd.len_sq();
-                if pr2 < GRAVITY_RANGE_SQ {
-                    let fade = ((GRAVITY_RANGE_SQ - pr2)
-                        / (GRAVITY_RANGE_SQ - FULL_GRAVITY_RANGE_SQ))
-                        .min(1.0);
-                    let safe_r2 = pr2.max(planet.radius * planet.radius);
-                    let range = safe_r2.sqrt();
-                    let force = (planet.mu * fade) / (safe_r2 * range);
-                    gravity += pd * force;
-
-                    if active_stop.is_some()
-                        && pr2 < 900.0 * 900.0
-                        && ignore_planet_id != Some(planet.id)
-                    {
-                        let p_vel = planet.velocity_at(time);
-                        consider_planet_avoidance(
-                            ship.pos,
-                            ship.vel,
-                            p_pos,
-                            p_vel,
-                            planet.radius,
-                            &mut avoidance,
-                        );
-                    }
-                }
             }
         }
     }
@@ -1083,6 +1272,8 @@ fn step_ship_physics_known(
                     nav.cruise_speed,
                     is_last_stop,
                     galaxy,
+                    blackholes,
+                    bh_elapsed,
                 );
                 if arrived && !is_last_stop {
                     advance_stop = true;
@@ -1135,6 +1326,8 @@ fn step_ship_physics_known(
                         gravity,
                         nav.cruise_speed,
                         galaxy,
+                        blackholes,
+                        bh_elapsed,
                     )
                 } else {
                     advance_stop = true;
@@ -1153,6 +1346,8 @@ fn step_ship_physics_known(
                         nav.cruise_speed,
                         true,
                         galaxy,
+                        blackholes,
+                        bh_elapsed,
                     );
                     nav.orbit_captured = arrived && ship.vel.len() < 12.0;
                     t
@@ -1186,6 +1381,8 @@ fn step_ship_physics_known(
                                 nav.cruise_speed,
                                 true,
                                 galaxy,
+                                blackholes,
+                                bh_elapsed,
                             );
                             nav.orbit_captured = arrived;
                             t
@@ -1218,6 +1415,8 @@ fn step_ship_physics_known(
                             nav.cruise_speed,
                             true,
                             galaxy,
+                            blackholes,
+                            bh_elapsed,
                         );
                         nav.orbit_captured = arrived;
                         t
@@ -1260,48 +1459,79 @@ fn step_ship_physics_known(
     ship.net_accel = net_accel;
     ship.engine_power = burn.map(|b| b.power).unwrap_or(0.0);
 
-    // Swept integration & collision check against stars and planets.
+    // Swept integration & collision check against stars, planets, and mini blackholes.
     let displacement = (ship.vel + net_accel * (dt * 0.5)) * dt;
     let disp_len = displacement.len();
     let mut fraction = 1.0;
     let mut hit_star = false;
     let mut hit_planet_pos: Option<(Vec2, Vec2, f64)> = None;
+    let mut hit_blackhole: Option<(Vec2, f64)> = None;
 
-    for star in &galaxy.stars {
-        let hit_r = star.radius + SHIP_RADIUS;
-        let reach = hit_r + disp_len;
-        if (star.pos.x - ship.pos.x).abs() <= reach && (star.pos.y - ship.pos.y).abs() <= reach {
-            let f = impact_fraction(ship.pos - star.pos, displacement, hit_r);
-            if f <= fraction {
-                fraction = f;
-                hit_star = true;
-                hit_planet_pos = None;
-            }
-        }
-        // Check orbiting planets
-        if (star.pos.x - ship.pos.x).abs() < 1300.0 + disp_len
-            && (star.pos.y - ship.pos.y).abs() < 1300.0 + disp_len
-        {
-            for planet in galaxy.star_planets(star.id) {
-                if known_planets.is_some_and(|known| !known[planet.id as usize]) {
-                    continue;
-                }
-                let p_hit_r = planet.radius + SHIP_RADIUS;
-                let start_p = planet.position_at(star.pos, time);
-                let reach_p = p_hit_r + disp_len + planet.orbit_speed.abs() * dt;
-                if (start_p.x - ship.pos.x).abs() > reach_p
-                    || (start_p.y - ship.pos.y).abs() > reach_p
-                {
-                    continue;
-                }
-                let end_p = planet.position_at(star.pos, time + dt);
-                let rel_disp = displacement - (end_p - start_p);
-                let f = impact_fraction(ship.pos - start_p, rel_disp, p_hit_r);
+    galaxy.star_grid.for_each_in_range(
+        &galaxy.stars,
+        ship.pos,
+        1300.0 + disp_len + 120.0,
+        |star| {
+            let hit_r = star.radius + SHIP_RADIUS;
+            let reach = hit_r + disp_len;
+            if (star.pos.x - ship.pos.x).abs() <= reach
+                && (star.pos.y - ship.pos.y).abs() <= reach
+            {
+                let f = impact_fraction(ship.pos - star.pos, displacement, hit_r);
                 if f <= fraction {
                     fraction = f;
-                    hit_star = false;
-                    hit_planet_pos = Some((start_p + (end_p - start_p) * f, planet.velocity_at(time + dt * f), p_hit_r));
+                    hit_star = true;
+                    hit_planet_pos = None;
+                    hit_blackhole = None;
                 }
+            }
+            // Check orbiting planets
+            if (star.pos.x - ship.pos.x).abs() < 1300.0 + disp_len
+                && (star.pos.y - ship.pos.y).abs() < 1300.0 + disp_len
+            {
+                for planet in galaxy.star_planets(star.id) {
+                    if known_planets.is_some_and(|known| !known[planet.id as usize]) {
+                        continue;
+                    }
+                    let p_hit_r = planet.radius + SHIP_RADIUS;
+                    let start_p = planet.position_at(star.pos, time);
+                    let reach_p = p_hit_r + disp_len + planet.orbit_speed.abs() * dt;
+                    if (start_p.x - ship.pos.x).abs() > reach_p
+                        || (start_p.y - ship.pos.y).abs() > reach_p
+                    {
+                        continue;
+                    }
+                    let end_p = planet.position_at(star.pos, time + dt);
+                    let rel_disp = displacement - (end_p - start_p);
+                    let f = impact_fraction(ship.pos - start_p, rel_disp, p_hit_r);
+                    if f <= fraction {
+                        fraction = f;
+                        hit_star = false;
+                        hit_blackhole = None;
+                        hit_planet_pos = Some((
+                            start_p + (end_p - start_p) * f,
+                            planet.velocity_at(time + dt * f),
+                            p_hit_r,
+                        ));
+                    }
+                }
+            }
+        },
+    );
+
+    for bh in blackholes {
+        if bh.remaining <= bh_elapsed {
+            continue;
+        }
+        let bh_hit_r = bh.radius + SHIP_RADIUS;
+        let reach = bh_hit_r + disp_len;
+        if (bh.pos.x - ship.pos.x).abs() <= reach && (bh.pos.y - ship.pos.y).abs() <= reach {
+            let f = impact_fraction(ship.pos - bh.pos, displacement, bh_hit_r);
+            if f <= fraction {
+                fraction = f;
+                hit_star = false;
+                hit_planet_pos = None;
+                hit_blackhole = Some((bh.pos, bh_hit_r));
             }
         }
     }
@@ -1311,14 +1541,27 @@ fn step_ship_physics_known(
     ship.vel += net_accel * elapsed;
 
     let mut planet_impact_damage = 0.0;
+    let mut blackhole_impact_damage = 0.0;
     if let Some((p_pos, p_vel, p_hit_r)) = hit_planet_pos {
-        // Grazing/colliding with a planet deals collision damage and bounces outward cleanly.
+        // Grazing/colliding with a planet deals light collision damage (80% lower) and bounces outward cleanly.
         let normal = (ship.pos - p_pos).normalized_or_zero();
         let rel_v = ship.vel - p_vel;
         let impact_speed = (-rel_v.dot(normal)).max(0.0);
-        planet_impact_damage = 18.0 + impact_speed * 0.45;
+        planet_impact_damage = 3.6 + impact_speed * 0.09;
         ship.pos = p_pos + normal * (p_hit_r + 3.0);
         ship.vel = p_vel + (rel_v + normal * (impact_speed * 1.45 + 14.0)) * 0.72;
+    } else if let Some((bh_pos, bh_hit_r)) = hit_blackhole {
+        // Colliding with a mini blackhole deals little damage and deflects outward cleanly.
+        let normal = (ship.pos - bh_pos).normalized_or_zero();
+        let normal = if normal.len_sq() < 0.1 {
+            Vec2::new(1.0, 0.0)
+        } else {
+            normal
+        };
+        let impact_speed = (-ship.vel.dot(normal)).max(0.0);
+        blackhole_impact_damage = 6.0 + impact_speed * 0.08;
+        ship.pos = bh_pos + normal * (bh_hit_r + 4.0);
+        ship.vel = (ship.vel + normal * (impact_speed * 1.55 + 28.0)) * 0.80;
     }
 
     if ship.thrust.len_sq() > 1e-6 {
@@ -1332,7 +1575,12 @@ fn step_ship_physics_known(
     let remaining_fuel = (fuel - fuel_spent + fuel_refilled).max(0.0);
 
     // Transition Autopilot into pre-computed Orbiting / Following state once position & velocity match.
-    if !hit_star && hit_planet_pos.is_none() && nav.mode == NavMode::Autopilot {
+    if !hit_star
+        && hit_planet_pos.is_none()
+        && hit_blackhole.is_none()
+        && !perturbed_by_bh
+        && nav.mode == NavMode::Autopilot
+    {
         if let Some(stop) = active_stop {
             match stop {
                 RouteStop::OrbitStar {
@@ -1353,7 +1601,7 @@ fn step_ship_physics_known(
                     radius,
                     direction,
                 } => {
-                    if remaining_fuel > 0.05 {
+                    if remaining_fuel > 0.25 {
                         if let Some(planet) = galaxy.planets.get(planet_id as usize) {
                             let star = &galaxy.stars[planet.star_id as usize];
                             if check_planet_orbit_capture(
@@ -1422,15 +1670,17 @@ fn step_ship_physics_known(
         pulsar_bonus,
         star_impact: hit_star,
         planet_impact_damage,
+        blackhole_impact_damage,
         advance_stop,
     }
 }
 
 /// Short, allocation-free rollout for a pilot's safety check. Unlike the live
-/// integrator this cannot react to planets that the pilot has not discovered.
+/// integrator this cannot react to planets or blackholes that the pilot has not observed.
 pub(crate) struct SafetyForecast<'a> {
     pub galaxy: &'a Galaxy,
     pub known_planets: &'a [bool],
+    pub visible_blackholes: &'a [MiniBlackhole],
     pub time: f64,
     pub fuel: f64,
     pub fuel_cap: f64,
@@ -1452,7 +1702,12 @@ impl SafetyForecast<'_> {
         const DT: f64 = 0.2;
         let mut fuel = self.fuel;
         for step in 0..(Self::HORIZON / DT) as usize {
-            if nav.mode == NavMode::Orbiting && nav.lock_matches_route() && fuel > 3.0 {
+            let bh_elapsed = step as f64 * DT;
+            if nav.mode == NavMode::Orbiting
+                && nav.lock_matches_route()
+                && fuel > 3.0
+                && !has_active_blackhole_gravity(ship.pos, self.visible_blackholes, bh_elapsed)
+            {
                 return None;
             }
             let out = step_ship_physics_known(
@@ -1462,16 +1717,24 @@ impl SafetyForecast<'_> {
                 self.fuel_eff_mult,
                 self.solar_refuel_mult,
                 self.galaxy,
-                self.time + step as f64 * DT,
+                self.time + bh_elapsed,
                 DT,
                 targets,
                 Some(self.known_planets),
+                self.visible_blackholes,
+                bh_elapsed,
             );
             if out.star_impact {
-                return self.galaxy.stars.iter().min_by(|a, b| {
-                    let gap = |star: &Star| (ship.pos.dist(star.pos) - star.radius - SHIP_RADIUS).abs();
-                    gap(a).total_cmp(&gap(b))
-                }).map(|star| (star.id, (step + 1) as f64 * DT));
+                return self
+                    .galaxy
+                    .stars
+                    .iter()
+                    .min_by(|a, b| {
+                        let gap =
+                            |star: &Star| (ship.pos.dist(star.pos) - star.radius - SHIP_RADIUS).abs();
+                        gap(a).total_cmp(&gap(b))
+                    })
+                    .map(|star| (star.id, (step + 1) as f64 * DT));
             }
             if out.advance_stop && !nav.route.is_empty() {
                 nav.route.remove(0);
@@ -1500,7 +1763,9 @@ pub struct RoutePreview {
     pub impact_hazard: bool,
 }
 
-/// Predicts the ship's future course and fuel cost using the exact live physics integrator.
+/// Predicts the ship's future course and fuel cost using the exact live physics integrator,
+/// honoring time-varying dynamic gravitational fields (mini blackholes expiring over time).
+#[allow(clippy::too_many_arguments)]
 pub fn predict_route(
     ship: &ShipPhysics,
     nav: &ShipNav,
@@ -1511,6 +1776,7 @@ pub fn predict_route(
     galaxy: &Galaxy,
     start_time: f64,
     targets: Option<&DynamicTargets<'_>>,
+    visible_blackholes: &[MiniBlackhole],
     max_seconds: f64,
 ) -> RoutePreview {
     let mut probe = *ship;
@@ -1534,7 +1800,7 @@ pub fn predict_route(
     let mut locked_elapsed = 0.0;
 
     for step in 0..total_steps {
-        let out = step_ship_physics(
+        let out = step_ship_physics_known(
             &mut probe,
             &mut probe_nav,
             probe_fuel,
@@ -1544,6 +1810,9 @@ pub fn predict_route(
             t,
             sub_dt,
             targets,
+            None,
+            visible_blackholes,
+            elapsed,
         );
         total_spent += out.fuel_spent;
         probe_fuel = (probe_fuel - out.fuel_spent + out.fuel_refilled).clamp(0.0, fuel_cap);
@@ -1621,30 +1890,35 @@ pub fn _check_ship_id(_id: ShipId) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::{DeathWalls, GateStatus, PlanetKind, StarStyle, WarpGate};
+    use crate::world::{DeathWalls, GateStatus, PlanetKind, StarSpatialGrid, StarStyle, WarpGate};
 
     fn system() -> Galaxy {
+        let stars = vec![Star {
+            id: 0,
+            name: String::new(),
+            pos: Vec2::ZERO,
+            radius: 90.0,
+            mu: 1_200_000.0,
+            style: StarStyle::Gold,
+            is_pulsar: false,
+            exposure_radius: 0.0,
+            seed: 0,
+            planet_start: 0,
+            planet_count: 0,
+        }];
+        let star_grid = StarSpatialGrid::build(&stars, 5600.0);
         Galaxy {
             seed: 0,
             map_half_size: 5600.0,
             wall_min_half: 780.0,
-            stars: vec![Star {
-                id: 0,
-                name: String::new(),
-                pos: Vec2::ZERO,
-                radius: 90.0,
-                mu: 1_200_000.0,
-                style: StarStyle::Gold,
-                is_pulsar: false,
-                exposure_radius: 0.0,
-                seed: 0,
-                planet_start: 0,
-                planet_count: 0,
-            }],
+            stars,
             planets: Vec::new(),
             gates: Vec::new(),
+            dust_clouds: Vec::new(),
+            special_projects: Vec::new(),
             walls: DeathWalls::default(),
             spawn_star_ids: Vec::new(),
+            star_grid,
         }
     }
 
@@ -1684,7 +1958,16 @@ mod tests {
         let mut fuel = 120.0;
         for step in 0..2700 {
             let out = step_ship_physics(
-                &mut ship, &mut nav, fuel, 1.0, 1.0, &galaxy, step as f64 * SIM_DT, SIM_DT, None,
+                &mut ship,
+                &mut nav,
+                fuel,
+                1.0,
+                1.0,
+                &galaxy,
+                step as f64 * SIM_DT,
+                SIM_DT,
+                None,
+                &[],
             );
             assert!(!out.star_impact);
             fuel = (fuel - out.fuel_spent + out.fuel_refilled).min(120.0);
@@ -1717,12 +2000,40 @@ mod tests {
         let mut unsurveyed = initial;
         let mut nav = ShipNav::default();
         let known = step_ship_physics_known(
-            &mut surveyed, &mut nav, 0.0, 1.0, 1.0, &galaxy, 0.0, 0.2, None, Some(&[true]),
+            &mut surveyed,
+            &mut nav,
+            0.0,
+            1.0,
+            1.0,
+            &galaxy,
+            0.0,
+            0.2,
+            None,
+            Some(&[true]),
+            &[],
+            0.0,
         );
         let hidden = step_ship_physics_known(
-            &mut unsurveyed, &mut nav, 0.0, 1.0, 1.0, &galaxy, 0.0, 0.2, None, Some(&[false]),
+            &mut unsurveyed,
+            &mut nav,
+            0.0,
+            1.0,
+            1.0,
+            &galaxy,
+            0.0,
+            0.2,
+            None,
+            Some(&[false]),
+            &[],
+            0.0,
         );
         assert!(known.planet_impact_damage > 0.0);
+        // Planet collision damage was reduced by 80% (3.6 + 0.09 * v instead of 18 + 0.45 * v).
+        assert!(
+            known.planet_impact_damage < 20.0,
+            "expected low planet collision damage after 80% reduction, got {}",
+            known.planet_impact_damage
+        );
         assert_eq!(hidden.planet_impact_damage, 0.0);
         let star_gravity = -galaxy.stars[0].mu / initial.pos.len_sq();
         assert!((unsurveyed.vel.x - (initial.vel.x + 0.2 * star_gravity)).abs() < 1e-10);

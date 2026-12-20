@@ -10,17 +10,25 @@ mod recording;
 pub mod ship;
 pub mod world;
 
-pub use catalog::{BlueprintId, FacilityKind, ResourceKind, ResourcePool, StaticCatalog, TechId};
+pub use catalog::{
+    AbilityStats, BlueprintId, FacilityKind, LootTableEntry, ResourceKind, ResourcePool,
+    SpecialProjectKind, SpecialProjectQueue, SpecialProjectSpec, SpecialRewardKind, StaticCatalog,
+    TechId,
+};
+pub use combat::MiniBlackhole;
 pub use engine::GameWorld;
 pub use math::Vec2;
 pub use physics::{default_planet_orbit, default_star_orbit, RoutePreview, SIM_DT};
 pub use protocol::{
-    CivTraceView, Command, FogStampView, GameEvent, MatchConfig, MatchState, PlayerView,
-    TracePointView, TraceSegmentView, ViewHistory,
+    CivTraceView, Command, FogStampView, GameEvent, MatchConfig, MatchState, MiniBlackholeView,
+    PlayerView, SpecialProjectView, TracePointView, TraceSegmentView, ViewHistory,
 };
 pub use recording::{Playback, RecordedMatch, RecordingError};
 pub use ship::{
     AiPersonality, DeathReason, FacilitySlot, ModuleItem, NavMode, OrbitFollowLock, RouteStop,
     ShipId,
 };
-pub use world::{DeathWalls, GalaxyConfig, GateStatus, PlanetKind, StarStyle};
+pub use world::{
+    DeathWalls, DustCloud, DustLobe, GalaxyConfig, GateStatus, PlanetKind, ProjectHost,
+    SpecialProject, StarStyle,
+};

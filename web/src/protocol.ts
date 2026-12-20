@@ -19,7 +19,9 @@ export type FacilityKind =
   | 'mine_launcher'
   | 'storage'
   | 'factory'
-  | 'repair';
+  | 'repair'
+  | 'teleporter'
+  | 'blackhole_generator';
 
 export type BlueprintId =
   | 'habitat_module'
@@ -35,7 +37,9 @@ export type BlueprintId =
   | 'deep_vault'
   | 'fabricator'
   | 'heavy_fabricator'
-  | 'repair_bay';
+  | 'repair_bay'
+  | 'phase_teleporter'
+  | 'singularity_generator';
 
 export type TechId =
   | 'wideband_sensors'
@@ -51,7 +55,9 @@ export type TechId =
   | 'swarm_guidance'
   | 'proximity_mines'
   | 'ancient_cipher'
-  | 'warp_gate_activation';
+  | 'warp_gate_activation'
+  | 'phase_folding'
+  | 'singularity_forge';
 
 export type TechCategory = 'surveillance' | 'efficiency' | 'blueprints' | 'extraction';
 
@@ -62,6 +68,13 @@ export interface WeaponStats {
   readonly cooldown: number;
   readonly fuel_per_shot: number;
   readonly artillery_jamming: number;
+}
+
+export interface AbilityStats {
+  readonly range: number;
+  readonly fuel_cost: number;
+  readonly cooldown: number;
+  readonly duration: number;
 }
 
 export interface BlueprintSpec {
@@ -83,6 +96,35 @@ export interface BlueprintSpec {
     readonly hp_per_worker: number;
     readonly workstations: number;
   };
+  readonly ability?: AbilityStats;
+}
+
+export type SpecialProjectQueue = 'research' | 'manufacture';
+
+export type SpecialProjectKind =
+  | 'ancient_data_vault'
+  | 'precursor_relic'
+  | 'solar_anomaly'
+  | 'derelict_shipyard'
+  | 'bio_sanctuary';
+
+export type SpecialRewardKind =
+  | { readonly kind: 'resources'; readonly fuel: number; readonly biomass: number; readonly mineral: number; readonly pop: number }
+  | { readonly kind: 'research_progress'; readonly amount: number }
+  | { readonly kind: 'complete_tech'; readonly preferred: TechId | null }
+  | { readonly kind: 'grant_module'; readonly blueprint: BlueprintId }
+  | { readonly kind: 'combo_resources_and_research'; readonly fuel: number; readonly biomass: number; readonly mineral: number; readonly research: number };
+
+export interface LootTableEntry {
+  readonly probability: number;
+  readonly reward: SpecialRewardKind;
+}
+
+export interface SpecialProjectSpec {
+  readonly id: SpecialProjectKind;
+  readonly queue: SpecialProjectQueue;
+  readonly work_required: number;
+  readonly loot: readonly LootTableEntry[];
 }
 
 export interface TechSpec {
@@ -111,12 +153,13 @@ export interface StaticCatalog {
   readonly gate_extract_radius: number;
   readonly blueprints: readonly BlueprintSpec[];
   readonly techs: readonly TechSpec[];
+  readonly special_projects: readonly SpecialProjectSpec[];
 }
 
 export type StarStyle = 'ember' | 'gold' | 'blue' | 'pulsar';
 export type PlanetKind = 'habitable' | 'rocky' | 'ringed';
 export type DeathReason = 'hull_destroyed' | 'star_impact' | 'death_wall';
-export type ProjectileKind = 'artillery' | 'drone_beam' | 'mine_blast';
+export type ProjectileKind = 'artillery' | 'drone_beam' | 'mine_blast' | 'teleport_blink';
 export type NavMode = 'manual' | 'autopilot' | 'orbiting' | 'following';
 
 export interface ModuleItem {
@@ -166,7 +209,8 @@ export type GameEvent =
   | { readonly kind: 'ship_extracted'; readonly time: number; readonly ship_name: string }
   | { readonly kind: 'loot_salvaged'; readonly time: number; readonly blueprint: BlueprintId }
   | { readonly kind: 'under_attack'; readonly time: number; readonly attacker_name: string; readonly weapon: ProjectileKind }
-  | { readonly kind: 'wall_warning'; readonly time: number };
+  | { readonly kind: 'wall_warning'; readonly time: number }
+  | { readonly kind: 'special_project_completed'; readonly time: number; readonly project_kind: SpecialProjectKind; readonly reward: SpecialRewardKind };
 
 export interface DeathWalls {
   readonly min_x: number;
@@ -262,6 +306,7 @@ export interface OwnShipView {
   readonly max_hp: number;
   readonly taking_wall_damage: boolean;
   readonly sensor_range: number;
+  readonly sensor_range_lv2: number;
   readonly resources: ResourcePool;
   readonly caps: ResourcePool;
   readonly population: number;
@@ -273,6 +318,7 @@ export interface OwnShipView {
   readonly inventory: readonly ModuleItem[];
   readonly factory_queue: readonly BlueprintId[];
   readonly factory_progress: number;
+  readonly active_special_project: number | null;
   readonly rates: EconomyRates;
   readonly completed_tech_mask: number;
   readonly tech_progress: readonly number[];
@@ -330,6 +376,44 @@ export interface DebrisView {
   readonly salvage_progress: number;
 }
 
+export interface MiniBlackholeView {
+  readonly id: number;
+  readonly owner: number;
+  readonly is_friendly: boolean;
+  readonly pos: Vec2;
+  readonly radius: number;
+  readonly remaining: number;
+  readonly max_lifetime: number;
+}
+
+export type ProjectHost =
+  | { readonly kind: 'star'; readonly star_id: number }
+  | { readonly kind: 'planet'; readonly planet_id: number };
+
+export interface SpecialProjectView {
+  readonly id: number;
+  readonly kind: SpecialProjectKind;
+  readonly host: ProjectHost;
+  readonly progress: number;
+  readonly work_required: number;
+  readonly active: boolean;
+  readonly can_work: boolean;
+}
+
+export interface DustLobe {
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+}
+
+export interface DustCloud {
+  readonly id: number;
+  readonly center: Vec2;
+  readonly bound_radius: number;
+  readonly lobes: readonly DustLobe[];
+  readonly seed: number;
+}
+
 export interface RoutePreview {
   readonly points: readonly number[];
   readonly estimated_time: number;
@@ -362,8 +446,11 @@ export interface PlayerView {
   readonly gates: readonly WarpGateView[];
   readonly contacts: readonly ContactShipView[];
   readonly mines: readonly MineView[];
+  readonly blackholes: readonly MiniBlackholeView[];
   readonly tracers: readonly CombatTracer[];
   readonly debris: readonly DebrisView[];
+  readonly special_projects: readonly SpecialProjectView[];
+  readonly dust_clouds: readonly DustCloud[];
   readonly route_preview: RoutePreview;
   readonly events: readonly GameEvent[];
   readonly civs: readonly CivSummary[];
@@ -431,6 +518,10 @@ export type Command =
   | { readonly type: 'set_target_ship'; readonly target_id: number | null }
   | { readonly type: 'set_auto_engage'; readonly enabled: boolean }
   | { readonly type: 'deploy_mine'; readonly dir_x: number; readonly dir_y: number }
+  | { readonly type: 'teleport'; readonly x: number; readonly y: number }
+  | { readonly type: 'spawn_blackhole'; readonly x: number; readonly y: number }
+  | { readonly type: 'start_special_project'; readonly project_id: number }
+  | { readonly type: 'cancel_special_project' }
   | { readonly type: 'set_paused'; readonly paused: boolean }
   | { readonly type: 'set_game_speed'; readonly speed: number };
 

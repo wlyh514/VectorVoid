@@ -104,12 +104,22 @@ pub enum FacilityKind {
     Storage,
     Factory,
     Repair,
+    Teleporter,
+    BlackholeGenerator,
 }
 
 impl FacilityKind {
     #[inline]
     pub const fn is_weapon(self) -> bool {
         matches!(self, Self::Artillery | Self::Drones | Self::MineLauncher)
+    }
+
+    #[inline]
+    pub const fn is_active_ability(self) -> bool {
+        matches!(
+            self,
+            Self::MineLauncher | Self::Teleporter | Self::BlackholeGenerator
+        )
     }
 }
 
@@ -131,9 +141,11 @@ pub enum BlueprintId {
     Fabricator = 11,
     HeavyFabricator = 12,
     RepairBay = 13,
+    PhaseTeleporter = 14,
+    SingularityGenerator = 15,
 }
 
-pub const BLUEPRINT_COUNT: usize = 14;
+pub const BLUEPRINT_COUNT: usize = 16;
 
 impl BlueprintId {
     #[inline]
@@ -165,6 +177,15 @@ pub struct HullRepairStats {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct AbilityStats {
+    pub range: f64,
+    pub fuel_cost: f64,
+    pub cooldown: f64,
+    /// Active phenomenon lifetime in game years (0.0 for instant abilities like teleport).
+    pub duration: f64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct BlueprintSpec {
     pub id: BlueprintId,
     pub kind: FacilityKind,
@@ -184,6 +205,8 @@ pub struct BlueprintSpec {
     pub weapon: Option<WeaponStats>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hull_repair: Option<HullRepairStats>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ability: Option<AbilityStats>,
 }
 
 pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
@@ -203,6 +226,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         storage_bonus: ResourcePool::ZERO,
         weapon: None,
         hull_repair: None,
+        ability: None,
     },
     BlueprintSpec {
         id: BlueprintId::BioArcology,
@@ -220,6 +244,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         storage_bonus: ResourcePool::new(0.0, 35.0, 0.0),
         weapon: None,
         hull_repair: None,
+        ability: None,
     },
     BlueprintSpec {
         id: BlueprintId::ResearchLab,
@@ -237,6 +262,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         storage_bonus: ResourcePool::ZERO,
         weapon: None,
         hull_repair: None,
+        ability: None,
     },
     BlueprintSpec {
         id: BlueprintId::QuantumObservatory,
@@ -254,6 +280,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         storage_bonus: ResourcePool::ZERO,
         weapon: None,
         hull_repair: None,
+        ability: None,
     },
     BlueprintSpec {
         id: BlueprintId::LightArtillery,
@@ -270,6 +297,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
         hull_repair: None,
+        ability: None,
         weapon: Some(WeaponStats {
             range: 980.0,
             accuracy: 0.62,
@@ -294,6 +322,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
         hull_repair: None,
+        ability: None,
         weapon: Some(WeaponStats {
             range: 1220.0,
             accuracy: 0.70,
@@ -318,6 +347,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
         hull_repair: None,
+        ability: None,
         weapon: Some(WeaponStats {
             range: 390.0,
             accuracy: 0.88,
@@ -342,6 +372,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
         hull_repair: None,
+        ability: None,
         weapon: Some(WeaponStats {
             range: 460.0,
             accuracy: 0.92,
@@ -366,6 +397,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         factory_work_per_worker: 0.0,
         storage_bonus: ResourcePool::ZERO,
         hull_repair: None,
+        ability: None,
         weapon: Some(WeaponStats {
             range: 240.0,
             accuracy: 1.0,
@@ -391,6 +423,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         storage_bonus: ResourcePool::new(50.0, 50.0, 60.0),
         weapon: None,
         hull_repair: None,
+        ability: None,
     },
     BlueprintSpec {
         id: BlueprintId::DeepVault,
@@ -408,6 +441,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         storage_bonus: ResourcePool::new(110.0, 110.0, 140.0),
         weapon: None,
         hull_repair: None,
+        ability: None,
     },
     BlueprintSpec {
         id: BlueprintId::Fabricator,
@@ -425,6 +459,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         storage_bonus: ResourcePool::ZERO,
         weapon: None,
         hull_repair: None,
+        ability: None,
     },
     BlueprintSpec {
         id: BlueprintId::HeavyFabricator,
@@ -442,6 +477,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         storage_bonus: ResourcePool::ZERO,
         weapon: None,
         hull_repair: None,
+        ability: None,
     },
     BlueprintSpec {
         id: BlueprintId::RepairBay,
@@ -461,6 +497,53 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         hull_repair: Some(HullRepairStats {
             hp_per_worker: 0.10,
             workstations: 5,
+        }),
+        ability: None,
+    },
+    BlueprintSpec {
+        id: BlueprintId::PhaseTeleporter,
+        kind: FacilityKind::Teleporter,
+        tier: 2,
+        equip_time: 10.0,
+        build_cost: ResourcePool::new(10.0, 0.0, 48.0),
+        build_work: 36.0,
+        fuel_upkeep: 0.14,
+        unlock_tech: Some(TechId::PhaseFolding),
+        pop_growth_per_worker: 0.0,
+        pop_cap_bonus: 0.0,
+        research_per_worker: 0.0,
+        factory_work_per_worker: 0.0,
+        storage_bonus: ResourcePool::ZERO,
+        weapon: None,
+        hull_repair: None,
+        ability: Some(AbilityStats {
+            range: 540.0,
+            fuel_cost: 14.0,
+            cooldown: 12.0,
+            duration: 0.0,
+        }),
+    },
+    BlueprintSpec {
+        id: BlueprintId::SingularityGenerator,
+        kind: FacilityKind::BlackholeGenerator,
+        tier: 3,
+        equip_time: 14.0,
+        build_cost: ResourcePool::new(16.0, 0.0, 74.0),
+        build_work: 52.0,
+        fuel_upkeep: 0.24,
+        unlock_tech: Some(TechId::SingularityForge),
+        pop_growth_per_worker: 0.0,
+        pop_cap_bonus: 0.0,
+        research_per_worker: 0.0,
+        factory_work_per_worker: 0.0,
+        storage_bonus: ResourcePool::ZERO,
+        weapon: None,
+        hull_repair: None,
+        ability: Some(AbilityStats {
+            range: 640.0,
+            fuel_cost: 28.0,
+            cooldown: 22.0,
+            duration: 4.0,
         }),
     },
 ];
@@ -483,9 +566,11 @@ pub enum TechId {
     ProximityMines = 11,
     AncientCipher = 12,
     WarpGateActivation = 13,
+    PhaseFolding = 14,
+    SingularityForge = 15,
 }
 
-pub const TECH_COUNT: usize = 14;
+pub const TECH_COUNT: usize = 16;
 
 pub const ALL_TECHS: [TechId; TECH_COUNT] = [
     TechId::WidebandSensors,
@@ -502,6 +587,8 @@ pub const ALL_TECHS: [TechId; TECH_COUNT] = [
     TechId::ProximityMines,
     TechId::AncientCipher,
     TechId::WarpGateActivation,
+    TechId::PhaseFolding,
+    TechId::SingularityForge,
 ];
 
 impl TechId {
@@ -788,6 +875,268 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         unlocks_gate_activation: true,
         unlocks_blueprint: None,
     },
+    TechSpec {
+        id: TechId::PhaseFolding,
+        category: TechCategory::Blueprints,
+        cost: 64.0,
+        tier: 2,
+        prereq_a: Some(TechId::IonInjectors),
+        prereq_b: Some(TechId::WidebandSensors),
+        sensor_bonus: 0.0,
+        fuel_efficiency_bonus: 0.0,
+        solar_refuel_bonus: 0.0,
+        bio_efficiency_bonus: 0.0,
+        mining_bonus: 0.0,
+        max_hp_bonus: 0.0,
+        research_bonus: 0.0,
+        unlocks_gate_activation: false,
+        unlocks_blueprint: Some(BlueprintId::PhaseTeleporter),
+    },
+    TechSpec {
+        id: TechId::SingularityForge,
+        category: TechCategory::Blueprints,
+        cost: 96.0,
+        tier: 3,
+        prereq_a: Some(TechId::PhaseFolding),
+        prereq_b: None,
+        sensor_bonus: 0.0,
+        fuel_efficiency_bonus: 0.0,
+        solar_refuel_bonus: 0.0,
+        bio_efficiency_bonus: 0.0,
+        mining_bonus: 0.0,
+        max_hp_bonus: 0.0,
+        research_bonus: 0.0,
+        unlocks_gate_activation: false,
+        unlocks_blueprint: Some(BlueprintId::SingularityGenerator),
+    },
+];
+
+/// Which ship queue advances a special project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecialProjectQueue {
+    Research,
+    Manufacture,
+}
+
+/// Ancient anomaly / precursor artifact archetypes attached to stars or planets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpecialProjectKind {
+    AncientDataVault = 0,
+    PrecursorRelic = 1,
+    SolarAnomaly = 2,
+    DerelictShipyard = 3,
+    BioSanctuary = 4,
+}
+
+pub const SPECIAL_PROJECT_KIND_COUNT: usize = 5;
+
+impl SpecialProjectKind {
+    #[inline]
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    #[inline]
+    pub fn spec(self) -> &'static SpecialProjectSpec {
+        &SPECIAL_PROJECTS[self.index()]
+    }
+}
+
+/// Transparent reward outcome entry visible to players before starting a special project.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SpecialRewardKind {
+    Resources {
+        fuel: f64,
+        biomass: f64,
+        mineral: f64,
+        pop: f64,
+    },
+    ResearchProgress {
+        amount: f64,
+    },
+    CompleteTech {
+        preferred: Option<TechId>,
+    },
+    GrantModule {
+        blueprint: BlueprintId,
+    },
+    ComboResourcesAndResearch {
+        fuel: f64,
+        biomass: f64,
+        mineral: f64,
+        research: f64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LootTableEntry {
+    pub probability: f64,
+    pub reward: SpecialRewardKind,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct SpecialProjectSpec {
+    pub id: SpecialProjectKind,
+    pub queue: SpecialProjectQueue,
+    pub work_required: f64,
+    pub loot: &'static [LootTableEntry],
+}
+
+const LOOT_ANCIENT_DATA_VAULT: &[LootTableEntry] = &[
+    LootTableEntry {
+        probability: 0.45,
+        reward: SpecialRewardKind::CompleteTech { preferred: None },
+    },
+    LootTableEntry {
+        probability: 0.35,
+        reward: SpecialRewardKind::ComboResourcesAndResearch {
+            fuel: 30.0,
+            biomass: 0.0,
+            mineral: 45.0,
+            research: 65.0,
+        },
+    },
+    LootTableEntry {
+        probability: 0.20,
+        reward: SpecialRewardKind::GrantModule {
+            blueprint: BlueprintId::QuantumObservatory,
+        },
+    },
+];
+
+const LOOT_PRECURSOR_RELIC: &[LootTableEntry] = &[
+    LootTableEntry {
+        probability: 0.40,
+        reward: SpecialRewardKind::GrantModule {
+            blueprint: BlueprintId::PhaseTeleporter,
+        },
+    },
+    LootTableEntry {
+        probability: 0.35,
+        reward: SpecialRewardKind::Resources {
+            fuel: 70.0,
+            biomass: 50.0,
+            mineral: 90.0,
+            pop: 0.0,
+        },
+    },
+    LootTableEntry {
+        probability: 0.25,
+        reward: SpecialRewardKind::ComboResourcesAndResearch {
+            fuel: 50.0,
+            biomass: 0.0,
+            mineral: 60.0,
+            research: 55.0,
+        },
+    },
+];
+
+const LOOT_SOLAR_ANOMALY: &[LootTableEntry] = &[
+    LootTableEntry {
+        probability: 0.45,
+        reward: SpecialRewardKind::CompleteTech {
+            preferred: Some(TechId::PhaseFolding),
+        },
+    },
+    LootTableEntry {
+        probability: 0.35,
+        reward: SpecialRewardKind::ComboResourcesAndResearch {
+            fuel: 100.0,
+            biomass: 0.0,
+            mineral: 25.0,
+            research: 60.0,
+        },
+    },
+    LootTableEntry {
+        probability: 0.20,
+        reward: SpecialRewardKind::GrantModule {
+            blueprint: BlueprintId::SingularityGenerator,
+        },
+    },
+];
+
+const LOOT_DERELICT_SHIPYARD: &[LootTableEntry] = &[
+    LootTableEntry {
+        probability: 0.45,
+        reward: SpecialRewardKind::GrantModule {
+            blueprint: BlueprintId::RailArtillery,
+        },
+    },
+    LootTableEntry {
+        probability: 0.35,
+        reward: SpecialRewardKind::Resources {
+            fuel: 80.0,
+            biomass: 20.0,
+            mineral: 110.0,
+            pop: 0.0,
+        },
+    },
+    LootTableEntry {
+        probability: 0.20,
+        reward: SpecialRewardKind::CompleteTech {
+            preferred: Some(TechId::RapidFab),
+        },
+    },
+];
+
+const LOOT_BIO_SANCTUARY: &[LootTableEntry] = &[
+    LootTableEntry {
+        probability: 0.45,
+        reward: SpecialRewardKind::Resources {
+            fuel: 20.0,
+            biomass: 95.0,
+            mineral: 20.0,
+            pop: 18.0,
+        },
+    },
+    LootTableEntry {
+        probability: 0.35,
+        reward: SpecialRewardKind::CompleteTech {
+            preferred: Some(TechId::ClosedLoopBio),
+        },
+    },
+    LootTableEntry {
+        probability: 0.20,
+        reward: SpecialRewardKind::GrantModule {
+            blueprint: BlueprintId::BioArcology,
+        },
+    },
+];
+
+pub const SPECIAL_PROJECTS: [SpecialProjectSpec; SPECIAL_PROJECT_KIND_COUNT] = [
+    SpecialProjectSpec {
+        id: SpecialProjectKind::AncientDataVault,
+        queue: SpecialProjectQueue::Research,
+        work_required: 46.0,
+        loot: LOOT_ANCIENT_DATA_VAULT,
+    },
+    SpecialProjectSpec {
+        id: SpecialProjectKind::PrecursorRelic,
+        queue: SpecialProjectQueue::Manufacture,
+        work_required: 42.0,
+        loot: LOOT_PRECURSOR_RELIC,
+    },
+    SpecialProjectSpec {
+        id: SpecialProjectKind::SolarAnomaly,
+        queue: SpecialProjectQueue::Research,
+        work_required: 52.0,
+        loot: LOOT_SOLAR_ANOMALY,
+    },
+    SpecialProjectSpec {
+        id: SpecialProjectKind::DerelictShipyard,
+        queue: SpecialProjectQueue::Manufacture,
+        work_required: 48.0,
+        loot: LOOT_DERELICT_SHIPYARD,
+    },
+    SpecialProjectSpec {
+        id: SpecialProjectKind::BioSanctuary,
+        queue: SpecialProjectQueue::Research,
+        work_required: 38.0,
+        loot: LOOT_BIO_SANCTUARY,
+    },
 ];
 
 /// Serializable static catalog sent to frontends on initialization.
@@ -800,4 +1149,5 @@ pub struct StaticCatalog {
     pub gate_extract_radius: f64,
     pub blueprints: &'static [BlueprintSpec],
     pub techs: &'static [TechSpec],
+    pub special_projects: &'static [SpecialProjectSpec],
 }
