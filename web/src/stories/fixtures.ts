@@ -11,7 +11,7 @@ import type { LobbyRoom, LobbyState } from '../kernel/lobbyClient.ts';
 
 export const PANEL_WORKSPACE = { initialWindow: 'resources', secondaryWindow: 'ship' } as const;
 export const DUST_FOCUS = { x: 480, y: -1860 };
-export const WIDE_MAP_ZOOMS = [0.015, 0.0228, 0.0263] as const;
+export const WIDE_MAP_ZOOMS = [0.015, 0.0228, 0.0263, 0.028, 0.0294] as const;
 
 export const MENU_STATES = [
   'title',

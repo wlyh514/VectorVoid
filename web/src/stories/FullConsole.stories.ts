@@ -427,6 +427,10 @@ export const WideMap: Story = {
   args: { initialWindow: 'none', overviewZoom: WIDE_MAP_ZOOMS[1] },
 };
 
+export const WideMapGrid: Story = {
+  args: { initialWindow: 'none', overviewZoom: WIDE_MAP_ZOOMS[4] },
+};
+
 export const DustCloseup: Story = {
   args: { initialWindow: 'none', dustCloseup: true },
 };

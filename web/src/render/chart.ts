@@ -670,18 +670,14 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     if (spacing >= 28) {
       const left = wrap(cx - cameraX * zoom, spacing);
       const top = wrap(cy - cameraY * zoom, spacing);
-      ctx.lineWidth = 1;
-      ctx.strokeStyle = '#57719819';
-      ctx.beginPath();
+      // Keep fractional world alignment without rasterizing a viewport-wide stroked path.
+      ctx.fillStyle = '#57719819';
       for (let x = left; x < width; x += spacing) {
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, height);
+        ctx.fillRect(x - 0.5, 0, 1, height);
       }
       for (let y = top; y < height; y += spacing) {
-        ctx.moveTo(0, y);
-        ctx.lineTo(width, y);
+        ctx.fillRect(0, y - 0.5, width, 1);
       }
-      ctx.stroke();
     }
   }
 
