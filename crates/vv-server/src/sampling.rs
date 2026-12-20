@@ -14,6 +14,7 @@ struct Prediction {
     cruise_speed: f64,
     route: Vec<RouteStop>,
     tech: u32,
+    blackhole_count: usize,
     preview: RoutePreview,
 }
 
@@ -23,6 +24,7 @@ impl ViewSampler {
         let nav = &world.navs[i];
         let manual_thrust = (nav.mode == NavMode::Manual).then_some(world.physics[i].thrust);
         let tech = world.techs[i].completed_mask;
+        let bh_count = world.blackholes.len();
         if let Some(cached) = &self.0 {
             if cached.epoch == epoch
                 && cached.id == id
@@ -32,6 +34,8 @@ impl ViewSampler {
                 && cached.cruise_speed == nav.cruise_speed
                 && cached.route == nav.route
                 && cached.tech == tech
+                && cached.blackhole_count == bh_count
+                && bh_count == 0
             {
                 return world.build_player_view_with_preview(id, Some(&cached.preview));
             }
@@ -46,6 +50,7 @@ impl ViewSampler {
             cruise_speed: nav.cruise_speed,
             route: nav.route.clone(),
             tech,
+            blackhole_count: bh_count,
             preview: view.route_preview.clone(),
         });
         view

@@ -1,29 +1,36 @@
 use crate::ai::{decide_ai_commands, AiContext};
 use crate::catalog::{
-    BlueprintId, FacilityKind, ResourceKind, ResourcePool, StaticCatalog, TechId, BLUEPRINTS, TECHS,
+    BlueprintId, FacilityKind, ResourceKind, ResourcePool, SpecialProjectQueue, SpecialRewardKind,
+    StaticCatalog, TechId, ALL_TECHS, BLUEPRINTS, SPECIAL_PROJECTS, TECHS, TECH_COUNT,
 };
 use crate::combat::{
-    CombatTracer, DebrisField, Mine, ProjectileKind, DEBRIS_LOOT_RADIUS,
+    CombatTracer, DebrisField, Mine, MiniBlackhole, ProjectileKind, DEBRIS_LOOT_RADIUS,
     DEBRIS_MODULE_SALVAGE_TIME, DEBRIS_RESOURCE_SIPHON_RATE, MINE_ARM_TIME, MINE_BLAST_RADIUS,
-    MINE_DAMAGE, MINE_EJECT_SPEED, MINE_LIFETIME, MINE_TRIGGER_RADIUS,
+    MINE_DAMAGE, MINE_EJECT_SPEED, MINE_LIFETIME, MINE_TRIGGER_RADIUS, MINI_BLACKHOLE_MU,
+    MINI_BLACKHOLE_RADIUS,
 };
 use crate::history::WorldHistory;
 use crate::math::{Rng, Vec2, TAU};
-use crate::physics::{predict_route, step_ship_physics, DynamicTargets, SIM_DT};
+use crate::physics::{
+    predict_route, step_ship_physics, DynamicTargets, GRAVITY_RANGE_SQ, FULL_GRAVITY_RANGE_SQ,
+    SHIP_RADIUS, SIM_DT,
+};
 use crate::protocol::{
-    CivSummary, Command, ContactShipView, DebrisView, GameEvent, MatchConfig, MatchState, MineView,
-    OwnShipView, PlanetView, PlayerView, StarView, WarpGateView,
+    CivSummary, Command, ContactShipView, DebrisView, GameEvent, MatchConfig, MatchState,
+    MineView, MiniBlackholeView, OwnShipView, PlanetView, PlayerView, SpecialProjectView, StarView,
+    WarpGateView,
 };
 use crate::ship::{
-    AiPersonality, DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode, RouteStop,
-    ShipCombat, ShipEconomy, ShipHull, ShipId, ShipIntel, ShipMeta, ShipNav, ShipPhysics, ShipTech,
-    BASE_BIOMASS_CAP, BASE_FUEL_CAP, BASE_MAX_HP, BASE_MINERAL_CAP, BASE_POP_CAP,
-    BASE_SENSOR_RANGE, FACILITY_SLOTS, MAX_CRUISE_SPEED, MIN_CRUISE_SPEED,
+    AiPersonality, DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode, OrbitFollowLock,
+    RouteStop, ShipCombat, ShipEconomy, ShipHull, ShipId, ShipIntel, ShipMeta, ShipNav,
+    ShipPhysics, ShipTech, BASE_BIOMASS_CAP, BASE_FUEL_CAP, BASE_MAX_HP, BASE_MINERAL_CAP,
+    BASE_POP_CAP, BASE_SENSOR_RANGE, FACILITY_SLOTS, LV2_SENSOR_MULTIPLIER, MAX_CRUISE_SPEED,
+    MIN_CRUISE_SPEED,
 };
 use crate::world::{
-    Galaxy, GateStatus, PlanetKind, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS, GATE_EXTRACT_RADIUS,
-    MAP_HALF_SIZE, MAX_AI_COUNT, MAX_YEARS_PER_SECOND, MIN_AI_COUNT, MIN_YEARS_PER_SECOND,
-    WALL_DPS,
+    Galaxy, GateStatus, PlanetKind, ProjectHost, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS,
+    GATE_EXTRACT_RADIUS, MAP_HALF_SIZE, MAX_AI_COUNT, MAX_YEARS_PER_SECOND, MIN_AI_COUNT,
+    MIN_YEARS_PER_SECOND, WALL_DPS,
 };
 
 pub(crate) const BIOMASS_PER_ACTIVE_POP_SEC: f64 = 0.042;
@@ -43,31 +50,41 @@ const AI_ROSTER: &[(&str, &str, AiPersonality)] = &[
     ("Serein Drift", "#6ee7a8", AiPersonality::Nomad),
     ("Bastion Prime", "#f7be7c", AiPersonality::Sentinel),
     ("Hephaestus Co.", "#f4a261", AiPersonality::Fabricator),
+    ("Corsair Dawn", "#38bdf8", AiPersonality::Opportunist),
     ("Nadir Syndicate", "#fb7185", AiPersonality::Warlord),
     ("Orpheus Guild", "#a78bfa", AiPersonality::Archivist),
     ("Zephyr Caravan", "#34d399", AiPersonality::Nomad),
     ("Aegis Citadel", "#fbbf24", AiPersonality::Sentinel),
     ("Vulcan Foundry", "#fb923c", AiPersonality::Fabricator),
+    ("Vanguard Echo", "#22d3ee", AiPersonality::Opportunist),
     ("Valkyrie Fang", "#f87171", AiPersonality::Warlord),
     ("Helios Codex", "#c084fc", AiPersonality::Archivist),
     ("Boreal Strider", "#4ade80", AiPersonality::Nomad),
     ("Warden Spire", "#facc15", AiPersonality::Sentinel),
     ("Anvil Works", "#fdba74", AiPersonality::Fabricator),
+    ("Swift Meridian", "#67e8f9", AiPersonality::Opportunist),
     ("Crimson Pike", "#ef4444", AiPersonality::Warlord),
     ("Tethys Oracle", "#93c5fd", AiPersonality::Archivist),
     ("Vesper Fleet", "#2dd4bf", AiPersonality::Nomad),
     ("Halcyon Keep", "#fde047", AiPersonality::Sentinel),
     ("Crucible Corp", "#f59e0b", AiPersonality::Fabricator),
+    ("Slipstream Nine", "#7dd3fc", AiPersonality::Opportunist),
     ("Raptor Claw", "#ec4899", AiPersonality::Warlord),
     ("Oriel Conclave", "#818cf8", AiPersonality::Archivist),
     ("Mirage Nomads", "#5eead4", AiPersonality::Nomad),
     ("Bulwark Order", "#eab308", AiPersonality::Sentinel),
     ("Dynamo Guild", "#ea580c", AiPersonality::Fabricator),
+    ("Rift Runner", "#38bdf8", AiPersonality::Opportunist),
     ("Obsidian Lance", "#e879f9", AiPersonality::Warlord),
     ("Calyx Savants", "#60a5fa", AiPersonality::Archivist),
     ("Kestrel Roamers", "#86efac", AiPersonality::Nomad),
     ("Aurelia Guard", "#fcd34d", AiPersonality::Sentinel),
     ("Forerunner Lab", "#f97316", AiPersonality::Fabricator),
+    ("Apex Striker", "#06b6d4", AiPersonality::Opportunist),
+    ("Iron Talon", "#fb7185", AiPersonality::Warlord),
+    ("Aether Monks", "#c084fc", AiPersonality::Archivist),
+    ("Drift Kin", "#4ade80", AiPersonality::Nomad),
+    ("Gate Keepers", "#fbbf24", AiPersonality::Sentinel),
 ];
 
 #[derive(Clone)]
@@ -95,6 +112,7 @@ pub struct GameWorld {
 
     // Dynamic world objects
     pub mines: Vec<Mine>,
+    pub blackholes: Vec<MiniBlackhole>,
     pub tracers: Vec<CombatTracer>,
     pub debris: Vec<DebrisField>,
 
@@ -105,6 +123,7 @@ pub struct GameWorld {
     ai_cmd_buf: Vec<Command>,
     debris_pos_buf: Vec<(u32, Vec2, Vec2)>,
     physics_snapshot: Vec<ShipPhysics>,
+    visible_bh_buf: Vec<MiniBlackhole>,
 }
 
 impl GameWorld {
@@ -117,6 +136,7 @@ impl GameWorld {
             gate_extract_radius: GATE_EXTRACT_RADIUS,
             blueprints: &BLUEPRINTS,
             techs: &TECHS,
+            special_projects: &SPECIAL_PROJECTS,
         }
     }
 
@@ -149,12 +169,14 @@ impl GameWorld {
             intels: Vec::with_capacity(total_ships),
             events: Vec::with_capacity(total_ships),
             mines: Vec::new(),
+            blackholes: Vec::new(),
             tracers: Vec::new(),
             debris: Vec::new(),
             history: WorldHistory::new(total_ships),
             ai_cmd_buf: Vec::with_capacity(16),
             debris_pos_buf: Vec::with_capacity(16),
             physics_snapshot: Vec::with_capacity(total_ships),
+            visible_bh_buf: Vec::with_capacity(8),
         };
 
         // Spawn human player as ShipId 0.
@@ -259,6 +281,7 @@ impl GameWorld {
             inventory: vec![inv_a, inv_b],
             factory_queue: Vec::new(),
             factory_progress: 0.0,
+            active_special_project: None,
             rates: EconomyRates::default(),
         };
         econ.recompute_caps();
@@ -271,8 +294,38 @@ impl GameWorld {
         };
 
         let mut tech = ShipTech::default();
-        // Start with WidebandSensors queued so research ticks immediately (players can swap anytime).
-        tech.active_projects.push(TechId::WidebandSensors);
+        // Grant every starting civilization 3 sequentially available techs at startup.
+        for _ in 0..3 {
+            let mut available = [TechId::WidebandSensors; TECH_COUNT];
+            let mut count = 0usize;
+            for &tid in &ALL_TECHS {
+                if tech.can_research(tid) {
+                    available[count] = tid;
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                break;
+            }
+            let chosen = available[rng.range_usize(count)];
+            tech.completed_mask |= chosen.bit();
+            tech.progress[chosen.index()] = chosen.spec().cost;
+        }
+        // Pick an initial available research project so labs tick immediately.
+        let initial_pref = [
+            TechId::WidebandSensors,
+            TechId::IonInjectors,
+            TechId::AncientCipher,
+            TechId::WarpGateActivation,
+        ];
+        if let Some(first_proj) = initial_pref
+            .into_iter()
+            .find(|&tid| tech.can_research(tid))
+            .or_else(|| ALL_TECHS.into_iter().find(|&tid| tech.can_research(tid)))
+        {
+            tech.active_projects.push(first_proj);
+        }
+        let starting_max_hp = BASE_MAX_HP + tech.max_hp_bonus();
 
         let mut nav = ShipNav::default();
         // Start with gentle star orbit engaged on starter star so ships don't drift off unguided.
@@ -304,8 +357,8 @@ impl GameWorld {
             death_reason: None,
         });
         self.hulls.push(ShipHull {
-            hp: BASE_MAX_HP,
-            max_hp: BASE_MAX_HP,
+            hp: starting_max_hp,
+            max_hp: starting_max_hp,
             taking_wall_damage: false,
         });
         self.economies.push(econ);
@@ -313,6 +366,7 @@ impl GameWorld {
         self.navs.push(nav);
         self.combats.push(ShipCombat::default());
         self.intels.push(ShipIntel::new(
+            self.galaxy.stars.len(),
             self.galaxy.planets.len(),
             self.galaxy.spawn_star_ids.len().max(8),
         ));
@@ -584,6 +638,163 @@ impl GameWorld {
                     }
                 }
             }
+            Command::Teleport { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return;
+                }
+                let mut ready_slot = None;
+                for s in 0..FACILITY_SLOTS {
+                    if let Some(bp) = self.economies[idx].slots[s].active_blueprint() {
+                        if bp.spec().kind == FacilityKind::Teleporter
+                            && self.combats[idx].cooldowns[s] <= 0.0
+                        {
+                            ready_slot = Some((s, bp));
+                            break;
+                        }
+                    }
+                }
+                if let Some((slot_i, bp)) = ready_slot {
+                    let ability = bp.spec().ability.unwrap();
+                    if self.economies[idx].resources.fuel >= ability.fuel_cost {
+                        let origin = self.physics[idx].pos;
+                        let raw_delta = Vec2::new(x, y) - origin;
+                        if raw_delta.len_sq() < 1.0 {
+                            return;
+                        }
+                        let target = origin + raw_delta.clamped_len(ability.range);
+                        // Prevent blinking directly inside a star core.
+                        let inside_star = self.galaxy.stars.iter().any(|s| {
+                            let safe = s.radius + SHIP_RADIUS + 14.0;
+                            s.pos.dist_sq(target) < safe * safe
+                        });
+                        if inside_star {
+                            return;
+                        }
+                        self.economies[idx].resources.fuel -= ability.fuel_cost;
+                        self.economies[idx].rates.flows.fuel_out_weapons +=
+                            ability.fuel_cost / WEAPON_FUEL_RATE_TAU;
+                        self.combats[idx].cooldowns[slot_i] = ability.cooldown;
+                        self.physics[idx].pos = target;
+                        if matches!(self.navs[idx].mode, NavMode::Orbiting | NavMode::Following) {
+                            self.navs[idx].enter_autopilot();
+                        }
+                        let tracer_id = self.next_entity_id;
+                        self.next_entity_id += 1;
+                        self.tracers.push(CombatTracer {
+                            id: tracer_id,
+                            kind: ProjectileKind::TeleportBlink,
+                            attacker: ship_id,
+                            from: origin,
+                            to: target,
+                            hit: true,
+                            ttl: 0.55,
+                            max_ttl: 0.55,
+                        });
+                    }
+                }
+            }
+            Command::SpawnBlackhole { x, y } => {
+                if !x.is_finite() || !y.is_finite() {
+                    return;
+                }
+                let mut ready_slot = None;
+                for s in 0..FACILITY_SLOTS {
+                    if let Some(bp) = self.economies[idx].slots[s].active_blueprint() {
+                        if bp.spec().kind == FacilityKind::BlackholeGenerator
+                            && self.combats[idx].cooldowns[s] <= 0.0
+                        {
+                            ready_slot = Some((s, bp));
+                            break;
+                        }
+                    }
+                }
+                if let Some((slot_i, bp)) = ready_slot {
+                    let ability = bp.spec().ability.unwrap();
+                    if self.economies[idx].resources.fuel >= ability.fuel_cost {
+                        let origin = self.physics[idx].pos;
+                        let target = origin + (Vec2::new(x, y) - origin).clamped_len(ability.range);
+                        let inside_star = self.galaxy.stars.iter().any(|s| {
+                            let safe = s.radius + MINI_BLACKHOLE_RADIUS + 12.0;
+                            s.pos.dist_sq(target) < safe * safe
+                        });
+                        if inside_star {
+                            return;
+                        }
+                        self.economies[idx].resources.fuel -= ability.fuel_cost;
+                        self.economies[idx].rates.flows.fuel_out_weapons +=
+                            ability.fuel_cost / WEAPON_FUEL_RATE_TAU;
+                        self.combats[idx].cooldowns[slot_i] = ability.cooldown;
+                        let bh_id = self.next_entity_id;
+                        self.next_entity_id += 1;
+                        self.blackholes.push(MiniBlackhole {
+                            id: bh_id,
+                            owner: ship_id,
+                            pos: target,
+                            radius: MINI_BLACKHOLE_RADIUS,
+                            mu: MINI_BLACKHOLE_MU,
+                            remaining: ability.duration,
+                            max_lifetime: ability.duration,
+                        });
+                    }
+                }
+            }
+            Command::StartSpecialProject { project_id } => {
+                let Some(proj) = self
+                    .galaxy
+                    .special_projects
+                    .iter()
+                    .find(|p| p.id == project_id && !p.completed)
+                else {
+                    return;
+                };
+                if !self.is_ship_orbiting_project_host(idx, proj.host) {
+                    return;
+                }
+                let queue = proj.kind.spec().queue;
+                self.economies[idx].active_special_project = Some(project_id);
+                if queue == SpecialProjectQueue::Research {
+                    let max_slots = self.economies[idx].research_station_count().max(1);
+                    if self.techs[idx].active_projects.len() >= max_slots {
+                        self.techs[idx]
+                            .active_projects
+                            .truncate(max_slots.saturating_sub(1));
+                    }
+                }
+            }
+            Command::CancelSpecialProject => {
+                self.economies[idx].active_special_project = None;
+            }
+        }
+    }
+
+    /// Whether `ship_idx` is currently orbiting the star or planet hosting a special project.
+    pub fn is_ship_orbiting_project_host(&self, ship_idx: usize, host: ProjectHost) -> bool {
+        let pos = self.physics[ship_idx].pos;
+        match host {
+            ProjectHost::Star { star_id } => {
+                if matches!(
+                    self.navs[ship_idx].lock,
+                    Some(OrbitFollowLock::OrbitStar { star_id: s, .. }) if s == star_id
+                ) {
+                    return true;
+                }
+                let star = &self.galaxy.stars[star_id as usize];
+                let orbit_zone = star.radius + 360.0;
+                pos.dist_sq(star.pos) <= orbit_zone * orbit_zone
+            }
+            ProjectHost::Planet { planet_id } => {
+                if matches!(
+                    self.navs[ship_idx].lock,
+                    Some(OrbitFollowLock::OrbitPlanet { planet_id: p, .. }) if p == planet_id
+                ) {
+                    return true;
+                }
+                let planet = &self.galaxy.planets[planet_id as usize];
+                let star = &self.galaxy.stars[planet.star_id as usize];
+                let p_pos = planet.position_at(star.pos, self.time);
+                let zone = planet.extract_distance();
+                pos.dist_sq(p_pos) <= zone * zone
+            }
         }
     }
 
@@ -660,6 +871,14 @@ impl GameWorld {
             }
         }
 
+        // Expire dynamic mini blackholes.
+        if !self.blackholes.is_empty() {
+            self.blackholes.retain_mut(|bh| {
+                bh.remaining -= dt;
+                bh.remaining > 0.0
+            });
+        }
+
         // 2. Periodically run homogeneous AI brains.
         if self.tick % AI_THINK_INTERVAL_TICKS == 0 {
             self.run_ai_decisions();
@@ -714,6 +933,7 @@ impl GameWorld {
                     self.time,
                     dt,
                     Some(&targets),
+                    &self.blackholes,
                 );
 
                 if out.advance_stop && !self.navs[i].route.is_empty() {
@@ -745,8 +965,9 @@ impl GameWorld {
                     self.kill_ship(i as ShipId, DeathReason::StarImpact);
                     continue;
                 }
-                if out.planet_impact_damage > 0.0 {
-                    self.hulls[i].hp -= out.planet_impact_damage;
+                let collision_dmg = out.planet_impact_damage + out.blackhole_impact_damage;
+                if collision_dmg > 0.0 {
+                    self.hulls[i].hp -= collision_dmg;
                     if self.hulls[i].hp <= 0.0 {
                         self.kill_ship(i as ShipId, DeathReason::HullDestroyed);
                         continue;
@@ -796,6 +1017,17 @@ impl GameWorld {
                 continue;
             }
             self.ai_cmd_buf.clear();
+            self.visible_bh_buf.clear();
+            let pos = self.physics[i].pos;
+            let sensor = self.intels[i].sensor_range;
+            for bh in &self.blackholes {
+                if bh.owner == i as ShipId
+                    || self.galaxy.can_see_lv1(pos, bh.pos, sensor)
+                    || self.galaxy.is_pulsar_exposed(bh.pos)
+                {
+                    self.visible_bh_buf.push(*bh);
+                }
+            }
             {
                 let ctx = AiContext {
                     ship_id: i as ShipId,
@@ -811,6 +1043,7 @@ impl GameWorld {
                     combats: &self.combats,
                     intels: &self.intels,
                     debris: &self.debris,
+                    visible_blackholes: &self.visible_bh_buf,
                 };
                 decide_ai_commands(&ctx, &mut self.rng, &mut self.ai_cmd_buf);
             }
@@ -1024,9 +1257,72 @@ impl GameWorld {
                 econ.rates.pop_growth = 0.0;
             }
 
-            // Factory module production.
+            // Check active special project eligibility (must remain orbiting host while uncompleted).
+            let mut active_sp_idx: Option<usize> = None;
+            let mut active_sp_queue: Option<SpecialProjectQueue> = None;
+            if let Some(pid) = econ.active_special_project {
+                let valid = self
+                    .galaxy
+                    .special_projects
+                    .iter()
+                    .position(|p| p.id == pid && !p.completed);
+                if let Some(sp_idx) = valid {
+                    let host = self.galaxy.special_projects[sp_idx].host;
+                    // Check orbit condition using immutable borrows before mutating economy.
+                    let in_orbit = match host {
+                        ProjectHost::Star { star_id } => {
+                            matches!(
+                                self.navs[i].lock,
+                                Some(OrbitFollowLock::OrbitStar { star_id: s, .. }) if s == star_id
+                            ) || {
+                                let star = &self.galaxy.stars[star_id as usize];
+                                let r = star.radius + 360.0;
+                                pos.dist_sq(star.pos) <= r * r
+                            }
+                        }
+                        ProjectHost::Planet { planet_id } => {
+                            matches!(
+                                self.navs[i].lock,
+                                Some(OrbitFollowLock::OrbitPlanet { planet_id: p, .. }) if p == planet_id
+                            ) || {
+                                let planet = &self.galaxy.planets[planet_id as usize];
+                                let star = &self.galaxy.stars[planet.star_id as usize];
+                                let p_pos = planet.position_at(star.pos, self.time);
+                                let z = planet.extract_distance();
+                                pos.dist_sq(p_pos) <= z * z
+                            }
+                        }
+                    };
+                    if in_orbit {
+                        active_sp_idx = Some(sp_idx);
+                        active_sp_queue = Some(self.galaxy.special_projects[sp_idx].kind.spec().queue);
+                    } else {
+                        econ.active_special_project = None;
+                    }
+                } else {
+                    econ.active_special_project = None;
+                }
+            }
+
+            // Factory module production (or Manufacture special project when active).
             let mut built_bp: Option<BlueprintId> = None;
-            if powered_facilities && factory_work > 0.0 && !econ.factory_queue.is_empty() {
+            let mut completed_sp: Option<usize> = None;
+            if active_sp_queue == Some(SpecialProjectQueue::Manufacture) {
+                econ.rates.flows.factory_mineral_rate = 0.0;
+                econ.rates.flows.factory_fuel_rate = 0.0;
+                econ.rates.flows.factory_biomass_rate = 0.0;
+                if powered_facilities && factory_work > 0.0 {
+                    if let Some(sp_idx) = active_sp_idx {
+                        let sp = &mut self.galaxy.special_projects[sp_idx];
+                        if i < sp.progress_by_ship.len() {
+                            sp.progress_by_ship[i] += factory_work * dt;
+                            if sp.progress_by_ship[i] >= sp.kind.spec().work_required {
+                                completed_sp = Some(sp_idx);
+                            }
+                        }
+                    }
+                }
+            } else if powered_facilities && factory_work > 0.0 && !econ.factory_queue.is_empty() {
                 let bp = econ.factory_queue[0];
                 let bp_spec = bp.spec();
                 let frac_per_sec = factory_work / bp_spec.build_work.max(1.0);
@@ -1045,7 +1341,7 @@ impl GameWorld {
                 econ.rates.flows.factory_biomass_rate = 0.0;
             }
 
-            // Research progress across active projects ([1, research_stations]).
+            // Research progress across active projects (+ Research special project if active).
             let pulsar_mult = 1.0 + econ.rates.pulsar_bonus;
             let total_research_rate = if powered_facilities && research_stations > 0 {
                 raw_research * research_tech_mult * self.research_progress_multiplier * pulsar_mult
@@ -1069,14 +1365,32 @@ impl GameWorld {
                 );
             }
 
-            // Trim active_projects if research stations were unequipped.
+            // Trim active_projects if research stations were unequipped (leaving room for active research SP).
+            let sp_uses_research = active_sp_queue == Some(SpecialProjectQueue::Research);
+            let max_tech_slots = if sp_uses_research {
+                research_stations.saturating_sub(1)
+            } else {
+                research_stations
+            };
             let tech = &mut self.techs[i];
-            if research_stations > 0 && tech.active_projects.len() > research_stations {
-                tech.active_projects.truncate(research_stations);
+            if research_stations > 0 && tech.active_projects.len() > max_tech_slots {
+                tech.active_projects.truncate(max_tech_slots);
             }
 
-            if total_research_rate > 0.0 && !tech.active_projects.is_empty() {
-                let per_project = (total_research_rate * dt) / tech.active_projects.len() as f64;
+            let research_streams = tech.active_projects.len() + usize::from(sp_uses_research);
+            if total_research_rate > 0.0 && research_streams > 0 {
+                let per_project = (total_research_rate * dt) / research_streams as f64;
+                if sp_uses_research {
+                    if let Some(sp_idx) = active_sp_idx {
+                        let sp = &mut self.galaxy.special_projects[sp_idx];
+                        if i < sp.progress_by_ship.len() {
+                            sp.progress_by_ship[i] += per_project;
+                            if sp.progress_by_ship[i] >= sp.kind.spec().work_required {
+                                completed_sp = Some(sp_idx);
+                            }
+                        }
+                    }
+                }
                 let mut completed_now = Vec::new();
                 for &tid in &tech.active_projects {
                     if !tech.has(tid) {
@@ -1102,6 +1416,196 @@ impl GameWorld {
                         );
                     }
                 }
+            }
+
+            if let Some(sp_idx) = completed_sp {
+                self.complete_special_project(i as ShipId, sp_idx);
+            }
+        }
+    }
+
+    fn complete_special_project(&mut self, ship_id: ShipId, sp_idx: usize) {
+        let idx = ship_id as usize;
+        if self.galaxy.special_projects[sp_idx].completed {
+            return;
+        }
+        let proj_id = self.galaxy.special_projects[sp_idx].id;
+        let kind = self.galaxy.special_projects[sp_idx].kind;
+        self.galaxy.special_projects[sp_idx].completed = true;
+
+        // Clear active reference for any civilization working on this project.
+        for econ in &mut self.economies {
+            if econ.active_special_project == Some(proj_id) {
+                econ.active_special_project = None;
+            }
+        }
+
+        // Roll the transparent loot table deterministically.
+        let loot = kind.spec().loot;
+        let roll = self.rng.next_f64();
+        let mut accum = 0.0;
+        let mut reward = loot.last().unwrap().reward;
+        for entry in loot {
+            accum += entry.probability;
+            if roll <= accum {
+                reward = entry.reward;
+                break;
+            }
+        }
+
+        let granted_reward = self.grant_special_reward(ship_id, reward);
+        self.push_event(
+            ship_id,
+            GameEvent::SpecialProjectCompleted {
+                time: self.time,
+                project_kind: kind,
+                reward: granted_reward,
+            },
+        );
+        // Apply any immediate max_hp bonus if a tech completed.
+        let desired_max_hp = BASE_MAX_HP + self.techs[idx].max_hp_bonus();
+        if desired_max_hp > self.hulls[idx].max_hp {
+            let delta = desired_max_hp - self.hulls[idx].max_hp;
+            self.hulls[idx].max_hp = desired_max_hp;
+            self.hulls[idx].hp = (self.hulls[idx].hp + delta).min(desired_max_hp);
+        }
+    }
+
+    fn apply_research_burst(&mut self, ship_id: ShipId, mut amount: f64) {
+        let idx = ship_id as usize;
+        let mut completed = Vec::new();
+        while amount > 0.01 {
+            let target = self.techs[idx]
+                .active_projects
+                .first()
+                .copied()
+                .filter(|&t| !self.techs[idx].has(t))
+                .or_else(|| {
+                    ALL_TECHS
+                        .into_iter()
+                        .find(|&t| self.techs[idx].can_research(t))
+                });
+            let Some(tid) = target else { break };
+            let cost = tid.spec().cost;
+            let cur = self.techs[idx].progress[tid.index()];
+            let need = (cost - cur).max(0.0);
+            if amount >= need {
+                self.techs[idx].progress[tid.index()] = cost;
+                self.techs[idx].completed_mask |= tid.bit();
+                amount -= need;
+                completed.push(tid);
+                let mask = self.techs[idx].completed_mask;
+                self.techs[idx]
+                    .active_projects
+                    .retain(|t| (mask & t.bit()) == 0);
+            } else {
+                self.techs[idx].progress[tid.index()] += amount;
+                break;
+            }
+        }
+        for tid in completed {
+            self.push_event(
+                ship_id,
+                GameEvent::TechCompleted {
+                    time: self.time,
+                    tech: tid,
+                },
+            );
+        }
+    }
+
+    fn grant_special_reward(
+        &mut self,
+        ship_id: ShipId,
+        reward: SpecialRewardKind,
+    ) -> SpecialRewardKind {
+        let idx = ship_id as usize;
+        match reward {
+            SpecialRewardKind::Resources {
+                fuel,
+                biomass,
+                mineral,
+                pop,
+            } => {
+                let econ = &mut self.economies[idx];
+                let caps = econ.caps;
+                econ.resources.add_clamped(ResourceKind::Fuel, fuel, caps.fuel);
+                econ.resources
+                    .add_clamped(ResourceKind::Biomass, biomass, caps.biomass);
+                econ.resources
+                    .add_clamped(ResourceKind::Mineral, mineral, caps.mineral);
+                if pop > 0.0 {
+                    econ.population = (econ.population + pop).min(econ.max_population);
+                }
+                reward
+            }
+            SpecialRewardKind::ResearchProgress { amount } => {
+                self.apply_research_burst(ship_id, amount);
+                reward
+            }
+            SpecialRewardKind::CompleteTech { preferred } => {
+                let chosen = preferred
+                    .filter(|&tid| !self.techs[idx].has(tid))
+                    .or_else(|| {
+                        let mut avail = [TechId::WidebandSensors; TECH_COUNT];
+                        let mut count = 0usize;
+                        for &tid in &ALL_TECHS {
+                            if self.techs[idx].can_research(tid) {
+                                avail[count] = tid;
+                                count += 1;
+                            }
+                        }
+                        (count > 0).then(|| avail[self.rng.range_usize(count)])
+                    });
+                if let Some(tid) = chosen {
+                    self.techs[idx].completed_mask |= tid.bit();
+                    self.techs[idx].progress[tid.index()] = tid.spec().cost;
+                    let mask = self.techs[idx].completed_mask;
+                    self.techs[idx]
+                        .active_projects
+                        .retain(|t| (mask & t.bit()) == 0);
+                    self.push_event(
+                        ship_id,
+                        GameEvent::TechCompleted {
+                            time: self.time,
+                            tech: tid,
+                        },
+                    );
+                    SpecialRewardKind::CompleteTech {
+                        preferred: Some(tid),
+                    }
+                } else {
+                    let fallback = SpecialRewardKind::Resources {
+                        fuel: 75.0,
+                        biomass: 30.0,
+                        mineral: 75.0,
+                        pop: 0.0,
+                    };
+                    self.grant_special_reward(ship_id, fallback)
+                }
+            }
+            SpecialRewardKind::GrantModule { blueprint } => {
+                let item = self.alloc_item(blueprint);
+                self.economies[idx].inventory.push(item);
+                reward
+            }
+            SpecialRewardKind::ComboResourcesAndResearch {
+                fuel,
+                biomass,
+                mineral,
+                research,
+            } => {
+                {
+                    let econ = &mut self.economies[idx];
+                    let caps = econ.caps;
+                    econ.resources.add_clamped(ResourceKind::Fuel, fuel, caps.fuel);
+                    econ.resources
+                        .add_clamped(ResourceKind::Biomass, biomass, caps.biomass);
+                    econ.resources
+                        .add_clamped(ResourceKind::Mineral, mineral, caps.mineral);
+                }
+                self.apply_research_burst(ship_id, research);
+                reward
             }
         }
     }
@@ -1215,31 +1719,38 @@ impl GameWorld {
         let ship_count = self.metas.len();
         for i in 0..ship_count {
             let sensor = BASE_SENSOR_RANGE + self.techs[i].sensor_bonus();
+            let sensor_lv2 = sensor * LV2_SENSOR_MULTIPLIER;
             self.intels[i].sensor_range = sensor;
+            self.intels[i].sensor_range_lv2 = sensor_lv2;
             if !self.physics[i].alive || self.physics[i].extracted {
                 continue;
             }
             let pos = self.physics[i].pos;
-            let sensor_sq = sensor * sensor;
 
-            // Memoize planets inside sensor range OR exposed by a Rare Pulse Star!
-            for planet in &self.galaxy.planets {
-                let pid = planet.id as usize;
-                if self.intels[i].discovered_planets[pid] {
-                    continue;
+            // Lv2 vision reveals entire star systems (star + orbiting planets) once detected,
+            // respecting cosmic dust clouds. Pulsars remain unaffected by vision rules.
+            for star in &self.galaxy.stars {
+                let sid = star.id as usize;
+                let mut system_in_lv2 =
+                    star.is_pulsar || self.galaxy.can_see_lv2(pos, star.pos, sensor_lv2);
+                if !system_in_lv2 && !self.intels[i].discovered_stars[sid] {
+                    for planet in self.galaxy.star_planets(star.id) {
+                        let p_pos = planet.position_at(star.pos, self.time);
+                        if self.galaxy.can_see_lv2(pos, p_pos, sensor_lv2) {
+                            system_in_lv2 = true;
+                            break;
+                        }
+                    }
                 }
-                let star = &self.galaxy.stars[planet.star_id as usize];
-                if star.is_pulsar {
-                    self.intels[i].discovered_planets[pid] = true;
-                    continue;
-                }
-                let p_pos = planet.position_at(star.pos, self.time);
-                if p_pos.dist_sq(pos) <= sensor_sq {
-                    self.intels[i].discovered_planets[pid] = true;
+                if system_in_lv2 {
+                    self.intels[i].discovered_stars[sid] = true;
+                    for planet in self.galaxy.star_planets(star.id) {
+                        self.intels[i].discovered_planets[planet.id as usize] = true;
+                    }
                 }
             }
 
-            // Track visible enemy ship positions.
+            // Track Lv1-visible enemy ship positions (respecting cosmic dust + pulsar exposure).
             if self.intels[i].last_seen_ships.len() < ship_count {
                 self.intels[i].last_seen_ships.resize(ship_count, None);
             }
@@ -1252,7 +1763,9 @@ impl GameWorld {
                     continue;
                 }
                 let other_pos = self.physics[j].pos;
-                if pos.dist_sq(other_pos) <= sensor_sq || self.galaxy.is_pulsar_exposed(other_pos) {
+                if self.galaxy.can_see_lv1(pos, other_pos, sensor)
+                    || self.galaxy.is_pulsar_exposed(other_pos)
+                {
                     self.intels[i].last_seen_ships[j] = Some(other_pos);
                 }
             }
@@ -1281,15 +1794,15 @@ impl GameWorld {
             }
 
             let pos = self.physics[i].pos;
-            let sensor_sq = self.intels[i].sensor_range * self.intels[i].sensor_range;
+            let sensor = self.intels[i].sensor_range;
 
-            // Validate current target; if none and auto_engage is on, pick nearest visible ship in weapon range.
+            // Validate current target; if none and auto_engage is on, pick nearest Lv1-visible ship in weapon range.
             let mut target_id = self.combats[i].target_ship.filter(|&tid| {
                 let t = tid as usize;
                 t < ship_count
                     && self.physics[t].alive
                     && !self.physics[t].extracted
-                    && (pos.dist_sq(self.physics[t].pos) <= sensor_sq
+                    && (self.galaxy.can_see_lv1(pos, self.physics[t].pos, sensor)
                         || self.galaxy.is_pulsar_exposed(self.physics[t].pos))
             });
 
@@ -1301,7 +1814,8 @@ impl GameWorld {
                     }
                     let d2 = pos.dist_sq(self.physics[j].pos);
                     if d2 <= 1250.0 * 1250.0
-                        && (d2 <= sensor_sq || self.galaxy.is_pulsar_exposed(self.physics[j].pos))
+                        && (self.galaxy.can_see_lv1(pos, self.physics[j].pos, sensor)
+                            || self.galaxy.is_pulsar_exposed(self.physics[j].pos))
                     {
                         if best.map(|(_, bd)| d2 < bd).unwrap_or(true) {
                             best = Some((j as ShipId, d2));
@@ -1397,9 +1911,23 @@ impl GameWorld {
             }
         }
 
-        // 3. Step Mines (drift, arm, trigger on non-owner ships within MINE_TRIGGER_RADIUS).
+        // 3. Step Mines (drift, dynamic blackhole gravity, arm, trigger on non-owner ships).
         let mut detonated_mines: Vec<usize> = Vec::new();
         for (m_idx, mine) in self.mines.iter_mut().enumerate() {
+            if !self.blackholes.is_empty() {
+                for bh in &self.blackholes {
+                    let d = bh.pos - mine.pos;
+                    let r2 = d.len_sq();
+                    if r2 < GRAVITY_RANGE_SQ {
+                        let fade = ((GRAVITY_RANGE_SQ - r2)
+                            / (GRAVITY_RANGE_SQ - FULL_GRAVITY_RANGE_SQ))
+                            .min(1.0);
+                        let safe_r2 = r2.max(bh.radius * bh.radius);
+                        let range = safe_r2.sqrt();
+                        mine.vel += d * ((bh.mu * fade) / (safe_r2 * range) * dt);
+                    }
+                }
+            }
             mine.pos += mine.vel * dt;
             mine.vel = mine.vel * (1.0 - 0.55 * dt);
             mine.lifetime -= dt;
@@ -1492,6 +2020,20 @@ impl GameWorld {
         }
         let mut salvaged_events: Vec<(ShipId, BlueprintId)> = Vec::new();
         for deb in &mut self.debris {
+            if !self.blackholes.is_empty() {
+                for bh in &self.blackholes {
+                    let d = bh.pos - deb.pos;
+                    let r2 = d.len_sq();
+                    if r2 < GRAVITY_RANGE_SQ {
+                        let fade = ((GRAVITY_RANGE_SQ - r2)
+                            / (GRAVITY_RANGE_SQ - FULL_GRAVITY_RANGE_SQ))
+                            .min(1.0);
+                        let safe_r2 = r2.max(bh.radius * bh.radius);
+                        let range = safe_r2.sqrt();
+                        deb.vel += d * ((bh.mu * fade) / (safe_r2 * range) * dt * 0.6);
+                    }
+                }
+            }
             deb.pos += deb.vel * dt;
             deb.vel = deb.vel * (1.0 - 0.12 * dt);
 
@@ -1688,9 +2230,11 @@ impl GameWorld {
         let combat = &self.combats[idx];
         let intel = &self.intels[idx];
 
-        let sensor_sq = intel.sensor_range * intel.sensor_range;
+        let sensor_lv1 = intel.sensor_range;
         let is_visible = |p: Vec2| -> bool {
-            full_map || phys.pos.dist_sq(p) <= sensor_sq || self.galaxy.is_pulsar_exposed(p)
+            full_map
+                || self.galaxy.can_see_lv1(phys.pos, p, sensor_lv1)
+                || self.galaxy.is_pulsar_exposed(p)
         };
 
         let match_state = if phys.extracted {
@@ -1705,7 +2249,7 @@ impl GameWorld {
             MatchState::Running
         };
 
-        // Stars: layout is always known to every player.
+        // Stars: existence, location, and names are always known; surveyed reflects Lv2 discovery.
         let stars: Vec<StarView> = self
             .galaxy
             .stars
@@ -1713,6 +2257,7 @@ impl GameWorld {
             .map(|s| {
                 let surveyed = full_map
                     || s.is_pulsar
+                    || intel.discovered_stars.get(s.id as usize).copied().unwrap_or(false)
                     || self
                         .galaxy
                         .star_planets(s.id)
@@ -1733,7 +2278,7 @@ impl GameWorld {
             })
             .collect();
 
-        // Planets: ONLY memoized/discovered planets are exposed!
+        // Planets: ONLY memoized/discovered (via Lv2 vision or pulsar) planets are exposed!
         let mut planets = Vec::new();
         for planet in &self.galaxy.planets {
             if !full_map && !intel.discovered_planets[planet.id as usize] {
@@ -1754,7 +2299,7 @@ impl GameWorld {
             });
         }
 
-        // Warp Gates: positions always visible, status ONLY when within sensor range!
+        // Warp Gates: positions always visible, status ONLY when within Lv1 vision or pulsar!
         let gates: Vec<WarpGateView> = self
             .galaxy
             .gates
@@ -1771,7 +2316,7 @@ impl GameWorld {
             })
             .collect();
 
-        // Enemy ships: ONLY visible inside sensor range or exposed by a Rare Pulse Star!
+        // Enemy ships: ONLY visible inside Lv1 vision (attenuated by dust) or exposed by a Pulsar!
         let mut contacts = Vec::new();
         for j in 0..self.metas.len() {
             if j == idx || !self.physics[j].alive || self.physics[j].extracted {
@@ -1779,7 +2324,7 @@ impl GameWorld {
             }
             let op = &self.physics[j];
             let pulsar_exposed = self.galaxy.is_pulsar_exposed(op.pos);
-            if full_map || phys.pos.dist_sq(op.pos) <= sensor_sq || pulsar_exposed {
+            if full_map || self.galaxy.can_see_lv1(phys.pos, op.pos, sensor_lv1) || pulsar_exposed {
                 contacts.push(ContactShipView {
                     id: self.metas[j].id,
                     name: self.metas[j].name.clone(),
@@ -1796,7 +2341,7 @@ impl GameWorld {
             }
         }
 
-        // Mines: own mines always visible; enemy mines only inside sensor range.
+        // Mines: own mines always visible; enemy mines only inside Lv1 vision.
         let mines: Vec<MineView> = self
             .mines
             .iter()
@@ -1810,7 +2355,27 @@ impl GameWorld {
             })
             .collect();
 
-        // Combat tracers inside vision.
+        // Mini Blackholes: own blackholes always visible; others inside Lv1 vision.
+        let visible_blackholes: Vec<MiniBlackhole> = self
+            .blackholes
+            .iter()
+            .copied()
+            .filter(|bh| bh.owner == viewer_id || is_visible(bh.pos))
+            .collect();
+        let blackholes: Vec<MiniBlackholeView> = visible_blackholes
+            .iter()
+            .map(|bh| MiniBlackholeView {
+                id: bh.id,
+                owner: bh.owner,
+                is_friendly: bh.owner == viewer_id,
+                pos: bh.pos,
+                radius: bh.radius,
+                remaining: bh.remaining,
+                max_lifetime: bh.max_lifetime,
+            })
+            .collect();
+
+        // Combat tracers inside Lv1 vision.
         let tracers: Vec<CombatTracer> = self
             .tracers
             .iter()
@@ -1818,7 +2383,7 @@ impl GameWorld {
             .filter(|t| is_visible(t.from) || is_visible(t.to))
             .collect();
 
-        // Debris inside vision.
+        // Debris inside Lv1 vision.
         let debris: Vec<DebrisView> = self
             .debris
             .iter()
@@ -1834,7 +2399,50 @@ impl GameWorld {
             })
             .collect();
 
-        // Projected route & fuel cost preview.
+        // Special Projects: visible once host star/planet is discovered (Lv2 / pulsar) and uncompleted.
+        let special_projects: Vec<SpecialProjectView> = self
+            .galaxy
+            .special_projects
+            .iter()
+            .filter(|sp| {
+                if sp.completed {
+                    return false;
+                }
+                if full_map {
+                    return true;
+                }
+                match sp.host {
+                    ProjectHost::Star { star_id } => {
+                        self.galaxy.stars[star_id as usize].is_pulsar
+                            || intel
+                                .discovered_stars
+                                .get(star_id as usize)
+                                .copied()
+                                .unwrap_or(false)
+                    }
+                    ProjectHost::Planet { planet_id } => {
+                        intel
+                            .discovered_planets
+                            .get(planet_id as usize)
+                            .copied()
+                            .unwrap_or(false)
+                    }
+                }
+            })
+            .map(|sp| SpecialProjectView {
+                id: sp.id,
+                kind: sp.kind,
+                host: sp.host,
+                progress: sp.progress_by_ship.get(idx).copied().unwrap_or(0.0),
+                work_required: sp.kind.spec().work_required,
+                active: econ.active_special_project == Some(sp.id),
+                can_work: phys.alive
+                    && !phys.extracted
+                    && self.is_ship_orbiting_project_host(idx, sp.host),
+            })
+            .collect();
+
+        // Projected route & fuel cost preview (uses only visible blackholes for FoW fidelity).
         let route_preview = if full_map {
             crate::RoutePreview {
                 points: Vec::new(),
@@ -1870,6 +2478,7 @@ impl GameWorld {
                 &self.galaxy,
                 self.time,
                 Some(&dyn_targets),
+                &visible_blackholes,
                 preview_secs,
             )
         };
@@ -1915,6 +2524,7 @@ impl GameWorld {
                 max_hp: hull.max_hp,
                 taking_wall_damage: hull.taking_wall_damage,
                 sensor_range: intel.sensor_range,
+                sensor_range_lv2: intel.sensor_range_lv2,
                 resources: econ.resources,
                 caps: econ.caps,
                 population: econ.population,
@@ -1926,6 +2536,7 @@ impl GameWorld {
                 inventory: econ.inventory.clone(),
                 factory_queue: econ.factory_queue.clone(),
                 factory_progress: econ.factory_progress,
+                active_special_project: econ.active_special_project,
                 rates: econ.rates,
                 completed_tech_mask: tech.completed_mask,
                 tech_progress: tech.progress,
@@ -1944,8 +2555,11 @@ impl GameWorld {
             gates,
             contacts,
             mines,
+            blackholes,
             tracers,
             debris,
+            special_projects,
+            dust_clouds: self.galaxy.dust_clouds.clone(),
             route_preview,
             events: self.events[idx].clone(),
             civs,
@@ -2141,26 +2755,50 @@ mod tests {
     }
 
     #[test]
-    fn pulse_star_boosts_research_without_refueling() {
+    fn pulse_star_boosts_research_with_smaller_fuel_field() {
         let mut w = GameWorld::new(MatchConfig::default());
         let pulsar = w.galaxy.stars.iter().find(|s| s.is_pulsar).unwrap().clone();
+        let normal = w.galaxy.stars.iter().find(|s| !s.is_pulsar).unwrap().clone();
         // Move other stars far away so normal star refueling cannot overlap the pulsar test.
         for star in &mut w.galaxy.stars {
             if star.id != pulsar.id {
                 star.pos += Vec2::new(50_000.0, 50_000.0);
             }
         }
+        w.galaxy.star_grid = crate::world::StarSpatialGrid::build(&w.galaxy.stars, w.galaxy.map_half_size + 60_000.0);
         w.physics[0].pos = pulsar.pos + Vec2::new(220.0, 0.0);
         w.physics[0].vel = Vec2::new(0.0, (pulsar.mu / 220.0).sqrt());
         w.navs[0].route.clear();
         w.navs[0].mode = NavMode::Manual;
         w.physics[0].thrust = Vec2::ZERO;
-        let fuel_before = w.economies[0].resources.fuel;
 
-        w.step_ticks(60);
+        w.step_ticks(10);
         assert!(w.economies[0].rates.pulsar_bonus > 1.0);
-        assert!(w.economies[0].rates.refueling_star.is_none());
-        assert!(w.economies[0].resources.fuel <= fuel_before);
+        let pulsar_fuel_in = w.economies[0].rates.flows.fuel_in_solar;
+        assert!(
+            pulsar_fuel_in > 0.1,
+            "pulsars should provide a smaller refueling field, got {pulsar_fuel_in}"
+        );
+
+        // Compare against normal star at the exact same radius.
+        let mut w2 = GameWorld::new(MatchConfig::default());
+        for star in &mut w2.galaxy.stars {
+            if star.id != normal.id {
+                star.pos += Vec2::new(50_000.0, 50_000.0);
+            }
+        }
+        w2.galaxy.star_grid = crate::world::StarSpatialGrid::build(&w2.galaxy.stars, w2.galaxy.map_half_size + 60_000.0);
+        w2.physics[0].pos = normal.pos + Vec2::new(220.0, 0.0);
+        w2.physics[0].vel = Vec2::new(0.0, (normal.mu / 220.0).sqrt());
+        w2.navs[0].route.clear();
+        w2.navs[0].mode = NavMode::Manual;
+        w2.physics[0].thrust = Vec2::ZERO;
+        w2.step_ticks(10);
+        let normal_fuel_in = w2.economies[0].rates.flows.fuel_in_solar;
+        assert!(
+            normal_fuel_in > pulsar_fuel_in * 3.0,
+            "normal star solar flux ({normal_fuel_in}) should greatly exceed pulsar flux ({pulsar_fuel_in})"
+        );
     }
 
     #[test]
@@ -2171,7 +2809,10 @@ mod tests {
                 research_progress_multiplier: multiplier,
                 ..MatchConfig::default()
             });
-            let project = TechId::WidebandSensors;
+            let project = ALL_TECHS
+                .into_iter()
+                .find(|&t| world.techs[0].can_research(t))
+                .expect("at least one researchable tech at startup");
             world.apply_command(0, Command::SetResearchProjects { projects: vec![project] });
             world.economies[0].rates.pulsar_bonus = pulsar_bonus;
             world.step_economy_and_research(SIM_DT);
@@ -2719,8 +3360,8 @@ mod tests {
 
         // Hold orbit for 30 full seconds (more than a full revolution around the star!).
         let bio_at_lock = w.economies[0].resources.biomass;
-        let fuel_eff = w.techs[0].fuel_efficiency_mult();
         for _ in 0..(30 * 60) {
+            let fuel_eff = w.techs[0].fuel_efficiency_mult();
             w.step_ticks(1);
             assert_eq!(w.navs[0].mode, NavMode::Orbiting);
             let p_pos = w.galaxy.planet_position(hab.id, w.time);
@@ -2759,6 +3400,7 @@ mod tests {
             combat.auto_engage = false;
         }
         // Put both ships in open space with ship 1 cruising smoothly, ship 0 approaching.
+        w.galaxy.dust_clouds.clear();
         w.physics[1].pos = Vec2::new(200.0, 0.0);
         w.physics[1].vel = Vec2::new(30.0, 12.0);
         w.navs[1].route.clear();
@@ -2810,6 +3452,7 @@ mod tests {
     #[test]
     fn mutual_follow_moves_continuously_and_can_return_to_one_way_follow() {
         let mut w = GameWorld::new(MatchConfig { ai_count: 1, ..MatchConfig::default() });
+        w.galaxy.dust_clouds.clear();
         let velocity = Vec2::new(0.0, 12.0);
         for (i, stand_off) in [360.0, 320.0].into_iter().enumerate() {
             w.metas[i].personality = None;
@@ -2912,5 +3555,280 @@ mod tests {
         cfg.ai_count = 99;
         let clamped = GameWorld::new(cfg);
         assert_eq!(clamped.metas.len(), 1 + MAX_AI_COUNT);
+    }
+
+    #[test]
+    fn startup_grants_three_available_techs_to_every_civ() {
+        let w = GameWorld::new(MatchConfig {
+            ai_count: 4,
+            ..MatchConfig::default()
+        });
+        for (i, tech) in w.techs.iter().enumerate() {
+            assert_eq!(
+                tech.completed_mask.count_ones(),
+                3,
+                "civ {i} must start with exactly 3 completed techs"
+            );
+            for &tid in &ALL_TECHS {
+                if tech.has(tid) {
+                    if let Some(a) = tid.spec().prereq_a {
+                        assert!(tech.has(a), "civ {i} missing prereq_a for {tid:?}");
+                    }
+                    if let Some(b) = tid.spec().prereq_b {
+                        assert!(tech.has(b), "civ {i} missing prereq_b for {tid:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn teleportation_blinks_ship_with_fuel_and_cooldown() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            ..MatchConfig::default()
+        });
+        let item = w.alloc_item(BlueprintId::PhaseTeleporter);
+        w.economies[0].slots[6] = FacilitySlot::Active {
+            module: item,
+            enabled: true,
+        };
+        w.physics[0].pos = Vec2::new(0.0, 0.0);
+        w.physics[0].vel = Vec2::new(15.0, 0.0);
+        w.economies[0].resources.fuel = 80.0;
+        let ab = BlueprintId::PhaseTeleporter.spec().ability.unwrap();
+
+        // Blink beyond range clamps cleanly to ability.range.
+        w.apply_command(0, Command::Teleport { x: 2000.0, y: 0.0 });
+        assert!((w.physics[0].pos.x - ab.range).abs() < 1e-6);
+        assert!((w.economies[0].resources.fuel - (80.0 - ab.fuel_cost)).abs() < 1e-6);
+        assert!((w.combats[0].cooldowns[6] - ab.cooldown).abs() < 1e-6);
+        assert!(w
+            .tracers
+            .iter()
+            .any(|t| t.kind == ProjectileKind::TeleportBlink));
+
+        // Cooldown prevents immediate second blink.
+        let pos_after = w.physics[0].pos;
+        w.apply_command(0, Command::Teleport { x: 0.0, y: 0.0 });
+        assert_eq!(w.physics[0].pos, pos_after);
+    }
+
+    #[test]
+    fn mini_blackhole_creates_dynamic_gravity_breaks_orbit_and_expires_after_four_years() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            ..MatchConfig::default()
+        });
+        // Put ship 1 in a locked star orbit.
+        let star = w.galaxy.stars[0].clone();
+        let orbit_r = 260.0;
+        w.physics[1].pos = star.pos + Vec2::new(orbit_r, 0.0);
+        w.physics[1].vel = Vec2::new(0.0, (star.mu / orbit_r).sqrt());
+        w.metas[1].personality = None;
+        w.apply_command(
+            1,
+            Command::SetRoute {
+                stops: vec![RouteStop::OrbitStar {
+                    star_id: star.id,
+                    radius: orbit_r,
+                    direction: 1,
+                }],
+            },
+        );
+        w.step_ticks(2);
+        assert_eq!(w.navs[1].mode, NavMode::Orbiting);
+
+        // Give ship 0 a SingularityGenerator and spawn a mini blackhole near ship 1.
+        let item = w.alloc_item(BlueprintId::SingularityGenerator);
+        w.economies[0].slots[6] = FacilitySlot::Active {
+            module: item,
+            enabled: true,
+        };
+        w.physics[0].pos = w.physics[1].pos + Vec2::new(350.0, 0.0);
+        w.economies[0].resources.fuel = 100.0;
+        let target = w.physics[1].pos + Vec2::new(220.0, 0.0);
+        w.apply_command(
+            0,
+            Command::SpawnBlackhole {
+                x: target.x,
+                y: target.y,
+            },
+        );
+        assert_eq!(w.blackholes.len(), 1);
+        assert!((w.blackholes[0].remaining - 4.0).abs() < 1e-6);
+        assert!(w.blackholes[0].mu > 1_500_000.0);
+
+        // Next tick breaks ship 1's locked orbit due to dynamic gravity perturbation!
+        w.step_ticks(1);
+        assert_ne!(
+            w.navs[1].mode,
+            NavMode::Orbiting,
+            "dynamic blackhole gravity must break Keplerian orbital rail"
+        );
+
+        // Colliding with the mini blackhole deals only minor damage (does not instakill).
+        let hp_before = w.hulls[1].hp;
+        w.physics[1].pos = target + Vec2::new(MINI_BLACKHOLE_RADIUS + SHIP_RADIUS + 4.0, 0.0);
+        w.physics[1].vel = Vec2::new(-80.0, 0.0);
+        w.step_ticks(5);
+        assert!(w.physics[1].alive, "blackhole collision must not instakill");
+        assert!(w.hulls[1].hp < hp_before && hp_before - w.hulls[1].hp < 35.0);
+
+        // After 4 years (240 ticks total), mini blackhole evaporates cleanly.
+        w.step_ticks(240);
+        assert!(w.blackholes.is_empty());
+    }
+
+    #[test]
+    fn special_project_requires_orbit_and_disappears_after_completion() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            ..MatchConfig::default()
+        });
+        assert!(!w.galaxy.special_projects.is_empty());
+        let sp = w.galaxy.special_projects[0].clone();
+        let host_pos = w.galaxy.project_host_position(sp.host, w.time);
+
+        // Cannot start while far away.
+        w.physics[0].pos = host_pos + Vec2::new(2500.0, 0.0);
+        w.apply_command(0, Command::StartSpecialProject { project_id: sp.id });
+        assert!(w.economies[0].active_special_project.is_none());
+
+        // Move into orbit of host and start the project.
+        w.physics[0].pos = host_pos + Vec2::new(140.0, 0.0);
+        w.physics[0].vel = Vec2::ZERO;
+        w.navs[0].route.clear();
+        w.navs[0].enter_manual();
+        w.apply_command(0, Command::StartSpecialProject { project_id: sp.id });
+        assert_eq!(w.economies[0].active_special_project, Some(sp.id));
+
+        // Ensure high output and run until completed.
+        for _ in 0..4000 {
+            w.economies[0].resources.fuel = w.economies[0].caps.fuel;
+            w.economies[0].resources.biomass = w.economies[0].caps.biomass;
+            let cur_host = w.galaxy.project_host_position(sp.host, w.time);
+            w.physics[0].pos = cur_host + Vec2::new(90.0, 0.0);
+            w.physics[0].vel = Vec2::ZERO;
+            w.step_ticks(1);
+            if w.galaxy.special_projects[0].completed {
+                break;
+            }
+        }
+        assert!(w.galaxy.special_projects[0].completed);
+        assert!(w.economies[0].active_special_project.is_none());
+        let view = w.build_player_view(0);
+        assert!(!view.special_projects.iter().any(|p| p.id == sp.id));
+        assert!(w.events[0]
+            .iter()
+            .any(|e| matches!(e, GameEvent::SpecialProjectCompleted { .. })));
+    }
+
+    #[test]
+    fn lv2_vision_and_cosmic_dust_attenuate_visibility_along_direction() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            pulsar_count: 0,
+            ..MatchConfig::default()
+        });
+        w.galaxy.dust_clouds = vec![crate::world::DustCloud {
+            id: 0,
+            center: Vec2::new(500.0, 0.0),
+            bound_radius: 260.0,
+            lobes: vec![crate::world::DustLobe {
+                x: 500.0,
+                y: 0.0,
+                radius: 250.0,
+            }],
+            seed: 7,
+        }];
+        let lv1 = 1250.0;
+        let lv2 = lv1 * LV2_SENSOR_MULTIPLIER;
+
+        // Clear direction (negative X): sees full Lv1 and Lv2.
+        assert!(w.galaxy.can_see_lv1(Vec2::ZERO, Vec2::new(-1200.0, 0.0), lv1));
+        assert!(w.galaxy.can_see_lv2(Vec2::ZERO, Vec2::new(-2600.0, 0.0), lv2));
+
+        // Inside dust cloud: Lv1 shrinks to 0.1x (125 km), Lv2 shrinks to 0.4x (1100 km).
+        let in_dust = Vec2::new(500.0, 0.0);
+        assert!(w.galaxy.can_see_lv1(in_dust, in_dust + Vec2::new(110.0, 0.0), lv1));
+        assert!(!w.galaxy.can_see_lv1(in_dust, in_dust + Vec2::new(160.0, 0.0), lv1));
+
+        // Looking through dust along +X blocks sight behind the cloud for Lv1,
+        // while Lv2 penetrates deeper (0.4x attenuation).
+        assert!(!w.galaxy.can_see_lv1(Vec2::ZERO, Vec2::new(900.0, 0.0), lv1));
+        assert!(w.galaxy.can_see_lv2(Vec2::ZERO, Vec2::new(900.0, 0.0), lv2));
+    }
+
+    #[test]
+    fn ai_dives_into_active_gate_even_when_outside_death_wall() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            pulsar_count: 0,
+            wall_close_speed: 10.0,
+            ..MatchConfig::default()
+        });
+        // Put ship 1 (AI) slightly outside the death wall right next to an ACTIVE gate!
+        let gate_pos = w.galaxy.gates[0].pos;
+        w.galaxy.gates[0].status = GateStatus::Active {
+            closes_at_tick: 5000,
+        };
+        w.galaxy.walls.min_x = gate_pos.x + 120.0;
+        w.galaxy.walls.max_x = gate_pos.x + 3000.0;
+        w.galaxy.walls.min_y = -3000.0;
+        w.galaxy.walls.max_y = 3000.0;
+        w.galaxy.walls.active = true;
+        w.physics[1].pos = gate_pos + Vec2::new(-160.0, 0.0);
+        w.physics[1].vel = Vec2::ZERO;
+        w.hulls[1].hp = 160.0;
+        w.economies[1].resources.fuel = 80.0;
+
+        w.step_ticks(300);
+        assert!(
+            w.physics[1].extracted,
+            "AI with ample HP must dive into a nearby active gate to extract even outside the wall"
+        );
+    }
+
+    #[test]
+    fn supports_large_structured_galaxy_up_to_max_range() {
+        let cfg = MatchConfig {
+            map_half_size: crate::world::MAX_MAP_HALF_SIZE,
+            star_density: 0.5,
+            pulsar_count: 6,
+            gate_count: 4,
+            ai_count: 16,
+            ..MatchConfig::default()
+        };
+        assert!(cfg.is_valid());
+        let w = GameWorld::new(cfg);
+        assert_eq!(w.galaxy.map_half_size, crate::world::MAX_MAP_HALF_SIZE);
+        assert!(!w.galaxy.dust_clouds.is_empty());
+        assert!(!w.galaxy.special_projects.is_empty());
+    }
+
+    #[test]
+    fn multiplayer_seats_spawn_scattered_across_galaxy() {
+        let w = GameWorld::new(MatchConfig {
+            ai_count: 12,
+            ..MatchConfig::default()
+        });
+        let p0 = w.physics[0].pos;
+        let p1 = w.physics[1].pos;
+        assert!(
+            p0.dist(p1) > w.galaxy.map_half_size * 1.15,
+            "first two multiplayer seats should spawn on opposite sides of the galaxy (got {:.0} km)",
+            p0.dist(p1)
+        );
+        // Any pair among the first 4 multiplayer seats must be broadly separated.
+        for a in 0..4 {
+            for b in (a + 1)..4 {
+                let d = w.physics[a].pos.dist(w.physics[b].pos);
+                assert!(
+                    d > w.galaxy.map_half_size * 0.72,
+                    "seats {a} and {b} spawned too close ({d:.0} km)"
+                );
+            }
+        }
     }
 }

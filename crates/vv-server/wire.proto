@@ -123,6 +123,7 @@ message Command {
   message SetTargetShip { optional uint32 target_id = 1; }
   message SetAutoEngage { bool enabled = 1; }
   message DeployMine { double dir_x = 1; double dir_y = 2; }
+  message StartSpecialProject { uint32 project_id = 1; }
   message SetPaused { bool paused = 1; }
   message SetGameSpeed { double speed = 1; }
 
@@ -145,6 +146,10 @@ message Command {
     DeployMine deploy_mine = 16;
     SetPaused set_paused = 17;
     SetGameSpeed set_game_speed = 18;
+    Vec2 teleport = 19;
+    Vec2 spawn_blackhole = 20;
+    StartSpecialProject start_special_project = 21;
+    Empty cancel_special_project = 22;
   }
 }
 
@@ -167,6 +172,9 @@ message PlayerView {
   RoutePreview route_preview = 16;
   repeated GameEvent events = 17;
   repeated CivSummary civs = 18;
+  repeated MiniBlackholeView blackholes = 19;
+  repeated SpecialProjectView special_projects = 20;
+  repeated DustCloud dust_clouds = 21;
 }
 
 // Absent fields keep the client's baseline values. Presence can replace a field
@@ -190,6 +198,9 @@ message ViewPatch {
   RoutePreview route_preview = 16;
   Events events = 17;
   CivsPatch civs = 18;
+  BlackholesPatch blackholes = 19;
+  SpecialProjectsPatch special_projects = 20;
+  DustCloudsPatch dust_clouds = 21;
 }
 
 // If order is absent, preserve surviving IDs' order and append new upserts in
@@ -236,6 +247,21 @@ message DebrisPatch {
 }
 message CivsPatch {
   repeated CivSummary upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+}
+message BlackholesPatch {
+  repeated MiniBlackholeView upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+}
+message SpecialProjectsPatch {
+  repeated SpecialProjectView upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+}
+message DustCloudsPatch {
+  repeated DustCloud upserts = 1;
   repeated uint32 removals = 2;
   Order order = 3;
 }
@@ -309,6 +335,8 @@ message OwnShipView {
   optional uint32 target_ship = 39;
   bool auto_engage = 40;
   double drone_jamming = 41;
+  double sensor_range_lv2 = 42;
+  optional uint32 active_special_project = 43;
 }
 
 // Omission preserves the prior field. List messages replace the whole list,
@@ -322,6 +350,7 @@ message OwnShipPatch {
   message Route { repeated RouteStop items = 1; }
   message DeathReasonValue { optional DeathReason value = 1; }
   message TargetShipValue { optional uint32 value = 1; }
+  message ActiveSpecialProjectValue { optional uint32 value = 1; }
 
   optional uint32 id = 1;
   optional string name = 2;
@@ -364,6 +393,8 @@ message OwnShipPatch {
   TargetShipValue target_ship = 39;
   optional bool auto_engage = 40;
   optional double drone_jamming = 41;
+  optional double sensor_range_lv2 = 42;
+  ActiveSpecialProjectValue active_special_project = 43;
 }
 
 message ModuleItem {
@@ -560,6 +591,47 @@ message DebrisView {
   double salvage_progress = 7;
 }
 
+message MiniBlackholeView {
+  uint32 id = 1;
+  uint32 owner = 2;
+  bool is_friendly = 3;
+  Vec2 pos = 4;
+  double radius = 5;
+  double remaining = 6;
+  double max_lifetime = 7;
+}
+
+message ProjectHost {
+  oneof kind {
+    uint32 star_id = 1;
+    uint32 planet_id = 2;
+  }
+}
+
+message SpecialProjectView {
+  uint32 id = 1;
+  SpecialProjectKind kind = 2;
+  ProjectHost host = 3;
+  double progress = 4;
+  double work_required = 5;
+  bool active = 6;
+  bool can_work = 7;
+}
+
+message DustLobe {
+  double x = 1;
+  double y = 2;
+  double radius = 3;
+}
+
+message DustCloud {
+  uint32 id = 1;
+  Vec2 center = 2;
+  double bound_radius = 3;
+  repeated DustLobe lobes = 4;
+  uint32 seed = 5;
+}
+
 message RoutePreview {
   repeated double points = 1 [packed = true]; // Flattened x, y coordinate pairs.
   double estimated_time = 2;
@@ -577,6 +649,7 @@ message GameEvent {
   message ShipExtracted { string ship_name = 1; }
   message LootSalvaged { BlueprintId blueprint = 1; }
   message UnderAttack { string attacker_name = 1; ProjectileKind weapon = 2; }
+  message SpecialProjectCompleted { SpecialProjectKind project_kind = 1; SpecialRewardKind reward = 2; }
 
   double time = 1;
   oneof kind {
@@ -589,6 +662,7 @@ message GameEvent {
     LootSalvaged loot_salvaged = 8;
     UnderAttack under_attack = 9;
     Empty wall_warning = 10;
+    SpecialProjectCompleted special_project_completed = 11;
   }
 }
 
@@ -609,6 +683,7 @@ message StaticCatalog {
   double gate_extract_radius = 5;
   repeated BlueprintSpec blueprints = 6;
   repeated TechSpec techs = 7;
+  repeated SpecialProjectSpec special_projects = 8;
 }
 
 message BlueprintSpec {
@@ -627,6 +702,7 @@ message BlueprintSpec {
   ResourcePool storage_bonus = 13;
   WeaponStats weapon = 14;
   HullRepairStats hull_repair = 15;
+  AbilityStats ability = 16;
 }
 
 message WeaponStats {
@@ -641,6 +717,41 @@ message WeaponStats {
 message HullRepairStats {
   double hp_per_worker = 1;
   uint32 workstations = 2;
+}
+
+message AbilityStats {
+  double range = 1;
+  double fuel_cost = 2;
+  double cooldown = 3;
+  double duration = 4;
+}
+
+message SpecialRewardKind {
+  message Resources { double fuel = 1; double biomass = 2; double mineral = 3; double pop = 4; }
+  message ResearchProgress { double amount = 1; }
+  message CompleteTech { optional TechId preferred = 1; }
+  message GrantModule { BlueprintId blueprint = 1; }
+  message ComboResourcesAndResearch { double fuel = 1; double biomass = 2; double mineral = 3; double research = 4; }
+
+  oneof kind {
+    Resources resources = 1;
+    ResearchProgress research_progress = 2;
+    CompleteTech complete_tech = 3;
+    GrantModule grant_module = 4;
+    ComboResourcesAndResearch combo_resources_and_research = 5;
+  }
+}
+
+message LootTableEntry {
+  double probability = 1;
+  SpecialRewardKind reward = 2;
+}
+
+message SpecialProjectSpec {
+  SpecialProjectKind id = 1;
+  SpecialProjectQueue queue = 2;
+  double work_required = 3;
+  repeated LootTableEntry loot = 4;
 }
 
 message TechSpec {
@@ -676,6 +787,8 @@ enum BlueprintId {
   BLUEPRINT_ID_FABRICATOR = 11;
   BLUEPRINT_ID_HEAVY_FABRICATOR = 12;
   BLUEPRINT_ID_REPAIR_BAY = 13;
+  BLUEPRINT_ID_PHASE_TELEPORTER = 14;
+  BLUEPRINT_ID_SINGULARITY_GENERATOR = 15;
 }
 
 enum TechId {
@@ -693,6 +806,8 @@ enum TechId {
   TECH_ID_PROXIMITY_MINES = 11;
   TECH_ID_ANCIENT_CIPHER = 12;
   TECH_ID_WARP_GATE_ACTIVATION = 13;
+  TECH_ID_PHASE_FOLDING = 14;
+  TECH_ID_SINGULARITY_FORGE = 15;
 }
 
 enum FacilityKind {
@@ -704,6 +819,21 @@ enum FacilityKind {
   FACILITY_KIND_STORAGE = 5;
   FACILITY_KIND_FACTORY = 6;
   FACILITY_KIND_REPAIR = 7;
+  FACILITY_KIND_TELEPORTER = 8;
+  FACILITY_KIND_BLACKHOLE_GENERATOR = 9;
+}
+
+enum SpecialProjectQueue {
+  SPECIAL_PROJECT_QUEUE_RESEARCH = 0;
+  SPECIAL_PROJECT_QUEUE_MANUFACTURE = 1;
+}
+
+enum SpecialProjectKind {
+  SPECIAL_PROJECT_KIND_ANCIENT_DATA_VAULT = 0;
+  SPECIAL_PROJECT_KIND_PRECURSOR_RELIC = 1;
+  SPECIAL_PROJECT_KIND_SOLAR_ANOMALY = 2;
+  SPECIAL_PROJECT_KIND_DERELICT_SHIPYARD = 3;
+  SPECIAL_PROJECT_KIND_BIO_SANCTUARY = 4;
 }
 
 enum TechCategory {
@@ -736,6 +866,7 @@ enum ProjectileKind {
   PROJECTILE_KIND_ARTILLERY = 0;
   PROJECTILE_KIND_DRONE_BEAM = 1;
   PROJECTILE_KIND_MINE_BLAST = 2;
+  PROJECTILE_KIND_TELEPORT_BLINK = 3;
 }
 
 enum NavMode {

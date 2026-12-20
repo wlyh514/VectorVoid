@@ -1,7 +1,10 @@
-import { gateActivationPercent } from './gateActivation.ts';
-import { gameMenuHtml } from './ui/gameMenu.ts';
-import { createLobbyPanel } from './ui/lobbyPanel.ts';
-import { deployMine, mineStatus, updateMineButton } from './mine.ts';
+import {
+  buildMineCommand,
+  computeActiveAbilities,
+  type AbilityTargetMode,
+  type ActiveAbilityKind,
+  type ActiveAbilityState,
+} from './abilities.ts';
 import {
   DEFAULT_MATCH_CONFIG,
   DEFAULT_SESSION_SETTINGS,
@@ -10,6 +13,7 @@ import {
   sanitizeMatchConfig,
   saveStoredSessionSettings,
 } from './configStorage.ts';
+import { gateActivationPercent } from './gateActivation.ts';
 import {
   getLocale,
   onLocaleChange,
@@ -28,18 +32,22 @@ import type {
   MatchConfig,
   PlayerView,
   StaticCatalog,
+  Vec2,
 } from './protocol.ts';
-import { createStarChart } from './render/chart.ts';
+import { createStarChart, type AbilityTargetingOverlay } from './render/chart.ts';
 import { bindChartPointerGestures } from './render/chartGestures.ts';
 import { createAlertTray, type AlertAction } from './ui/alerts.ts';
-import { hydrateTablerIcons, setIconSlot } from './ui/icons.ts';
+import { patchHtml } from './ui/domPatch.ts';
+import { gameMenuHtml, type MenuState } from './ui/gameMenu.ts';
+import { hydrateTablerIcons, setIconSlot, ti, type TablerIconName } from './ui/icons.ts';
 import { createInspectionControls } from './ui/inspectionControls.ts';
+import { createLobbyPanel } from './ui/lobbyPanel.ts';
 import {
   bindPanelActions,
   renderContextInspector,
-  setPanelReadOnly,
   renderGuideResourcesHtml,
   renderMissionBriefing,
+  setPanelReadOnly,
   type BlueprintFilter,
   type PanelUiState,
   type TechSubTab,
@@ -73,18 +81,19 @@ const dockNav = $<HTMLElement>('dock-nav');
 const windowLayer = $<HTMLElement>('window-layer');
 const alertTrayEl = $<HTMLElement>('alert-tray');
 const contextInspector = $<HTMLElement>('context-inspector');
+const abilityBar = $<HTMLElement>('ability-bar');
+const abilityTargetBanner = $<HTMLElement>('ability-target-banner');
 const vectorLegend = $<HTMLElement>('vector-legend');
 const endOverlay = $<HTMLElement>('end-overlay');
 const guideModal = $<HTMLElement>('guide-modal');
 const sessionModal = $<HTMLDialogElement>('session-modal');
+const frontTitle = $('front-title');
 const gameMenu = $('game-menu');
 const gameLobby = $('game-lobby');
 const gameConfig = $<HTMLFormElement>('game-config');
 const speedButton = $<HTMLButtonElement>('speed-btn');
 const objectivePill = $<HTMLButtonElement>('objective-pill');
 
-let cfgMode: 'local' | 'create' = 'local';
-const cfgRoomName = $<HTMLInputElement>('cfg-room-name');
 const cfgName = $<HTMLInputElement>('cfg-name');
 const cfgColor = $<HTMLInputElement>('cfg-color');
 const cfgAi = $<HTMLInputElement>('cfg-ai');
@@ -101,18 +110,19 @@ const cfgWallSpeed = $<HTMLInputElement>('cfg-wall-speed');
 const cfgYps = $<HTMLInputElement>('cfg-yps');
 const cfgYpsVal = $<HTMLElement>('cfg-yps-val');
 const cfgResearchProgressMultiplier = $<HTMLInputElement>('cfg-research-progress-multiplier');
+const cfgResearchMultVal = $<HTMLElement>('cfg-research-mult-val');
 const cfgError = $<HTMLElement>('cfg-error');
 const cfgCancel = $<HTMLButtonElement>('cfg-cancel');
 const cfgLaunch = $<HTMLButtonElement>('cfg-launch');
 const cfgSpectator = $<HTMLInputElement>('cfg-spectator');
 const cfgRecording = $<HTMLInputElement>('cfg-recording');
 const inspectButton = $<HTMLButtonElement>('inspect-btn');
+const returnRoomButton = $<HTMLButtonElement>('return-room-btn');
 const replayButton = $<HTMLButtonElement>('replay-btn');
 const saveRecordingButton = $<HTMLButtonElement>('save-recording-btn');
 const guideResourcesBody = $<HTMLElement>('guide-resources-body');
 const pauseButton = $<HTMLButtonElement>('pause-btn');
 const playAgainButton = $<HTMLButtonElement>('play-again-btn');
-const mineButton = $<HTMLButtonElement>('mine-btn');
 const zoomInButton = $<HTMLButtonElement>('zoom-in-btn');
 const zoomOutButton = $<HTMLButtonElement>('zoom-out-btn');
 const tracesButton = $<HTMLButtonElement>('traces-btn');
@@ -121,6 +131,8 @@ let kernel: WasmKernel | RemoteWsKernel | null = null;
 let displayedTarget: InspectTarget | null = null;
 let displayedShipId: number | null = null;
 let finished = false;
+let inRoomMatch = false;
+let intentionalReturnToRoom = false;
 let replay: { end: number; playing: boolean; speed: number; seeking: number | null } | null = null;
 let catalog: StaticCatalog | null = null;
 let latestView: PlayerView | null = null;
@@ -131,11 +143,11 @@ let sessionState:
   | { kind: 'local-failed'; message: string } = { kind: 'idle' };
 
 type ClientScreen =
-  | { readonly phase: 'menu' | 'leave' | 'config' | 'lobby' }
+  | { readonly phase: 'title' | 'config' | 'lobby' | 'menu' | 'leave' }
   | { readonly phase: 'help'; readonly fromLaunch: boolean }
   | { readonly phase: 'game' };
 
-let clientScreen: ClientScreen = { phase: 'menu' };
+let clientScreen: ClientScreen = { phase: 'title' };
 let resourceFocus: ResourceFocus = 'all';
 let resourceHorizon: ProjectionHorizon = 120;
 let blueprintFilter: BlueprintFilter = 'all';
@@ -151,8 +163,30 @@ let chartDirty = true;
 let lastHudRenderAt = 0;
 let lastPanelRenderAt = 0;
 let lastPanelView: PlayerView | null = null;
+
+let abilityTargetMode: AbilityTargetMode = 'none';
+let abilityCursorWorld: Vec2 | null = null;
+
 const SIM_SPEEDS = [0.25, 0.5, 1, 2, 4] as const;
+const FAST_CYCLE_SPEEDS = [0.5, 1, 2, 4] as const;
 const WALL_GRACE_SEC = 20;
+
+const ABILITY_META: Record<
+  ActiveAbilityKind,
+  { readonly icon: TablerIconName; readonly accent: string; readonly labelKey: MessageKey }
+> = {
+  teleport: { icon: 'sparkles', accent: '#c084fc', labelKey: 'ability.teleport' },
+  blackhole: { icon: 'atom-2', accent: '#f472b6', labelKey: 'ability.blackhole' },
+  mine: { icon: 'bomb', accent: '#f28c6d', labelKey: 'ability.mine' },
+};
+
+function esc(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
 
 function sameSelection(a: ChartSelection, b: ChartSelection): boolean {
   if (a.kind !== b.kind) return false;
@@ -181,6 +215,8 @@ const lobby = new LobbyClient(
   () => renderLobby(),
   ({ config, spectator, gameplayUrl }) => void startSession(config, spectator, gameplayUrl),
 );
+lobby.setPlayerColor(lastConfig.player_color);
+
 const lobbyPanel = createLobbyPanel({
   connect(address) {
     lastRemoteUrl = address || DEFAULT_SESSION_SETTINGS.remoteUrl;
@@ -188,19 +224,40 @@ const lobbyPanel = createLobbyPanel({
     sessionState = { kind: 'idle' };
     lobby.connect(lastRemoteUrl);
   },
-  create(player) {
-    cfgRoomName.value = '';
-    cfgRoomName.setCustomValidity('');
-    openConfig('create', player);
+  create(roomName, player) {
+    sessionState = { kind: 'idle' };
+    lastConfig = { ...lastConfig, player_name: player };
+    lobby.setPlayerColor(lastConfig.player_color);
+    lobby.create(roomName, player, {
+      ...lastConfig,
+      player_name: player,
+      seed: generateRandomSeed(),
+    });
   },
   join(id, player, spectator) {
     sessionState = { kind: 'idle' };
-    lobby.join(id, { ...lastConfig, player_name: player }, spectator);
+    lastConfig = { ...lastConfig, player_name: player };
+    lobby.setPlayerColor(lastConfig.player_color);
+    lobby.join(id, player, spectator);
   },
+  updateConfig(config) {
+    lastConfig = {
+      ...config,
+      player_name: lastConfig.player_name,
+      player_color: lastConfig.player_color,
+    };
+    lobby.updateConfig(config);
+  },
+  setRole: (spectator) => lobby.setRole(spectator),
   ready: (ready) => lobby.ready(ready),
   start: () => lobby.start(),
+  spectateMatch: () => lobby.spectateMatch(),
   leave: () => lobby.leave(),
   back: menuBack,
+  onColorChange(color) {
+    lastConfig = { ...lastConfig, player_color: color };
+    lobby.setPlayerColor(color);
+  },
 });
 gameLobby.append(lobbyPanel.element);
 
@@ -218,6 +275,183 @@ function canControlMatch(): boolean {
   return kernel?.mode === 'wasm' || kernel?.isHost === true;
 }
 
+function setAbilityTargetMode(mode: AbilityTargetMode): void {
+  if (abilityTargetMode === mode) return;
+  abilityTargetMode = mode;
+  if (mode === 'none') {
+    abilityCursorWorld = null;
+    abilityTargetBanner.hidden = true;
+    canvas.style.cursor = 'grab';
+  } else {
+    abilityTargetBanner.textContent = t(
+      mode === 'teleport' ? 'ability.targeting_teleport' : 'ability.targeting_blackhole',
+    );
+    abilityTargetBanner.hidden = false;
+    canvas.style.cursor = 'crosshair';
+  }
+  chartDirty = true;
+  if (latestView && catalog) renderAbilityBar(latestView, catalog);
+}
+
+function currentAbilityOverlay(view: PlayerView, cat: StaticCatalog): AbilityTargetingOverlay | null {
+  if (abilityTargetMode === 'none') return null;
+  if (displayedTarget !== null || finished || replay) return null;
+  const abilities = computeActiveAbilities(view.self_ship, cat);
+  const active = abilities.find((a) => a.kind === abilityTargetMode);
+  if (!active || active.status !== 'ready') return null;
+  return {
+    mode: abilityTargetMode,
+    range: active.range,
+    cursorWorld: abilityCursorWorld,
+  };
+}
+
+function renderAbilityBar(view: PlayerView, cat: StaticCatalog): void {
+  const readOnly = displayedTarget !== null || finished || Boolean(replay);
+  if (readOnly) {
+    abilityBar.hidden = true;
+    abilityTargetBanner.hidden = true;
+    return;
+  }
+  const abilities = computeActiveAbilities(view.self_ship, cat).filter(
+    (a) => a.status !== 'missing',
+  );
+  if (abilities.length === 0) {
+    abilityBar.hidden = true;
+    if (abilityTargetMode !== 'none') setAbilityTargetMode('none');
+    return;
+  }
+  if (abilityTargetMode !== 'none') {
+    const active = abilities.find((a) => a.kind === abilityTargetMode);
+    if (!active || active.status !== 'ready') {
+      setAbilityTargetMode('none');
+    }
+  }
+  abilityBar.hidden = false;
+  const html = abilities
+    .map((ab: ActiveAbilityState) => {
+      const meta = ABILITY_META[ab.kind];
+      const targeting = abilityTargetMode === ab.kind;
+      const ready = ab.status === 'ready';
+      const cdPct =
+        ab.status === 'cooldown'
+          ? Math.max(
+              0,
+              Math.min(100, Math.round((1 - ab.cooldownRemaining / Math.max(0.1, ab.cooldownTotal)) * 100)),
+            )
+          : ready
+            ? 100
+            : 0;
+      const statusHtml =
+        ab.status === 'ready'
+          ? `<span class="is-ready">${esc(t('ability.ready'))}</span>`
+          : ab.status === 'cooldown'
+            ? `<span>${esc(formatDurationYears(ab.cooldownRemaining))}</span>`
+            : ab.status === 'no_fuel'
+              ? `<span class="is-warn">${esc(t('ability.no_fuel', { fuel: Math.round(ab.fuelCost) }))}</span>`
+              : `<span>${esc(t('ship.slot_off'))}</span>`;
+      const rangePart = ab.range > 0 ? `<span>${Math.round(ab.range)}km</span>` : '';
+      const costPart = ab.fuelCost > 0 ? `<span>${Math.round(ab.fuelCost)}F</span>` : '';
+
+      return `<button
+        type="button"
+        class="ability-btn ${targeting ? 'is-targeting' : ''}"
+        style="--ab-accent:${meta.accent}"
+        data-key="ab-${ab.kind}"
+        data-ability="${ab.kind}"
+        ${ready ? '' : 'disabled'}
+        aria-pressed="${targeting ? 'true' : 'false'}"
+        title="${esc(t(meta.labelKey))} (${ab.hotkey})"
+      >
+        <span class="ability-btn-icon">${ti(meta.icon, { size: 17, color: ready ? meta.accent : '#68809b' })}</span>
+        <span class="ability-btn-head">
+          <span class="ability-btn-name">${esc(t(meta.labelKey))}</span>
+          <kbd>${ab.hotkey}</kbd>
+        </span>
+        <span class="ability-btn-meta">${statusHtml}${costPart}${rangePart}</span>
+        <span class="ability-btn-cd"><span style="width:${cdPct}%"></span></span>
+      </button>`;
+    })
+    .join('');
+  patchHtml(abilityBar, html);
+}
+
+function triggerAbility(kind: ActiveAbilityKind): void {
+  if (!latestView || !catalog || displayedTarget !== null || finished || replay) return;
+  const ab = computeActiveAbilities(latestView.self_ship, catalog).find((a) => a.kind === kind);
+  if (!ab || ab.status !== 'ready') return;
+  if (kind === 'mine') {
+    setAbilityTargetMode('none');
+    sendCommand(buildMineCommand(latestView.self_ship));
+    return;
+  }
+  setAbilityTargetMode(abilityTargetMode === kind ? 'none' : kind);
+}
+
+function executeTargetedAbility(worldPt: Vec2): void {
+  if (!latestView || !catalog || abilityTargetMode === 'none') return;
+  const ab = computeActiveAbilities(latestView.self_ship, catalog).find(
+    (a) => a.kind === abilityTargetMode,
+  );
+  if (!ab || ab.status !== 'ready') {
+    setAbilityTargetMode('none');
+    return;
+  }
+  const shipPos = latestView.self_ship.pos;
+  const dx = worldPt.x - shipPos.x;
+  const dy = worldPt.y - shipPos.y;
+  const dist = Math.hypot(dx, dy);
+  const clamped = dist > ab.range && dist > 1e-6 ? ab.range / dist : 1;
+  const tx = shipPos.x + dx * clamped;
+  const ty = shipPos.y + dy * clamped;
+  if (abilityTargetMode === 'teleport') {
+    sendCommand({ type: 'teleport', x: tx, y: ty });
+  } else {
+    sendCommand({ type: 'spawn_blackhole', x: tx, y: ty });
+  }
+  setAbilityTargetMode('none');
+}
+
+function positionContextInspector(view: PlayerView): void {
+  if (
+    contextInspector.hidden ||
+    briefingOpen ||
+    selection.kind === 'none' ||
+    window.innerWidth <= 720
+  ) {
+    if (contextInspector.classList.contains('is-anchored')) {
+      contextInspector.classList.remove('is-anchored');
+      contextInspector.style.left = '';
+      contextInspector.style.top = '';
+      contextInspector.style.removeProperty('--caret-x');
+    }
+    return;
+  }
+  const anchor = chart.getSelectionScreenAnchor(selection, view);
+  if (!anchor) {
+    contextInspector.classList.remove('is-anchored');
+    contextInspector.style.left = '';
+    contextInspector.style.top = '';
+    contextInspector.style.removeProperty('--caret-x');
+    return;
+  }
+  contextInspector.classList.add('is-anchored');
+  const vpW = canvas.clientWidth;
+  const vpH = canvas.clientHeight;
+  const boxW = contextInspector.offsetWidth || 320;
+  const boxH = contextInspector.offsetHeight || 150;
+  const minLeft = 64;
+  const maxLeft = Math.max(minLeft, vpW - boxW - 14);
+  const left = Math.max(minLeft, Math.min(maxLeft, anchor.x - boxW / 2));
+  const bottomMargin = abilityBar.hidden ? 56 : 118;
+  const maxTop = Math.max(14, vpH - boxH - bottomMargin);
+  const top = Math.max(14, Math.min(maxTop, anchor.y + anchor.radius + 16));
+  const caretX = Math.max(20, Math.min(boxW - 20, anchor.x - left));
+  contextInspector.style.left = `${Math.round(left)}px`;
+  contextInspector.style.top = `${Math.round(top)}px`;
+  contextInspector.style.setProperty('--caret-x', `${Math.round(caretX)}px`);
+}
+
 function togglePause(): void {
   if (replay && kernel?.mode === 'wasm') {
     if (latestView?.tick === replay.end) seekReplay(0);
@@ -233,8 +467,13 @@ function togglePause(): void {
 
 function sendCommand(cmd: Command): void {
   if (!kernel || !latestView) return;
-  if (replay || finished || (kernel.inspectTarget !== null &&
-      cmd.type !== 'set_paused' && cmd.type !== 'set_game_speed')) return;
+  if (
+    replay ||
+    finished ||
+    (kernel.inspectTarget !== null && cmd.type !== 'set_paused' && cmd.type !== 'set_game_speed')
+  ) {
+    return;
+  }
   const prevNavMode = latestView.self_ship.nav_mode;
   kernel.sendCommand(cmd);
   if (cmd.type === 'set_manual_thrust') {
@@ -259,11 +498,21 @@ function seekReplay(tick: number): void {
   if (latestView) updateHud(latestView);
 }
 
+function returnToMultiplayerRoom(): void {
+  intentionalReturnToRoom = true;
+  clearSession();
+  inRoomMatch = false;
+  lobby.returnToRoom();
+  sessionState = { kind: 'idle' };
+  clientScreen = { phase: 'lobby' };
+  syncClientScreen();
+  intentionalReturnToRoom = false;
+}
+
 const inspectionControls = createInspectionControls(
   (target) => {
     if (!kernel) return;
     if (target === 'map') {
-      // Keep the currently focused channel civ when returning to Full Galaxy if valid.
       kernel.inspect('map', latestView?.self_ship.id ?? 0);
     } else {
       kernel.inspect(target);
@@ -271,6 +520,8 @@ const inspectionControls = createInspectionControls(
   },
   seekReplay,
   togglePause,
+  undefined,
+  returnToMultiplayerRoom,
 );
 
 const panelCallbacks = {
@@ -303,37 +554,72 @@ const panelCallbacks = {
   },
 };
 
+function resolveInGameMenuState(): MenuState {
+  if (clientScreen.phase === 'leave') return 'leave';
+  if (finished && !replay) return 'finished';
+  if (inRoomMatch) {
+    const alivePilot =
+      displayedTarget === null &&
+      latestView !== null &&
+      latestView.self_ship.alive &&
+      !latestView.self_ship.extracted;
+    return alivePilot ? 'room-pilot' : 'room-spectator';
+  }
+  if (kernel?.mode === 'remote' && latestView?.match_state.phase !== 'paused') return 'online';
+  return 'paused';
+}
+
 function syncClientScreen(): void {
+  const isFront =
+    clientScreen.phase === 'title' ||
+    clientScreen.phase === 'config' ||
+    clientScreen.phase === 'lobby';
+  const wasFront = document.body.dataset['screen'] === 'front';
+  document.body.dataset['screen'] = isFront ? 'front' : 'game';
+
   guideModal.hidden = clientScreen.phase !== 'help';
-  if (clientScreen.phase === 'game' || clientScreen.phase === 'help') {
-    sessionModal.close();
+
+  if (isFront) {
+    if (sessionModal.open) sessionModal.close();
+    heldKeys.clear();
+    chartGestures.reset();
+    setAbilityTargetMode('none');
+    frontTitle.hidden = clientScreen.phase !== 'title';
+    gameConfig.hidden = clientScreen.phase !== 'config';
+    gameLobby.hidden = clientScreen.phase !== 'lobby';
+    if (clientScreen.phase === 'title') {
+      frontTitle.innerHTML = gameMenuHtml('title');
+      frontTitle.querySelector('button')?.focus({ preventScroll: true });
+    } else if (clientScreen.phase === 'lobby') {
+      renderLobby();
+      lobbyPanel.heading.focus({ preventScroll: true });
+    } else {
+      cfgName.focus({ preventScroll: true });
+    }
     return;
   }
+
+  if (wasFront) {
+    chart.resize();
+    if (latestView) {
+      if (kernel?.inspectTarget === 'map') chart.setGalaxyOverview(latestView.map_half_size);
+      else chart.centerOnShip();
+      updateZoomButtons();
+    }
+  }
+
+  if (clientScreen.phase === 'game' || clientScreen.phase === 'help') {
+    if (sessionModal.open) sessionModal.close();
+    return;
+  }
+
+  // In-game pause/leave overlay modal
   heldKeys.clear();
   chartGestures.reset();
-  const config = clientScreen.phase === 'config';
-  const browsing = clientScreen.phase === 'lobby';
-  gameConfig.hidden = !config;
-  gameLobby.hidden = !browsing;
-  gameMenu.hidden = config || browsing;
-  sessionModal.setAttribute('aria-labelledby', config ? 'config-heading' : browsing ? 'lobby-heading' : 'menu-heading');
-  if (browsing) renderLobby();
-  else if (!config) {
-    const state = clientScreen.phase === 'leave' ? 'leave' : !latestView ? 'title'
-      : finished && !replay ? 'finished'
-      : kernel?.mode === 'remote' && latestView.match_state.phase !== 'paused' ? 'online' : 'paused';
-    gameMenu.innerHTML = gameMenuHtml(state);
-  }
+  sessionModal.setAttribute('aria-labelledby', 'menu-heading');
+  gameMenu.innerHTML = gameMenuHtml(resolveInGameMenuState());
   if (!sessionModal.open) sessionModal.showModal();
-  if (config) {
-    gameConfig.scrollTop = 0;
-    gameConfig.querySelector('.form-grid')!.scrollTop = 0;
-    (cfgMode === 'create' ? cfgRoomName : cfgName).focus({ preventScroll: true });
-  } else if (browsing) {
-    lobbyPanel.heading.focus({ preventScroll: true });
-  } else {
-    gameMenu.querySelector('button')?.focus();
-  }
+  gameMenu.querySelector('button')?.focus();
 }
 
 function enterHelpFromLaunch(): void {
@@ -438,6 +724,7 @@ function applyStaticTranslations(): void {
   });
   guideResourcesBody.innerHTML = renderGuideResourcesHtml();
   $('locale-label').textContent = getLocale() === 'en' ? 'EN' : '中文';
+  updateConfigReadouts();
   renderSessionState();
   winMgr.refreshLabels();
 }
@@ -459,15 +746,16 @@ function updateSpeedButton(): void {
   speedButton.title = canControl ? t('status.sim_speed', { speed: label }) : t('kernel.host_only');
 }
 
-function cycleSimSpeed(step: 1 | -1): void {
+function cycleSimSpeed(step: 1 | -1, quickCycle = false): void {
   if (!latestView || !canControlMatch() || (!replay && finished)) return;
   const cur = currentGameSpeed();
+  const table = quickCycle ? FAST_CYCLE_SPEEDS : SIM_SPEEDS;
   let next: number;
   if (step === 1) {
-    next = SIM_SPEEDS.find((s) => s > cur + 1e-4) ?? SIM_SPEEDS[0];
+    next = table.find((s) => s > cur + 1e-4) ?? table[0];
   } else {
-    const lower = [...SIM_SPEEDS].reverse().find((s) => s < cur - 1e-4);
-    next = lower ?? SIM_SPEEDS[SIM_SPEEDS.length - 1]!;
+    const lower = [...table].reverse().find((s) => s < cur - 1e-4);
+    next = lower ?? table[table.length - 1]!;
   }
   if (replay) replay.speed = next;
   else sendCommand({ type: 'set_game_speed', speed: next });
@@ -483,8 +771,12 @@ function updateZoomButtons(): void {
 
 function renderLobby(): void {
   if (clientScreen.phase !== 'lobby') return;
-  const message = sessionState.kind === 'disconnected' ? t('kernel.disconnected')
-    : sessionState.kind === 'remote-failed' ? t('kernel.remote_error') : '';
+  const message =
+    sessionState.kind === 'disconnected'
+      ? t('kernel.disconnected')
+      : sessionState.kind === 'remote-failed'
+        ? t('kernel.remote_error')
+        : '';
   lobbyPanel.render(lobby.state, sessionState.kind === 'connecting', message);
 }
 
@@ -492,17 +784,17 @@ function renderSessionState(): void {
   updateSpeedButton();
   $('kernel-btn').title = `${t('menu.label')} (Esc)`;
   $('kernel-btn').setAttribute('aria-label', t('menu.label'));
-  $('config-heading').textContent = t(cfgMode === 'create' ? 'lobby.create' : 'kernel.mode_local');
-  $('cfg-ai-label').textContent = t(cfgMode === 'create' ? 'lobby.capacity' : 'kernel.ai_count');
   cfgLaunch.disabled = sessionState.kind === 'connecting';
   cfgRecording.disabled = cfgLaunch.disabled;
   cfgCancel.disabled = cfgLaunch.disabled;
   gameConfig.querySelector<HTMLElement>('.form-grid')!.inert = cfgLaunch.disabled;
   $('cfg-reset').inert = cfgLaunch.disabled;
   gameMenu.inert = cfgLaunch.disabled;
-  cfgLaunch.textContent = t(sessionState.kind === 'connecting' ? 'kernel.connecting'
-    : cfgMode === 'create' ? 'lobby.create' : 'kernel.launch');
-  const message = sessionState.kind === 'local-failed' ? t('kernel.error', { msg: sessionState.message }) : '';
+  cfgLaunch.textContent = t(
+    sessionState.kind === 'connecting' ? 'kernel.connecting' : 'kernel.launch',
+  );
+  const message =
+    sessionState.kind === 'local-failed' ? t('kernel.error', { msg: sessionState.message }) : '';
   cfgError.hidden = !message;
   cfgError.textContent = message;
   renderLobby();
@@ -517,6 +809,7 @@ function refreshInspector(view: PlayerView): void {
   if (briefingOpen) renderMissionBriefing(contextInspector, view);
   else renderContextInspector(contextInspector, selection, view, catalog);
   setPanelReadOnly(contextInspector, displayedTarget !== null);
+  positionContextInspector(view);
 }
 
 function forceRefreshPanels(): void {
@@ -536,7 +829,7 @@ function updateHud(view: PlayerView): void {
   lastHudView = view;
   lastHudRenderAt = performance.now();
   const s = view.self_ship;
-  if (catalog) updateMineButton(mineButton, s, catalog, displayedTarget !== null || finished || !!replay);
+  if (catalog) renderAbilityBar(view, catalog);
 
   const yps = currentGameSpeed();
   const clockLabel = formatYearClock(view.time);
@@ -634,7 +927,7 @@ function updateHud(view: PlayerView): void {
   if (s.rates.docking_gate !== null) activityParts.push(t('mission.docking'));
   $('status-activity').textContent = activityParts.join(' · ');
 
-  // Live Mission Objective tracker pill (eliminates "what is my win condition?" confusion)
+  // Live Mission Objective tracker pill
   if (catalog) {
     const hasTechBit = (id: string) => {
       const idx = catalog!.techs.findIndex((item) => item.id === id);
@@ -707,7 +1000,6 @@ function updateHud(view: PlayerView): void {
   $('bar-min').style.width = `${Math.min(100, (s.resources.mineral / Math.max(1, s.caps.mineral)) * 100)}%`;
   setRate($('rate-min'), s.rates.mineral_net);
 
-  // Show total pop / pop cap to match bar fill & Economy panel, with active crew breakdown in tooltip
   $('tel-pop').textContent = s.population.toFixed(0);
   $('tel-pop-cap').textContent = `/${Math.round(s.max_population)}`;
   $('bar-pop').style.width = `${Math.min(100, (s.population / Math.max(1, s.max_population)) * 100)}%`;
@@ -723,18 +1015,21 @@ function updateHud(view: PlayerView): void {
 
   $('tel-sci').textContent = `+${ratePerYear(s.rates.research_rate).toFixed(1)}${t('time.per_year')}`;
 
-  // End-of-match overlay
+  // End-of-match overlay & inspector strip
   const ms = view.match_state;
   const target = kernel?.inspectTarget ?? null;
   if (target === null && !replay) {
     inspectionControls.hide();
   } else {
-    inspectionControls.update(view, target, replay);
+    inspectionControls.update(view, target, replay, inRoomMatch && !replay);
   }
   const eliminated = ms.phase === 'extracted' || ms.phase === 'defeated';
   inspectButton.hidden = finished || target !== null || !eliminated;
+  returnRoomButton.hidden = !inRoomMatch || Boolean(replay);
+  playAgainButton.hidden = inRoomMatch && !replay;
   const hasRecord = !replay && finished && kernel?.getRecording() != null;
   replayButton.hidden = saveRecordingButton.hidden = !hasRecord;
+
   if (replay || (target !== null && !finished)) {
     endOverlay.hidden = true;
   } else if (finished) {
@@ -775,7 +1070,7 @@ function setRate(el: HTMLElement, valuePerSec: number): void {
 function updateConfigReadouts(): void {
   cfgMapSizeVal.textContent = `${Math.round(Number(cfgMapSize.value) || DEFAULT_MATCH_CONFIG.map_half_size)} km`;
   const density = Number(cfgStarDensity.value) || DEFAULT_MATCH_CONFIG.star_density;
-  cfgStarDensityVal.textContent = `${density.toFixed(1)}×`;
+  cfgStarDensityVal.textContent = `${density.toFixed(2).replace(/0$/, '')}×`;
   const rarity = Number(cfgPlanetRarity.value) || DEFAULT_MATCH_CONFIG.planet_rarity;
   const rarityTag =
     rarity < 0.85
@@ -786,18 +1081,15 @@ function updateConfigReadouts(): void {
   cfgPlanetRarityVal.textContent = `${rarity.toFixed(1)}× (${rarityTag})`;
   const yps = Number(cfgYps.value) || DEFAULT_MATCH_CONFIG.years_per_second;
   cfgYpsVal.textContent = t('time.scale_badge', { rate: yps.toFixed(1) });
+  const researchMult =
+    Number(cfgResearchProgressMultiplier.value) || DEFAULT_MATCH_CONFIG.research_progress_multiplier;
+  cfgResearchMultVal.textContent = `${researchMult.toFixed(1)}×`;
 }
 
 function populateConfigForm(cfg: MatchConfig): void {
-  const creating = cfgMode === 'create';
-  $('cfg-room-title').hidden = !creating;
-  $('cfg-spectator-row').hidden = creating;
-  $('cfg-capacity-hint').hidden = !creating;
   cfgName.value = cfg.player_name;
   cfgColor.value = cfg.player_color;
-  cfgAi.min = creating ? '2' : '1';
-  cfgAi.max = creating ? '31' : '30';
-  cfgAi.value = String(cfg.ai_count + Number(creating));
+  cfgAi.value = String(cfg.ai_count);
   cfgSeed.value = String(cfg.seed);
   cfgMapSize.value = String(cfg.map_half_size);
   cfgStarDensity.value = String(cfg.star_density);
@@ -820,8 +1112,10 @@ function clearSession(): void {
   finished = false;
   displayedTarget = null;
   displayedShipId = null;
+  setAbilityTargetMode('none');
   document.body.classList.remove('is-inspecting');
   inspectionControls.hide();
+  abilityBar.hidden = true;
   catalog = null;
   latestView = null;
   lastHudView = null;
@@ -839,10 +1133,15 @@ function clearSession(): void {
   endOverlay.hidden = true;
 }
 
-function openConfig(mode: 'local' | 'create', player = lastConfig.player_name): void {
+function showTitle(): void {
+  clientScreen = { phase: 'title' };
   sessionState = { kind: 'idle' };
-  cfgMode = mode;
-  // Always propose a fresh random seed instead of remembering previous seeds.
+  renderSessionState();
+  syncClientScreen();
+}
+
+function openConfig(player = lastConfig.player_name): void {
+  sessionState = { kind: 'idle' };
   populateConfigForm({ ...lastConfig, seed: generateRandomSeed(), player_name: player });
   clientScreen = { phase: 'config' };
   syncClientScreen();
@@ -853,8 +1152,11 @@ function openLobby(failure?: 'disconnected' | 'remote-failed'): void {
   sessionState = { kind: failure ?? 'idle' };
   lobbyPanel.address.value = lastRemoteUrl;
   lobbyPanel.player.value = lastConfig.player_name;
+  lobbyPanel.setColor(lastConfig.player_color);
   lobbyPanel.player.setCustomValidity('');
-  lobby.connect(lastRemoteUrl);
+  if (lobby.state.connection === 'offline') {
+    lobby.connect(lastRemoteUrl);
+  }
   syncClientScreen();
 }
 
@@ -868,7 +1170,10 @@ function publishView(view: PlayerView): void {
   const wasFinished = finished;
   latestView = view;
   finished = !view.civs.some((civ) => civ.alive && !civ.extracted);
-  if (clientScreen.phase === 'menu' && (previousPhase !== view.match_state.phase || wasFinished !== finished)) {
+  if (
+    clientScreen.phase === 'menu' &&
+    (previousPhase !== view.match_state.phase || wasFinished !== finished)
+  ) {
     syncClientScreen();
   }
   if (replay && kernel?.mode === 'wasm') {
@@ -879,6 +1184,7 @@ function publishView(view: PlayerView): void {
   displayedShipId = view.self_ship.id;
   if (perspectiveChanged) {
     displayedTarget = target;
+    if (target !== null) setAbilityTargetMode('none');
     document.body.classList.toggle('is-inspecting', target !== null);
     selection = hoverSelection = { kind: 'none' };
     briefingOpen = target === null;
@@ -893,7 +1199,6 @@ function publishView(view: PlayerView): void {
     updateZoomButtons();
     refreshOnNextSnapshot = true;
   } else if (mapFocusChanged) {
-    // Switching channel focus in Full Galaxy stays on the galaxy view and refreshes panels.
     const history = kernel?.mode === 'remote' ? kernel.getHistory() : null;
     if (history) chart.hydrateHistory(view, history, true);
     else chart.syncTrace(view, true);
@@ -927,27 +1232,49 @@ function attachSession(next: WasmKernel | RemoteWsKernel, nextCatalog: StaticCat
   renderSessionState();
 }
 
-async function startSession(config: MatchConfig, spectator: boolean, gameplayUrl?: string): Promise<void> {
+async function startSession(
+  config: MatchConfig,
+  spectator: boolean,
+  gameplayUrl?: string,
+): Promise<void> {
   if (sessionState.kind === 'connecting') return;
   clearSession();
   lastKernelMode = gameplayUrl ? 'remote' : 'wasm';
+  inRoomMatch = Boolean(gameplayUrl && lobby.state.room);
   lastConfig = config;
   sessionState = { kind: 'connecting' };
   renderSessionState();
 
-  const nextKernel = gameplayUrl ? new RemoteWsKernel(gameplayUrl, spectator)
+  const nextKernel = gameplayUrl
+    ? new RemoteWsKernel(gameplayUrl, spectator)
     : new WasmKernel(undefined, spectator);
   let res;
   try {
-    res = nextKernel.mode === 'wasm' ? await nextKernel.connect(config)
-      : await nextKernel.connect(config, () => {
-        clearSession();
-        openLobby('disconnected');
-      });
+    res =
+      nextKernel.mode === 'wasm'
+        ? await nextKernel.connect(config)
+        : await nextKernel.connect(config, () => {
+            if (intentionalReturnToRoom) return;
+            const backToActiveRoom = inRoomMatch && lobby.state.room !== null;
+            clearSession();
+            inRoomMatch = false;
+            if (backToActiveRoom) {
+              sessionState = { kind: 'idle' };
+              clientScreen = { phase: 'lobby' };
+              syncClientScreen();
+            } else {
+              openLobby('disconnected');
+            }
+          });
   } catch (err) {
-    if (gameplayUrl) openLobby('remote-failed');
-    else {
-      sessionState = { kind: 'local-failed', message: err instanceof Error ? err.message : String(err) };
+    inRoomMatch = false;
+    if (gameplayUrl) {
+      openLobby('remote-failed');
+    } else {
+      sessionState = {
+        kind: 'local-failed',
+        message: err instanceof Error ? err.message : String(err),
+      };
       renderSessionState();
     }
     return;
@@ -955,7 +1282,13 @@ async function startSession(config: MatchConfig, spectator: boolean, gameplayUrl
 
   attachSession(nextKernel, res.catalog);
   saveStoredSessionSettings({ mode: lastKernelMode, remoteUrl: lastRemoteUrl, config });
-  enterHelpFromLaunch();
+  if (inRoomMatch) {
+    clientScreen = { phase: 'game' };
+    syncClientScreen();
+    forceRefreshPanels();
+  } else {
+    enterHelpFromLaunch();
+  }
 }
 
 async function openRecording(source: File | Uint8Array): Promise<void> {
@@ -967,6 +1300,7 @@ async function openRecording(source: File | Uint8Array): Promise<void> {
     const bytes = source instanceof File ? new Uint8Array(await source.arrayBuffer()) : source;
     const result = await next.connectReplay(bytes);
     clearSession();
+    inRoomMatch = false;
     replay = { end: next.replayEndTick!, playing: false, speed: 1, seeking: null };
     clientScreen = { phase: 'game' };
     syncClientScreen();
@@ -978,12 +1312,15 @@ async function openRecording(source: File | Uint8Array): Promise<void> {
     if (latestView && kernel?.mode === 'remote') {
       $('end-detail').textContent = t('replay.invalid_file');
     } else if (latestView) {
-      openConfig('local');
+      openConfig();
       sessionState = { kind: 'local-failed', message: t('replay.invalid_file') };
       renderSessionState();
     } else {
-      $('recording-error').hidden = false;
-      $('recording-error').textContent = t('replay.invalid_file');
+      const errEl = document.getElementById('recording-error');
+      if (errEl) {
+        errEl.hidden = false;
+        errEl.textContent = t('replay.invalid_file');
+      }
     }
   }
 }
@@ -994,6 +1331,7 @@ cfgRecording.addEventListener('change', () => {
   if (file) void openRecording(file);
 });
 inspectButton.addEventListener('click', () => kernel?.inspect('map'));
+returnRoomButton.addEventListener('click', returnToMultiplayerRoom);
 replayButton.addEventListener('click', () => {
   const bytes = kernel?.getRecording();
   if (bytes) void openRecording(bytes);
@@ -1007,6 +1345,13 @@ saveRecordingButton.addEventListener('click', () => {
   link.download = `vector-void-${latestView?.tick}.vvrec`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+abilityBar.addEventListener('click', (event) => {
+  const btn = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-ability]');
+  if (!btn || btn.disabled) return;
+  const kind = btn.dataset['ability'] as ActiveAbilityKind | undefined;
+  if (kind) triggerAbility(kind);
 });
 
 // Wire context inspector interactions
@@ -1061,12 +1406,14 @@ $('locale-btn').addEventListener('click', () => {
 });
 onLocaleChange(() => {
   applyStaticTranslations();
-  if (clientScreen.phase === 'menu') syncClientScreen();
+  if (clientScreen.phase === 'title' || clientScreen.phase === 'menu' || clientScreen.phase === 'leave') {
+    syncClientScreen();
+  }
   forceRefreshPanels();
 });
 
 pauseButton.addEventListener('click', togglePause);
-speedButton.addEventListener('click', () => cycleSimSpeed(1));
+speedButton.addEventListener('click', () => cycleSimSpeed(1, true));
 $('guide-btn').addEventListener('click', () => {
   if (clientScreen.phase === 'help') {
     dismissHelpModal();
@@ -1101,7 +1448,12 @@ objectivePill.addEventListener('click', () => {
     forceRefreshPanels();
   }
 });
-function showMenu(): void {
+
+function showInGameMenu(): void {
+  if (!latestView) {
+    showTitle();
+    return;
+  }
   clientScreen = { phase: 'menu' };
   sessionState = { kind: 'idle' };
   renderSessionState();
@@ -1111,51 +1463,86 @@ function showMenu(): void {
 function menuBack(): void {
   if (sessionState.kind === 'connecting') return;
   if (clientScreen.phase === 'lobby') {
-    if (lobby.state.room) lobby.leave();
-    else {
+    if (lobby.state.room) {
+      lobby.leave();
+    } else {
       lobby.disconnect();
-      showMenu();
+      showTitle();
     }
-  } else if (clientScreen.phase === 'config' && cfgMode === 'create') {
-    clientScreen = { phase: 'lobby' };
-    syncClientScreen();
-  } else if (clientScreen.phase === 'config' || clientScreen.phase === 'leave') showMenu();
-  else if (latestView) {
+  } else if (clientScreen.phase === 'config') {
+    showTitle();
+  } else if (clientScreen.phase === 'leave') {
+    showInGameMenu();
+  } else if (latestView) {
     clientScreen = { phase: 'game' };
     syncClientScreen();
+  } else {
+    showTitle();
   }
 }
 
-$('kernel-btn').addEventListener('click', showMenu);
+$('kernel-btn').addEventListener('click', showInGameMenu);
 sessionModal.addEventListener('cancel', (event) => {
   event.preventDefault();
   menuBack();
 });
-gameMenu.addEventListener('click', (event) => {
+
+function handleMenuClick(event: Event): void {
   if (!(event.target instanceof Element)) return;
   const action = event.target.closest('button')?.dataset['menu'];
   switch (action) {
-    case 'wasm': openConfig('local'); break;
-    case 'remote': openLobby(); break;
-    case 'recording': cfgRecording.click(); break;
-    case 'language': $('locale-btn').click(); break;
+    case 'wasm':
+      openConfig();
+      break;
+    case 'remote':
+      openLobby();
+      break;
+    case 'recording':
+      cfgRecording.click();
+      break;
+    case 'language':
+      $('locale-btn').click();
+      break;
     case 'return':
-    case 'back': menuBack(); break;
+    case 'back':
+      menuBack();
+      break;
+    case 'give-up-room':
+    case 'return-room':
+      returnToMultiplayerRoom();
+      break;
     case 'leave':
       clientScreen = { phase: 'leave' };
       syncClientScreen();
       break;
     case 'quit':
+      intentionalReturnToRoom = true;
       clearSession();
+      inRoomMatch = false;
+      lobby.disconnect();
+      intentionalReturnToRoom = false;
       cfgSpectator.checked = false;
-      showMenu();
+      showTitle();
       break;
   }
-});
+}
 
-for (const input of [cfgMapSize, cfgStarDensity, cfgPlanetRarity, cfgYps]) {
+frontTitle.addEventListener('click', handleMenuClick);
+gameMenu.addEventListener('click', handleMenuClick);
+
+for (const input of [
+  cfgMapSize,
+  cfgStarDensity,
+  cfgPlanetRarity,
+  cfgYps,
+  cfgResearchProgressMultiplier,
+]) {
   input.addEventListener('input', updateConfigReadouts);
 }
+
+$('cfg-random-seed').addEventListener('click', () => {
+  cfgSeed.value = String(generateRandomSeed());
+});
 
 $('cfg-reset').addEventListener('click', () => {
   populateConfigForm({
@@ -1167,21 +1554,14 @@ $('cfg-reset').addEventListener('click', () => {
 });
 
 cfgCancel.addEventListener('click', menuBack);
-cfgRoomName.addEventListener('input', () => cfgRoomName.setCustomValidity(''));
 
 gameConfig.addEventListener('submit', (event) => {
   event.preventDefault();
-  const creating = cfgMode === 'create';
-  const name = cfgRoomName.value.trim();
-  if (creating) {
-    cfgRoomName.setCustomValidity(name ? '' : t('lobby.enter_room_name'));
-    if (!gameConfig.reportValidity()) return;
-  }
   const cfg = sanitizeMatchConfig({
     seed: Number(cfgSeed.value),
     player_name: cfgName.value,
     player_color: cfgColor.value,
-    ai_count: Number(cfgAi.value) - Number(creating),
+    ai_count: Number(cfgAi.value),
     map_half_size: Number(cfgMapSize.value),
     star_density: Number(cfgStarDensity.value),
     planet_rarity: Number(cfgPlanetRarity.value),
@@ -1191,22 +1571,19 @@ gameConfig.addEventListener('submit', (event) => {
     years_per_second: Number(cfgYps.value),
     research_progress_multiplier: cfgResearchProgressMultiplier.valueAsNumber,
   });
-  if (creating) {
-    clientScreen = { phase: 'lobby' };
-    lobbyPanel.player.value = cfg.player_name;
-    lobby.create(name, cfg);
-    syncClientScreen();
-  } else {
-    void startSession(cfg, cfgSpectator.checked);
-  }
+  void startSession(cfg, cfgSpectator.checked);
 });
 
 playAgainButton.addEventListener('click', () => {
+  if (inRoomMatch) {
+    returnToMultiplayerRoom();
+    return;
+  }
   if (finished) {
     if (lastKernelMode === 'remote') {
       clearSession();
       openLobby();
-    } else openConfig('local');
+    } else openConfig();
     return;
   }
   if (!kernel || !latestView || !canControlMatch()) return;
@@ -1254,19 +1631,26 @@ zoomOutButton.addEventListener('click', () => {
   updateZoomButtons();
 });
 $('cut-btn').addEventListener('click', () => sendCommand({ type: 'cut_thrust' }));
-mineButton.addEventListener('click', () => {
-  if (latestView && catalog && mineStatus(latestView.self_ship, catalog) === 'ready') {
-    sendCommand(deployMine(latestView.self_ship));
-  }
-});
 
-// Canvas pointer interaction: pinch -> smooth zoom, drag ship -> manual thrust, drag map -> pan, tap -> select, Shift+Click -> waypoint
+// Canvas pointer interaction
 const chartGestures = bindChartPointerGestures(canvas, {
   hasView: () => latestView !== null,
-  isNearOwnShip: (x, y) => Boolean(latestView && kernel?.inspectTarget === null && chart.isNearOwnShip(x, y, latestView)),
+  isNearOwnShip: (x, y) =>
+    Boolean(
+      abilityTargetMode === 'none' &&
+        latestView &&
+        kernel?.inspectTarget === null &&
+        chart.isNearOwnShip(x, y, latestView),
+    ),
   isFollowingShip: () => chart.isFollowingShip(),
   onHover: (x, y) => {
     if (!latestView) return;
+    if (abilityTargetMode !== 'none') {
+      abilityCursorWorld = chart.screenToWorld(x, y);
+      canvas.style.cursor = 'crosshair';
+      chartDirty = true;
+      return;
+    }
     const nextHover = chart.hitTest(x, y, latestView);
     if (!sameSelection(hoverSelection, nextHover)) {
       hoverSelection = nextHover;
@@ -1278,12 +1662,20 @@ const chartGestures = bindChartPointerGestures(canvas, {
         : 'grab';
   },
   onHoverLeave: () => {
+    if (abilityCursorWorld !== null) {
+      abilityCursorWorld = null;
+      chartDirty = true;
+    }
     if (hoverSelection.kind !== 'none') {
       hoverSelection = { kind: 'none' };
       chartDirty = true;
     }
   },
   onWaypointClick: (x, y) => {
+    if (abilityTargetMode !== 'none') {
+      executeTargetedAbility(chart.screenToWorld(x, y));
+      return;
+    }
     const worldPt = chart.screenToWorld(x, y);
     sendCommand({
       type: 'push_route_stop',
@@ -1292,6 +1684,10 @@ const chartGestures = bindChartPointerGestures(canvas, {
   },
   onSelectTap: (x, y) => {
     if (!latestView) return;
+    if (abilityTargetMode !== 'none') {
+      executeTargetedAbility(chart.screenToWorld(x, y));
+      return;
+    }
     briefingOpen = false;
     const hit = chart.hitTest(x, y, latestView);
     if (kernel?.inspectTarget === 'map' && hit.kind === 'contact') {
@@ -1321,10 +1717,14 @@ const chartGestures = bindChartPointerGestures(canvas, {
   },
 });
 
-// Right-click on star chart: immediate RTS order on object or fly directly to point in space
+// Right-click on star chart: cancel ability targeting, or immediate RTS order
 canvas.addEventListener('contextmenu', (e) => {
   e.preventDefault();
   if (!latestView) return;
+  if (abilityTargetMode !== 'none') {
+    setAbilityTargetMode('none');
+    return;
+  }
   const hit = chart.hitTest(e.clientX, e.clientY, latestView);
   briefingOpen = false;
   selection = hit;
@@ -1378,7 +1778,89 @@ canvas.addEventListener(
   { passive: false },
 );
 
-// Keyboard flight, camera, and dock window shortcuts (1-6, Esc)
+function executePrimarySelectionOrder(): void {
+  if (!latestView || kernel?.inspectTarget !== null) return;
+  const sel = selection;
+  switch (sel.kind) {
+    case 'star': {
+      const s = latestView.stars.find((st) => st.id === sel.starId);
+      if (s) {
+        sendCommand({
+          type: 'set_route',
+          stops: [{ kind: 'orbit_star', star_id: s.id, radius: Math.round(s.radius + 115), direction: 1 }],
+        });
+      }
+      break;
+    }
+    case 'planet': {
+      const p = latestView.planets.find((pl) => pl.id === sel.planetId);
+      if (p) {
+        sendCommand({
+          type: 'set_route',
+          stops: [{ kind: 'orbit_planet', planet_id: p.id, radius: Math.round(Math.max(46, p.radius * 2.1 + 26)), direction: 1 }],
+        });
+      }
+      break;
+    }
+    case 'gate':
+      sendCommand({ type: 'set_route', stops: [{ kind: 'dock_gate', gate_id: sel.gateId }] });
+      break;
+    case 'debris':
+      sendCommand({ type: 'set_route', stops: [{ kind: 'loot_debris', debris_id: sel.debrisId }] });
+      break;
+    case 'contact':
+      sendCommand({
+        type: 'set_route',
+        stops: [{ kind: 'follow_ship', target_id: sel.shipId, stand_off: 360 }],
+      });
+      break;
+  }
+}
+
+function triggerTargetLockHotkey(): void {
+  if (!latestView || kernel?.inspectTarget !== null) return;
+  if (selection.kind === 'contact') {
+    const next = latestView.self_ship.target_ship === selection.shipId ? null : selection.shipId;
+    sendCommand({ type: 'set_target_ship', target_id: next });
+    return;
+  }
+  const shipPos = latestView.self_ship.pos;
+  let nearestId: number | null = null;
+  let bestD = Infinity;
+  for (const c of latestView.contacts) {
+    const d = Math.hypot(c.pos.x - shipPos.x, c.pos.y - shipPos.y);
+    if (d < bestD) {
+      bestD = d;
+      nearestId = c.id;
+    }
+  }
+  if (nearestId !== null) {
+    sendCommand({ type: 'set_target_ship', target_id: nearestId });
+  }
+}
+
+function triggerSpecialProjectHotkey(): void {
+  if (!latestView || kernel?.inspectTarget !== null) return;
+  const sps = latestView.special_projects;
+  const sel = selection;
+  let targetSp =
+    sel.kind === 'star'
+      ? sps.find((p) => p.host.kind === 'star' && p.host.star_id === sel.starId)
+      : sel.kind === 'planet'
+        ? sps.find((p) => p.host.kind === 'planet' && p.host.planet_id === sel.planetId)
+        : undefined;
+  if (!targetSp) {
+    targetSp = sps.find((p) => p.active) ?? sps.find((p) => p.can_work);
+  }
+  if (!targetSp) return;
+  if (targetSp.active) {
+    sendCommand({ type: 'cancel_special_project' });
+  } else if (targetSp.can_work) {
+    sendCommand({ type: 'start_special_project', project_id: targetSp.id });
+  }
+}
+
+// Keyboard flight, camera, ability, and dock window shortcuts
 const heldKeys = new Set<string>();
 function updateKeyboardThrust(): void {
   if (kernel?.inspectTarget !== null) return;
@@ -1398,16 +1880,38 @@ window.addEventListener('keydown', (e) => {
   if (sessionModal.open) return;
   if (
     document.activeElement instanceof HTMLInputElement ||
-    document.activeElement instanceof HTMLSelectElement
+    document.activeElement instanceof HTMLSelectElement ||
+    document.activeElement instanceof HTMLTextAreaElement
   ) {
     return;
   }
+  if (clientScreen.phase === 'title' || clientScreen.phase === 'config' || clientScreen.phase === 'lobby') {
+    if (e.key === 'Escape' && clientScreen.phase !== 'title') {
+      e.preventDefault();
+      menuBack();
+    }
+    return;
+  }
+
   if (e.key === 'Escape') {
+    if (abilityTargetMode !== 'none') {
+      setAbilityTargetMode('none');
+      return;
+    }
     if (clientScreen.phase === 'help') {
       dismissHelpModal();
-    } else if (!e.repeat && !winMgr.closeTopmost()) {
+      return;
+    }
+    if (selection.kind !== 'none' || briefingOpen) {
+      briefingOpen = false;
+      selection = { kind: 'none' };
+      contextInspector.hidden = true;
+      chartDirty = true;
+      return;
+    }
+    if (!e.repeat && !winMgr.closeTopmost()) {
       e.preventDefault();
-      showMenu();
+      showInGameMenu();
     }
     return;
   }
@@ -1421,6 +1925,8 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (clientScreen.phase !== 'game') return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+
   if (e.key === ']') {
     cycleSimSpeed(1);
     return;
@@ -1429,7 +1935,11 @@ window.addEventListener('keydown', (e) => {
     cycleSimSpeed(-1);
     return;
   }
-  if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key >= '1' && e.key <= '5') {
+  if (e.code === 'KeyF' && !e.repeat) {
+    cycleSimSpeed(1, true);
+    return;
+  }
+  if (e.key >= '1' && e.key <= '5') {
     const idx = Number(e.key) - 1;
     const winId = DESKTOP_HOTKEY_ORDER[idx];
     if (winId) winMgr.open(winId, { toggle: true });
@@ -1441,8 +1951,36 @@ window.addEventListener('keydown', (e) => {
     togglePause();
     return;
   }
-  if (e.code === 'KeyM' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    mineButton.click();
+  if (e.code === 'KeyQ' && !e.repeat) {
+    triggerAbility('teleport');
+    return;
+  }
+  if (e.code === 'KeyE' && !e.repeat) {
+    triggerAbility('blackhole');
+    return;
+  }
+  if (e.code === 'KeyM' && !e.repeat) {
+    triggerAbility('mine');
+    return;
+  }
+  if (e.code === 'KeyO' && !e.repeat) {
+    executePrimarySelectionOrder();
+    return;
+  }
+  if (e.code === 'KeyL' && !e.repeat) {
+    triggerTargetLockHotkey();
+    return;
+  }
+  if (e.code === 'KeyJ' && !e.repeat) {
+    triggerSpecialProjectHotkey();
+    return;
+  }
+  if (e.code === 'KeyN' && !e.repeat && latestView) {
+    sendCommand({ type: 'set_auto_engage', enabled: !latestView.self_ship.auto_engage });
+    return;
+  }
+  if (e.code === 'KeyK' && !e.repeat) {
+    sendCommand({ type: 'clear_route' });
     return;
   }
   if (e.code === 'KeyX') {
@@ -1495,18 +2033,24 @@ window.addEventListener('keyup', (e) => {
 });
 
 const resizeObserver = new ResizeObserver(() => {
+  if (document.body.dataset['screen'] === 'front') return;
   chart.resize();
   updateZoomButtons();
+  if (latestView) positionContextInspector(latestView);
 });
 resizeObserver.observe(canvas);
 
-// Main animation loop (tick clock paced directly by game speed + smooth 60fps Canvas rendering)
+// Main animation loop
 let lastFrameMs = performance.now();
 let simAccum = 0;
 
 function frame(now: number): void {
   const dt = Math.min(0.08, Math.max(0.001, (now - lastFrameMs) / 1000));
   lastFrameMs = now;
+  if (document.body.dataset['screen'] === 'front') {
+    requestAnimationFrame(frame);
+    return;
+  }
   if (sessionModal.open && kernel?.mode !== 'remote') {
     requestAnimationFrame(frame);
     return;
@@ -1516,8 +2060,6 @@ function frame(now: number): void {
 
   if (kernel && kernel.mode === 'wasm') {
     if (replay && replay.seeking !== null) {
-      // A long first seek must not monopolize the UI. Repurpose the same cursor
-      // on the next frame if the user moves the slider again.
       const target = replay.seeking;
       kernel.seekToward(target, 360);
       if (latestView) {
@@ -1531,8 +2073,6 @@ function frame(now: number): void {
     } else if (isPaused) {
       simAccum = 0;
     } else {
-      // Game speed directly sets the simulation tick rate (60Hz * speed);
-      // slower speeds execute fewer ticks/sec and reduce computational load.
       simAccum += dt * activeSpeed;
       const maxTicks = Math.max(1, Math.ceil(5 * activeSpeed));
       const ticks = Math.min(maxTicks, Math.floor(simAccum / SIM_DT));
@@ -1546,7 +2086,8 @@ function frame(now: number): void {
   if (latestView && catalog) {
     const shouldDraw = !isPaused || chartDirty;
     if (shouldDraw) {
-      const chartView = kernel?.mode === 'remote' ? kernel.sampleChartView(now) ?? latestView : latestView;
+      const chartView =
+        kernel?.mode === 'remote' ? (kernel.sampleChartView(now) ?? latestView) : latestView;
       const visualDt = isPaused ? 0 : dt * activeSpeed;
       chart.draw(chartView, selection, showVectors, visualDt, {
         catalog,
@@ -1554,7 +2095,11 @@ function frame(now: number): void {
         showWeaponRanges: winMgr.isOpen('combat'),
         showTraces,
         revealMap: kernel?.inspectTarget === 'map',
+        abilityTarget: currentAbilityOverlay(chartView, catalog),
       });
+      if (!contextInspector.hidden && !briefingOpen && selection.kind !== 'none') {
+        positionContextInspector(chartView);
+      }
       chartDirty = false;
     }
     if (
@@ -1588,5 +2133,5 @@ applyStaticTranslations();
 if (import.meta.env.DEV) {
   void import('./dev/agentation.ts').then(({ mountAgentation }) => mountAgentation());
 }
-showMenu();
+showTitle();
 requestAnimationFrame(frame);

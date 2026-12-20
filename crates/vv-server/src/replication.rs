@@ -69,6 +69,9 @@ pub fn diff(old: &wire::PlayerView, new: &wire::PlayerView) -> wire::ViewPatch {
             items: new.events.clone(),
         }),
         civs: keyed!(civs, CivsPatch),
+        blackholes: keyed!(blackholes, BlackholesPatch),
+        special_projects: keyed!(special_projects, SpecialProjectsPatch),
+        dust_clouds: keyed!(dust_clouds, DustCloudsPatch),
     }
 }
 
@@ -128,6 +131,9 @@ fn own_ship_update(old: &wire::OwnShipView, new: &wire::OwnShipView) -> wire::Ow
         target_ship: changed!(target_ship).map(|value| patch::TargetShipValue { value }),
         auto_engage: changed!(auto_engage),
         drone_jamming: changed!(drone_jamming),
+        sensor_range_lv2: changed!(sensor_range_lv2),
+        active_special_project: changed!(active_special_project)
+            .map(|value| patch::ActiveSpecialProjectValue { value }),
     }
 }
 

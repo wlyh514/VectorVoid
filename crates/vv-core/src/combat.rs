@@ -14,6 +14,23 @@ pub const DEBRIS_LOOT_RADIUS: f64 = 145.0;
 pub const DEBRIS_RESOURCE_SIPHON_RATE: f64 = 16.0; // units/s per resource
 pub const DEBRIS_MODULE_SALVAGE_TIME: f64 = 3.2;
 
+pub const MINI_BLACKHOLE_RADIUS: f64 = 28.0;
+/// 1.3× average star gravitational parameter (~1_260_000).
+pub const MINI_BLACKHOLE_MU: f64 = 1_638_000.0;
+/// Mini blackholes live for 4 game years (4.0 simulation seconds).
+pub const MINI_BLACKHOLE_LIFETIME: f64 = 4.0;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct MiniBlackhole {
+    pub id: u32,
+    pub owner: ShipId,
+    pub pos: Vec2,
+    pub radius: f64,
+    pub mu: f64,
+    pub remaining: f64,
+    pub max_lifetime: f64,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Mine {
     pub id: u32,
@@ -37,6 +54,7 @@ pub enum ProjectileKind {
     Artillery,
     DroneBeam,
     MineBlast,
+    TeleportBlink,
 }
 
 /// Visual + short-lived combat tracer / explosion effect synced to clients within sensor range.

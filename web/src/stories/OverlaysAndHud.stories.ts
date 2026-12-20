@@ -260,7 +260,7 @@ export const MultiplayerLobby: StoryObj<{ screen: keyof typeof LOBBY_STATES }> =
   argTypes: { screen: { control: 'radio', options: Object.keys(LOBBY_STATES) } },
   render: ({ screen }) => {
     const stage = document.createElement('div');
-    stage.className = 'sb-modal-stage';
+    stage.id = 'front-shell';
     const container = document.createElement('div');
     container.id = 'game-lobby';
     let state: LobbyState = LOBBY_STATES[screen];
@@ -269,32 +269,87 @@ export const MultiplayerLobby: StoryObj<{ screen: keyof typeof LOBBY_STATES }> =
         state = LOBBY_STATES.browse;
         panel.render(state);
       },
-      create(player) {
+      create(roomName, player) {
         const { room } = LOBBY_STATES.host;
-        state = { ...LOBBY_STATES.host, room: { ...room, members: [{ id: room.host, name: player, ready: true, spectator: false }] } };
+        state = {
+          ...LOBBY_STATES.host,
+          room: {
+            ...room,
+            name: roomName || room.name,
+            members: [
+              { id: room.host, name: player, ready: true, spectator: false, in_game: false },
+            ],
+          },
+        };
         panel.render(state);
       },
       join(id, player, spectator) {
         const summary = state.rooms.find((room) => room.id === id);
         if (!summary) return;
         const { room } = spectator ? LOBBY_STATES.spectator : LOBBY_STATES.pilot;
-        state = { ...state, room: {
-          ...room,
-          id,
-          name: summary.name,
-          members: room.members.map((member) => member.id === room.self ? { ...member, name: player } : member),
-        } };
-        panel.render(state, summary.started);
+        state = {
+          ...state,
+          room: {
+            ...room,
+            id,
+            name: summary.name,
+            started: summary.started,
+            members: room.members.map((member) =>
+              member.id === room.self ? { ...member, name: player } : member,
+            ),
+          },
+        };
+        panel.render(state, false);
+      },
+      updateConfig(config) {
+        if (!state.room) return;
+        state = {
+          ...state,
+          room: { ...state.room, config, capacity: config.ai_count + 1 },
+        };
+        panel.render(state);
+      },
+      setRole(spectator) {
+        if (!state.room) return;
+        state = {
+          ...state,
+          room: {
+            ...state.room,
+            members: state.room.members.map((member) =>
+              member.id === state.room!.self ? { ...member, spectator, ready: false } : member,
+            ),
+          },
+        };
+        panel.render(state);
       },
       ready(ready) {
         const room = state.room;
         if (!room) return;
-        state = { ...state, room: { ...room, members: room.members.map((member) =>
-          member.id === room.self ? { ...member, ready } : member) } };
+        state = {
+          ...state,
+          room: {
+            ...room,
+            members: room.members.map((member) =>
+              member.id === room.self ? { ...member, ready } : member,
+            ),
+          },
+        };
         panel.render(state);
       },
       start() {
-        panel.render(LOBBY_STATES.empty, true);
+        if (!state.room) return;
+        state = {
+          ...state,
+          room: {
+            ...state.room,
+            started: true,
+            members: state.room.members.map((m) => ({ ...m, in_game: true })),
+          },
+        };
+        panel.render(state, false);
+      },
+      spectateMatch() {
+        panel.render(state, true);
       },
       leave() {
         state = LOBBY_STATES.browse;
@@ -346,7 +401,7 @@ export const SessionSetupModal: StoryObj<{ mode: 'local' | 'create' }> = {
             </label>
             <label class="field">
               <span>${t(creating ? 'lobby.capacity' : 'kernel.ai_count')}</span>
-              <input type="number" min="${creating ? 2 : 1}" max="${creating ? 31 : 30}" value="${creating ? 13 : 12}" />
+              <input type="number" min="${creating ? 2 : 1}" max="${creating ? 41 : 40}" value="${creating ? 13 : 12}" />
             </label>
             <label class="field">
               <span>${t('kernel.seed')}</span>
@@ -361,14 +416,14 @@ export const SessionSetupModal: StoryObj<{ mode: 'local' | 'create' }> = {
                 <span>${t('kernel.map_size')}</span>
                 <strong class="mono-val">5600 km</strong>
               </span>
-              <input class="range-input" type="range" min="3200" max="12000" step="400" value="5600" />
+              <input class="range-input" type="range" min="3200" max="24000" step="400" value="5600" />
             </label>
             <label class="field">
               <span class="field-head">
                 <span>${t('kernel.years_per_sec')}</span>
                 <strong class="mono-val">0.5 yr/s</strong>
               </span>
-              <input type="number" min="0.1" max="8" step="0.01" value="0.5" />
+              <input type="number" min="0.1" max="12" step="0.05" value="0.5" />
             </label>
           </div>
           <div class="field-row-2">
@@ -377,33 +432,36 @@ export const SessionSetupModal: StoryObj<{ mode: 'local' | 'create' }> = {
                 <span>${t('kernel.star_density')}</span>
                 <strong class="mono-val">1.0×</strong>
               </span>
-              <input class="range-input" type="range" min="0.4" max="2.5" step="0.1" value="1.0" />
+              <input class="range-input" type="range" min="0.25" max="2.5" step="0.05" value="1.0" />
             </label>
             <label class="field">
               <span class="field-head">
                 <span>${t('kernel.planet_rarity')}</span>
                 <strong class="mono-val">1.0× (${t('kernel.rarity_normal')})</strong>
               </span>
-              <input class="range-input" type="range" min="0.4" max="2.5" step="0.1" value="1.0" />
+              <input class="range-input" type="range" min="0.4" max="3.0" step="0.1" value="1.0" />
             </label>
           </div>
           <div class="field-row-3">
             <label class="field">
               <span>${t('kernel.pulsar_count')}</span>
-              <input type="number" min="0" max="8" value="3" />
+              <input type="number" min="0" max="16" value="3" />
             </label>
             <label class="field">
               <span>${t('kernel.gate_count')}</span>
-              <input type="number" min="1" max="8" value="1" />
+              <input type="number" min="1" max="12" value="1" />
             </label>
             <label class="field">
               <span>${t('kernel.wall_speed')}</span>
-              <input type="number" min="0" max="30" step="0.5" value="8.5" />
+              <input type="number" min="0" max="50" step="0.5" value="8.5" />
             </label>
           </div>
           <label class="field">
-            <span>${t('kernel.research_progress_multiplier')}</span>
-            <input type="number" min="0.1" max="10" step="0.1" value="${DEFAULT_MATCH_CONFIG.research_progress_multiplier}" />
+            <span class="field-head">
+              <span>${t('kernel.research_progress_multiplier')}</span>
+              <strong class="mono-val">${DEFAULT_MATCH_CONFIG.research_progress_multiplier.toFixed(1)}×</strong>
+            </span>
+            <input class="range-input" type="range" min="0.1" max="10" step="0.1" value="${DEFAULT_MATCH_CONFIG.research_progress_multiplier}" />
           </label>
         </div>
         <div class="modal-actions modal-actions-split">

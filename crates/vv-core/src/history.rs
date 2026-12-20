@@ -77,7 +77,8 @@ impl WorldHistory {
             let y = phys.pos.y as f32;
 
             if active {
-                // Fog sweep stamp (matches FogMemory thresholds).
+                // Fog sweep stamp uses Lv1 travel corridor only; Lv2 reveals star systems
+                // directly without marking the empty void between systems as explored.
                 let sensor = intels[i].sensor_range;
                 if sensor > 0.0 {
                     let stamps = &mut self.fog_stamps[i];
@@ -128,11 +129,10 @@ impl WorldHistory {
             self.was_active[i] = active;
         }
 
-        // 2. Per-viewer rival visibility intervals (strictly matches build_view predicate).
+        // 2. Per-viewer rival visibility intervals (strictly matches build_view Lv1 predicate + dust).
         for viewer in 0..n {
             let v_pos = physics[viewer].pos;
             let sensor = intels[viewer].sensor_range;
-            let sensor_sq = sensor * sensor;
             let row = viewer * n;
 
             for rival in 0..n {
@@ -143,7 +143,8 @@ impl WorldHistory {
                 let rp = &physics[rival];
                 let visible = rp.alive
                     && !rp.extracted
-                    && (v_pos.dist_sq(rp.pos) <= sensor_sq || galaxy.is_pulsar_exposed(rp.pos));
+                    && (galaxy.can_see_lv1(v_pos, rp.pos, sensor)
+                        || galaxy.is_pulsar_exposed(rp.pos));
 
                 if visible {
                     let rx = rp.pos.x as f32;
@@ -396,7 +397,7 @@ mod tests {
         live.apply_command(
             0,
             Command::SetRoute {
-                stops: vec![RouteStop::Waypoint { x: 0.0, y: 0.0 }],
+                stops: vec![RouteStop::Waypoint { x: 1600.0, y: 0.0 }],
             },
         );
         live.step_ticks(600);

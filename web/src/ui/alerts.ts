@@ -1,5 +1,5 @@
 import { GATE_MIN_ACTIVE_CREW, gateActivationPercent } from '../gateActivation.ts';
-import { t, tBlueprint, tTech } from '../i18n/index.ts';
+import { formatSpecialReward, t, tBlueprint, tSpecialProject, tTech } from '../i18n/index.ts';
 import type { GameEvent, PlayerView, StaticCatalog, TechId, TechSpec } from '../protocol.ts';
 import { patchHtml } from './domPatch.ts';
 import { ti, type TablerIconName } from './icons.ts';
@@ -186,12 +186,20 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
     });
   }
 
+  const activeSp =
+    s.active_special_project !== null
+      ? view.special_projects.find((p) => p.id === s.active_special_project)
+      : undefined;
+  const activeSpQueue = activeSp
+    ? catalog.special_projects.find((spec) => spec.id === activeSp.kind)?.queue
+    : undefined;
+
   // 6. Idle research slot(s)
   const availableTechs = catalog.techs.filter(
     (spec) => canResearchTech(s.completed_tech_mask, spec, catalog) && !s.active_projects.includes(spec.id),
   );
   const idleResearchSlots = Math.max(0, s.max_research_projects - s.active_projects.length);
-  if (idleResearchSlots > 0 && availableTechs.length > 0) {
+  if (activeSpQueue !== 'research' && idleResearchSlots > 0 && availableTechs.length > 0) {
     alerts.push({
       id: 'idle-research',
       tone: 'warn',
@@ -211,7 +219,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
     const spec = catalog.blueprints.find((b) => b.id === slot.module.blueprint);
     return spec?.kind === 'factory';
   });
-  if (hasWorkingFactory && s.factory_queue.length === 0) {
+  if (activeSpQueue !== 'manufacture' && hasWorkingFactory && s.factory_queue.length === 0) {
     alerts.push({
       id: 'idle-factory',
       tone: 'warn',
@@ -359,6 +367,23 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       title: t('alert.module_done_title'),
       desc: tBlueprint(recentModule.blueprint),
       action: { kind: 'open-window', windowId: 'ship' },
+      urgent: false,
+    });
+  }
+
+  const recentSp = [...view.events]
+    .reverse()
+    .find((ev) => ev.kind === 'special_project_completed' && view.time - ev.time <= 16);
+  if (recentSp && recentSp.kind === 'special_project_completed') {
+    alerts.push({
+      id: `sp-done-${recentSp.project_kind}-${Math.floor(recentSp.time)}`,
+      tone: 'pulsar',
+      icon: 'flask-2',
+      iconColor: '#c084fc',
+      badge: null,
+      title: t('alert.sp_done_title'),
+      desc: `${tSpecialProject(recentSp.project_kind)} · ${formatSpecialReward(recentSp.reward)}`,
+      action: { kind: 'open-window', windowId: 'tech' },
       urgent: false,
     });
   }

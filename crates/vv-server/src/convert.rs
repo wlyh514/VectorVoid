@@ -1,12 +1,17 @@
 use crate::wire;
 use vv_core::{
-    catalog::{BlueprintSpec, TechCategory, TechSpec, WeaponStats},
+    catalog::{
+        AbilityStats, BlueprintSpec, LootTableEntry, SpecialProjectKind, SpecialProjectQueue,
+        SpecialProjectSpec, SpecialRewardKind, TechCategory, TechSpec, WeaponStats,
+    },
     combat::{CombatTracer, ProjectileKind},
     protocol::{
-        CivSummary, CivTraceView, ContactShipView, DebrisView, FogStampView, MineView, OwnShipView,
-        PlanetView, StarView, TracePointView, TraceSegmentView, ViewHistory, WarpGateView,
+        CivSummary, CivTraceView, ContactShipView, DebrisView, FogStampView, MineView,
+        MiniBlackholeView, OwnShipView, PlanetView, SpecialProjectView, StarView, TracePointView,
+        TraceSegmentView, ViewHistory, WarpGateView,
     },
     ship::{EconomyRates, ResourceFlows},
+    world::{DustCloud, DustLobe, ProjectHost},
     BlueprintId, Command, DeathReason, DeathWalls, FacilityKind, FacilitySlot, GameEvent,
     GateStatus, MatchConfig, MatchState, ModuleItem, NavMode, PlanetKind, PlayerView,
     ResourcePool, RoutePreview, RouteStop, StarStyle, StaticCatalog, TechId, Vec2,
@@ -45,22 +50,27 @@ struct Decoded<T>(T);
 wire_enum!(BlueprintId {
     HabitatModule, BioArcology, ResearchLab, QuantumObservatory, LightArtillery, RailArtillery,
     DefenseDrones, SwarmDrones, MineLauncher, CargoHold, DeepVault, Fabricator, HeavyFabricator,
-    RepairBay,
+    RepairBay, PhaseTeleporter, SingularityGenerator,
 }, decode);
 wire_enum!(TechId {
     WidebandSensors, DeepScanArray, QuantumOptics, IonInjectors, SolarCollectors, ClosedLoopBio,
     CoreDrills, CompositeHull, RapidFab, RailBallistics, SwarmGuidance, ProximityMines, AncientCipher,
-    WarpGateActivation,
+    WarpGateActivation, PhaseFolding, SingularityForge,
 }, decode);
 wire_enum!(FacilityKind {
     Residential, Research, Artillery, Drones, MineLauncher, Storage, Factory, Repair,
+    Teleporter, BlackholeGenerator,
 });
 wire_enum!(TechCategory { Surveillance, Efficiency, Blueprints, Extraction });
 wire_enum!(StarStyle { Ember, Gold, Blue, Pulsar });
 wire_enum!(PlanetKind { Habitable, Rocky, Ringed });
 wire_enum!(DeathReason { HullDestroyed, StarImpact, DeathWall });
-wire_enum!(ProjectileKind { Artillery, DroneBeam, MineBlast });
+wire_enum!(ProjectileKind { Artillery, DroneBeam, MineBlast, TeleportBlink });
 wire_enum!(NavMode { Manual, Autopilot, Orbiting, Following });
+wire_enum!(SpecialProjectQueue { Research, Manufacture });
+wire_enum!(SpecialProjectKind {
+    AncientDataVault, PrecursorRelic, SolarAnomaly, DerelictShipyard, BioSanctuary,
+});
 
 impl From<PlayerView> for wire::PlayerView {
     fn from(v: PlayerView) -> Self {
@@ -83,6 +93,9 @@ impl From<PlayerView> for wire::PlayerView {
             route_preview: Some(v.route_preview.into()),
             events: v.events.into_iter().map(Into::into).collect(),
             civs: v.civs.into_iter().map(Into::into).collect(),
+            blackholes: v.blackholes.into_iter().map(Into::into).collect(),
+            special_projects: v.special_projects.into_iter().map(Into::into).collect(),
+            dust_clouds: v.dust_clouds.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -218,6 +231,8 @@ impl From<OwnShipView> for wire::OwnShipView {
             target_ship: v.target_ship.map(Into::into),
             auto_engage: v.auto_engage,
             drone_jamming: v.drone_jamming,
+            sensor_range_lv2: v.sensor_range_lv2,
+            active_special_project: v.active_special_project,
         }
     }
 }
@@ -442,6 +457,64 @@ impl From<DebrisView> for wire::DebrisView {
     }
 }
 
+impl From<MiniBlackholeView> for wire::MiniBlackholeView {
+    fn from(v: MiniBlackholeView) -> Self {
+        Self {
+            id: v.id,
+            owner: v.owner.into(),
+            is_friendly: v.is_friendly,
+            pos: Some(v.pos.into()),
+            radius: v.radius,
+            remaining: v.remaining,
+            max_lifetime: v.max_lifetime,
+        }
+    }
+}
+
+impl From<ProjectHost> for wire::ProjectHost {
+    fn from(v: ProjectHost) -> Self {
+        use wire::project_host::Kind;
+        Self {
+            kind: Some(match v {
+                ProjectHost::Star { star_id } => Kind::StarId(star_id.into()),
+                ProjectHost::Planet { planet_id } => Kind::PlanetId(planet_id.into()),
+            }),
+        }
+    }
+}
+
+impl From<SpecialProjectView> for wire::SpecialProjectView {
+    fn from(v: SpecialProjectView) -> Self {
+        Self {
+            id: v.id,
+            kind: wire::SpecialProjectKind::from(v.kind) as i32,
+            host: Some(v.host.into()),
+            progress: v.progress,
+            work_required: v.work_required,
+            active: v.active,
+            can_work: v.can_work,
+        }
+    }
+}
+
+impl From<DustLobe> for wire::DustLobe {
+    fn from(v: DustLobe) -> Self {
+        Self { x: v.x, y: v.y, radius: v.radius }
+    }
+}
+
+impl From<DustCloud> for wire::DustCloud {
+    fn from(v: DustCloud) -> Self {
+        Self {
+            id: v.id.into(),
+            center: Some(v.center.into()),
+            bound_radius: v.bound_radius,
+            lobes: v.lobes.into_iter().map(Into::into).collect(),
+            seed: v.seed,
+        }
+    }
+}
+
 impl From<RoutePreview> for wire::RoutePreview {
     fn from(v: RoutePreview) -> Self {
         Self {
@@ -459,7 +532,7 @@ impl From<GameEvent> for wire::GameEvent {
     fn from(v: GameEvent) -> Self {
         use wire::game_event::{
             GateActivated, Kind, LootSalvaged, ModuleBuilt, ShipDestroyed, ShipExtracted,
-            TechCompleted, UnderAttack,
+            SpecialProjectCompleted, TechCompleted, UnderAttack,
         };
         let (time, kind) = match v {
             GameEvent::TechCompleted { time, tech } => (time, Kind::TechCompleted(TechCompleted {
@@ -483,6 +556,13 @@ impl From<GameEvent> for wire::GameEvent {
                 weapon: wire::ProjectileKind::from(weapon) as i32,
             })),
             GameEvent::WallWarning { time } => (time, Kind::WallWarning(wire::Empty {})),
+            GameEvent::SpecialProjectCompleted { time, project_kind, reward } => (
+                time,
+                Kind::SpecialProjectCompleted(SpecialProjectCompleted {
+                    project_kind: wire::SpecialProjectKind::from(project_kind) as i32,
+                    reward: Some(reward.into()),
+                }),
+            ),
         };
         Self { time, kind: Some(kind) }
     }
@@ -511,6 +591,74 @@ impl From<StaticCatalog> for wire::StaticCatalog {
             gate_extract_radius: v.gate_extract_radius,
             blueprints: v.blueprints.iter().copied().map(Into::into).collect(),
             techs: v.techs.iter().copied().map(Into::into).collect(),
+            special_projects: v.special_projects.iter().copied().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<AbilityStats> for wire::AbilityStats {
+    fn from(v: AbilityStats) -> Self {
+        Self {
+            range: v.range,
+            fuel_cost: v.fuel_cost,
+            cooldown: v.cooldown,
+            duration: v.duration,
+        }
+    }
+}
+
+impl From<SpecialRewardKind> for wire::SpecialRewardKind {
+    fn from(v: SpecialRewardKind) -> Self {
+        use wire::special_reward_kind::{
+            ComboResourcesAndResearch, CompleteTech, GrantModule, Kind, ResearchProgress,
+            Resources,
+        };
+        Self {
+            kind: Some(match v {
+                SpecialRewardKind::Resources { fuel, biomass, mineral, pop } => {
+                    Kind::Resources(Resources { fuel, biomass, mineral, pop })
+                }
+                SpecialRewardKind::ResearchProgress { amount } => {
+                    Kind::ResearchProgress(ResearchProgress { amount })
+                }
+                SpecialRewardKind::CompleteTech { preferred } => Kind::CompleteTech(CompleteTech {
+                    preferred: preferred.map(|id| wire::TechId::from(id) as i32),
+                }),
+                SpecialRewardKind::GrantModule { blueprint } => Kind::GrantModule(GrantModule {
+                    blueprint: wire::BlueprintId::from(blueprint) as i32,
+                }),
+                SpecialRewardKind::ComboResourcesAndResearch {
+                    fuel,
+                    biomass,
+                    mineral,
+                    research,
+                } => Kind::ComboResourcesAndResearch(ComboResourcesAndResearch {
+                    fuel,
+                    biomass,
+                    mineral,
+                    research,
+                }),
+            }),
+        }
+    }
+}
+
+impl From<LootTableEntry> for wire::LootTableEntry {
+    fn from(v: LootTableEntry) -> Self {
+        Self {
+            probability: v.probability,
+            reward: Some(v.reward.into()),
+        }
+    }
+}
+
+impl From<SpecialProjectSpec> for wire::SpecialProjectSpec {
+    fn from(v: SpecialProjectSpec) -> Self {
+        Self {
+            id: wire::SpecialProjectKind::from(v.id) as i32,
+            queue: wire::SpecialProjectQueue::from(v.queue) as i32,
+            work_required: v.work_required,
+            loot: v.loot.iter().copied().map(Into::into).collect(),
         }
     }
 }
@@ -536,6 +684,7 @@ impl From<BlueprintSpec> for wire::BlueprintSpec {
                 hp_per_worker: repair.hp_per_worker,
                 workstations: repair.workstations.into(),
             }),
+            ability: v.ability.map(Into::into),
         }
     }
 }
@@ -672,6 +821,10 @@ impl TryFrom<wire::Command> for Command {
             },
             Action::SetAutoEngage(v) => Self::SetAutoEngage { enabled: v.enabled },
             Action::DeployMine(v) => Self::DeployMine { dir_x: finite(v.dir_x, "dir_x")?, dir_y: finite(v.dir_y, "dir_y")? },
+            Action::Teleport(v) => Self::Teleport { x: finite(v.x, "x")?, y: finite(v.y, "y")? },
+            Action::SpawnBlackhole(v) => Self::SpawnBlackhole { x: finite(v.x, "x")?, y: finite(v.y, "y")? },
+            Action::StartSpecialProject(v) => Self::StartSpecialProject { project_id: v.project_id },
+            Action::CancelSpecialProject(_) => Self::CancelSpecialProject,
             Action::SetPaused(v) => Self::SetPaused { paused: v.paused },
             Action::SetGameSpeed(v) => Self::SetGameSpeed { speed: finite(v.speed, "speed")? },
         })

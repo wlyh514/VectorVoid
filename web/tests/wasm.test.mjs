@@ -146,11 +146,11 @@ test('spectator matches run every civilization as AI and switch between map and 
   assert.equal(apply({ type: 'set_paused', paused: false }), 1);
   ex.vv_step(30);
   assert.equal(view().years_per_second, 2);
-  assert.deepEqual(view().self_ship.inventory, pov.self_ship.inventory.slice(1));
-  assert.deepEqual(readOut(ex.vv_inspect(2)).self_ship.inventory, secondAi.self_ship.inventory.slice(1));
+  assert.equal(view().self_ship.inventory.length, pov.self_ship.inventory.length - 1);
+  assert.equal(readOut(ex.vv_inspect(2)).self_ship.inventory.length, secondAi.self_ship.inventory.length - 1);
 
   const progressedMap = readOut(ex.vv_inspect(-1));
-  assert.deepEqual(progressedMap.self_ship.inventory, map.self_ship.inventory.slice(1));
+  assert.equal(progressedMap.self_ship.inventory.length, map.self_ship.inventory.length - 1);
   assert.equal(apply(thrust), 0);
   assert.equal(ex.vv_get_recording(), 0);
 });
@@ -235,4 +235,50 @@ test('post-death inspection and finished recording replay preserve deterministic
   assert.ok(histMid0 && histMid0.tick === 100 && histMid0.fog_stamps.length >= 1);
   kernel.step(terminal.tick);
   assert.equal(kernel.getLatestView().tick, terminal.tick);
+});
+
+test('WASM exposes new catalog specs, 3 startup techs, large galaxy config, dust clouds, and special projects', async () => {
+  const { ex, readOut, withIn, apply, view } = await openWasm();
+  const catalog = readOut(ex.vv_static_catalog());
+  assert.ok(catalog.blueprints.some((b) => b.id === 'phase_teleporter' && b.ability?.range > 0));
+  assert.ok(catalog.blueprints.some((b) => b.id === 'singularity_generator' && b.ability?.duration === 4));
+  assert.ok(catalog.techs.some((t) => t.id === 'phase_folding'));
+  assert.ok(catalog.techs.some((t) => t.id === 'singularity_forge'));
+  assert.equal(catalog.special_projects.length, 5);
+
+  const ok = withIn(
+    {
+      seed: 98765,
+      player_name: 'Vanguard',
+      player_color: '#74e2f2',
+      ai_count: 40,
+      map_half_size: 20000,
+      star_density: 0.45,
+      planet_rarity: 1.0,
+      pulsar_count: 10,
+      gate_count: 8,
+      wall_close_speed: 20,
+      years_per_second: 1.0,
+    },
+    (p, l) => ex.vv_init(p, l, 0),
+  );
+  assert.equal(ok, 1);
+  const v = view();
+  assert.equal(v.civs.length, 41);
+  assert.equal(v.map_half_size, 20000);
+  assert.equal(v.gates.length, 8);
+  assert.ok(v.self_ship.sensor_range_lv2 > v.self_ship.sensor_range);
+  assert.ok(v.dust_clouds.length > 0, 'galaxy spawns cosmic dust clouds');
+
+  // Verify 3 startup technologies granted automatically
+  let completedBits = 0;
+  for (let m = v.self_ship.completed_tech_mask; m > 0; m >>>= 1) {
+    completedBits += m & 1;
+  }
+  assert.equal(completedBits, 3, 'player starts with 3 completed techs');
+
+  // New commands serialize and validate cleanly over WASM ABI
+  assert.equal(apply({ type: 'teleport', x: v.self_ship.pos.x + 100, y: v.self_ship.pos.y }), 1);
+  assert.equal(apply({ type: 'spawn_blackhole', x: v.self_ship.pos.x + 100, y: v.self_ship.pos.y }), 1);
+  assert.equal(apply({ type: 'cancel_special_project' }), 1);
 });

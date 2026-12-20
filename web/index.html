@@ -8,7 +8,136 @@
     <link rel="icon" type="image/svg+xml" href="./vector-void.svg" />
     <link rel="stylesheet" href="./src/style.css" />
   </head>
-  <body>
+  <body data-screen="front">
+    <div id="front-shell">
+      <div id="front-title"></div>
+      <div id="game-lobby" hidden></div>
+
+      <form class="front-page local-config-page" id="game-config" novalidate hidden>
+        <header class="front-page-header">
+          <div class="front-header-left">
+            <button class="btn-secondary icon-inline-btn" id="cfg-cancel" type="button">
+              <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span data-i18n="kernel.cancel">Back</span>
+            </button>
+            <div class="front-title-stack">
+              <h2 id="config-heading" data-i18n="kernel.mode_local">Single player</h2>
+              <p class="front-subtitle" data-i18n="kernel.section_galaxy">Galaxy &amp; time rules</p>
+            </div>
+          </div>
+          <div class="front-header-right">
+            <button class="btn-secondary" id="cfg-reset" type="button" data-i18n="kernel.reset_defaults">Defaults</button>
+            <button class="btn-primary" id="cfg-launch" type="submit" data-i18n="kernel.launch">Launch match</button>
+          </div>
+        </header>
+
+        <div class="local-config-grid form-grid">
+          <section class="front-card">
+            <div class="front-card-head">
+              <h3 data-i18n="kernel.civ_name">Civilization name</h3>
+            </div>
+
+            <div class="lobby-identity-row">
+              <label class="field">
+                <span data-i18n="kernel.civ_name">Civilization name</span>
+                <input id="cfg-name" type="text" value="Vanguard" maxlength="24" />
+              </label>
+              <label class="field field-color-sm">
+                <span data-i18n="kernel.civ_color">Hull theme</span>
+                <input id="cfg-color" type="color" value="#74e2f2" />
+              </label>
+            </div>
+
+            <div class="field-row-2">
+              <label class="field">
+                <span id="cfg-ai-label" data-i18n="kernel.ai_count">AI civilizations</span>
+                <input id="cfg-ai" type="number" min="1" max="40" value="12" required />
+              </label>
+              <label class="field">
+                <span class="field-head">
+                  <span data-i18n="kernel.seed">Galaxy seed</span>
+                  <button class="link-mini-btn" id="cfg-random-seed" type="button" data-i18n="lobby.randomize_seed">Random</button>
+                </span>
+                <input id="cfg-seed" type="number" min="1" max="9999999" value="42071" />
+              </label>
+            </div>
+
+            <label class="field field-check" id="cfg-spectator-row">
+              <input id="cfg-spectator" type="checkbox" />
+              <span class="check-copy">
+                <span class="check-title" data-i18n="kernel.spectator">Spectate (no ship)</span>
+                <small data-i18n="kernel.spectator_hint">Join as an observer — watch the whole galaxy or any civilization. Ship commands stay disabled.</small>
+              </span>
+            </label>
+          </section>
+
+          <section class="front-card">
+            <div class="front-card-head">
+              <h3 data-i18n="kernel.section_galaxy">Galaxy &amp; time rules</h3>
+            </div>
+
+            <div class="field-row-2">
+              <label class="field">
+                <span class="field-head">
+                  <span data-i18n="kernel.map_size">Map radius (km)</span>
+                  <strong class="mono-val" id="cfg-map-size-val">5600 km</strong>
+                </span>
+                <input class="range-input" id="cfg-map-size" type="range" min="3200" max="24000" step="400" value="5600" />
+              </label>
+              <label class="field">
+                <span class="field-head">
+                  <span data-i18n="kernel.years_per_sec">Game speed (yr/s)</span>
+                  <strong class="mono-val" id="cfg-yps-val">0.5 yr/s</strong>
+                </span>
+                <input id="cfg-yps" type="number" min="0.1" max="12" step="0.05" value="0.5" />
+              </label>
+            </div>
+
+            <div class="field-row-2">
+              <label class="field">
+                <span class="field-head">
+                  <span data-i18n="kernel.star_density">Star density</span>
+                  <strong class="mono-val" id="cfg-star-density-val">1.0×</strong>
+                </span>
+                <input class="range-input" id="cfg-star-density" type="range" min="0.25" max="2.5" step="0.05" value="1.0" />
+              </label>
+              <label class="field">
+                <span class="field-head">
+                  <span data-i18n="kernel.planet_rarity">Planet rarity</span>
+                  <strong class="mono-val" id="cfg-planet-rarity-val">1.0×</strong>
+                </span>
+                <input class="range-input" id="cfg-planet-rarity" type="range" min="0.4" max="3.0" step="0.1" value="1.0" />
+              </label>
+            </div>
+
+            <div class="field-row-3">
+              <label class="field">
+                <span data-i18n="kernel.pulsar_count">Rare pulsars</span>
+                <input id="cfg-pulsars" type="number" min="0" max="16" step="1" value="3" />
+              </label>
+              <label class="field">
+                <span data-i18n="kernel.gate_count">Warp gates</span>
+                <input id="cfg-gates" type="number" min="1" max="12" step="1" value="1" />
+              </label>
+              <label class="field">
+                <span data-i18n="kernel.wall_speed">Wall speed (km/s)</span>
+                <input id="cfg-wall-speed" type="number" min="0" max="50" step="0.5" value="8.5" />
+              </label>
+            </div>
+
+            <label class="field">
+              <span class="field-head">
+                <span data-i18n="kernel.research_progress_multiplier">Research progress multiplier</span>
+                <strong class="mono-val" id="cfg-research-mult-val">1.0×</strong>
+              </span>
+              <input class="range-input" id="cfg-research-progress-multiplier" type="range" min="0.1" max="10" step="0.1" value="1" />
+            </label>
+          </section>
+        </div>
+        <p class="form-error" id="cfg-error" role="alert" hidden></p>
+      </form>
+    </div>
+
     <header class="top-ribbon" aria-label="Empire status and resources">
       <div class="ribbon-brand">
         <img src="./vector-void.svg" alt="" width="26" height="26" />
@@ -73,7 +202,7 @@
         <div class="clock-cluster" id="match-status-pill" data-phase="running" title="Match clock">
           <span class="status-lamp"></span>
           <span class="clock-text" id="match-clock">0.0 yr</span>
-          <button class="clock-speed-btn" id="speed-btn" type="button" title="Game speed (1×) · [ / ]" aria-label="Game speed">1×</button>
+          <button class="clock-speed-btn" id="speed-btn" type="button" title="Game speed (1×) · F / [ / ]" aria-label="Game speed">1×</button>
           <button class="clock-pause-btn" id="pause-btn" type="button" title="Pause (Space)" aria-label="Pause" disabled>
             <span id="pause-icon-slot" data-ti="player-pause" data-ti-size="13"></span>
           </button>
@@ -82,7 +211,7 @@
         <button class="pill-button icon-pill-btn guide-btn" id="guide-btn" type="button" data-i18n-title="guide.button" title="Field guide (H)" aria-label="Field guide">
           <span data-ti="help-circle" data-ti-size="14"></span>
         </button>
-        <button class="pill-button icon-pill-btn" id="kernel-btn" type="button" title="Session setup">
+        <button class="pill-button icon-pill-btn" id="kernel-btn" type="button" title="Game menu (Esc)">
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 3h14M1 8h14M1 13h14" stroke="currentColor" stroke-width="2"/></svg>
           <span class="pill-btn-text" data-i18n="menu.label">Menu</span>
         </button>
@@ -127,9 +256,6 @@
           </button>
 
           <div class="chart-tools">
-            <button class="icon-button" id="mine-btn" type="button" aria-keyshortcuts="M" hidden disabled>
-              <span data-ti="bomb" data-ti-size="16"></span>
-            </button>
             <button class="icon-button" id="vectors-btn" type="button" aria-pressed="false" data-i18n-title="action.vectors" title="Acceleration vectors (V)" aria-label="Acceleration vectors">
               <span data-ti="direction-arrows" data-ti-size="16"></span>
             </button>
@@ -162,6 +288,9 @@
 
         <aside class="context-inspector" id="context-inspector" hidden></aside>
 
+        <div class="ability-target-banner" id="ability-target-banner" hidden></div>
+        <div class="ability-bar" id="ability-bar" role="toolbar" aria-label="Active abilities" hidden></div>
+
         <div id="inspector-strip" hidden></div>
 
         <div class="chart-footer">
@@ -186,6 +315,7 @@
             <div class="modal-actions end-actions">
               <button class="btn-secondary btn-quiet" id="save-recording-btn" type="button" data-i18n="end.save_recording" hidden>Save recording</button>
               <button class="btn-secondary" id="inspect-btn" type="button" data-i18n="end.spectate" hidden>Spectate galaxy</button>
+              <button class="btn-primary" id="return-room-btn" type="button" data-i18n="lobby.return_to_room" hidden>Return to room</button>
               <button class="btn-secondary" id="play-again-btn" type="button" data-i18n="end.play_again" disabled>Play again</button>
               <button class="btn-primary" id="replay-btn" type="button" data-i18n="end.watch_replay" hidden>Watch replay</button>
             </div>
@@ -224,111 +354,9 @@
 
     <dialog id="session-modal">
       <div id="game-menu"></div>
-      <div id="game-lobby" hidden></div>
-      <form class="modal-card session-card" id="game-config" novalidate hidden>
-        <h2 id="config-heading"></h2>
-        <div class="form-grid">
-          <label class="field" id="cfg-room-title" hidden>
-            <span data-i18n="lobby.room_name">Room name</span>
-            <input id="cfg-room-name" type="text" maxlength="80" required />
-          </label>
-
-          <label class="field field-check" id="cfg-spectator-row">
-            <input id="cfg-spectator" type="checkbox" />
-            <span class="check-copy">
-              <span class="check-title" data-i18n="kernel.spectator">Spectate (no ship)</span>
-              <small data-i18n="kernel.spectator_hint">Join as an observer — watch the whole galaxy or any civilization. Ship commands stay disabled.</small>
-            </span>
-          </label>
-
-
-          <label class="field">
-            <span data-i18n="kernel.civ_name">Civilization name</span>
-            <input id="cfg-name" type="text" value="Vanguard" maxlength="24" />
-          </label>
-          <div class="field-row">
-            <label class="field">
-              <span data-i18n="kernel.civ_color">Hull theme</span>
-              <input id="cfg-color" type="color" value="#74e2f2" />
-            </label>
-            <label class="field">
-              <span id="cfg-ai-label">AI civilizations</span>
-              <input id="cfg-ai" type="number" min="1" max="30" value="12" required />
-            </label>
-            <label class="field">
-              <span data-i18n="kernel.seed">Galaxy seed</span>
-              <input id="cfg-seed" type="number" min="1" max="9999999" value="42071" />
-            </label>
-          </div>
-
-          <p id="cfg-capacity-hint" data-i18n="lobby.capacity_hint" hidden>AI flies any unclaimed pilot slots.</p>
-          <div class="form-section-head" data-i18n="kernel.section_galaxy">Galaxy &amp; time rules</div>
-
-          <div class="field-row-2">
-            <label class="field">
-              <span class="field-head">
-                <span data-i18n="kernel.map_size">Map radius (km)</span>
-                <strong class="mono-val" id="cfg-map-size-val">5600 km</strong>
-              </span>
-              <input class="range-input" id="cfg-map-size" type="range" min="3200" max="12000" step="400" value="5600" />
-            </label>
-            <label class="field">
-              <span class="field-head">
-                <span data-i18n="kernel.years_per_sec">Game speed (yr/s)</span>
-                <strong class="mono-val" id="cfg-yps-val">0.5 yr/s</strong>
-              </span>
-              <input id="cfg-yps" type="number" min="0.1" max="8" step="0.01" value="0.5" />
-            </label>
-          </div>
-
-          <div class="field-row-2">
-            <label class="field">
-              <span class="field-head">
-                <span data-i18n="kernel.star_density">Star density</span>
-                <strong class="mono-val" id="cfg-star-density-val">1.0×</strong>
-              </span>
-              <input class="range-input" id="cfg-star-density" type="range" min="0.4" max="2.5" step="0.1" value="1.0" />
-            </label>
-            <label class="field">
-              <span class="field-head">
-                <span data-i18n="kernel.planet_rarity">Planet rarity</span>
-                <strong class="mono-val" id="cfg-planet-rarity-val">1.0×</strong>
-              </span>
-              <input class="range-input" id="cfg-planet-rarity" type="range" min="0.4" max="2.5" step="0.1" value="1.0" />
-            </label>
-          </div>
-
-          <div class="field-row-3">
-            <label class="field">
-              <span data-i18n="kernel.pulsar_count">Rare pulsars</span>
-              <input id="cfg-pulsars" type="number" min="0" max="8" step="1" value="3" />
-            </label>
-            <label class="field">
-              <span data-i18n="kernel.gate_count">Warp gates</span>
-              <input id="cfg-gates" type="number" min="1" max="8" step="1" value="1" />
-            </label>
-            <label class="field">
-              <span data-i18n="kernel.wall_speed">Wall speed (km/s)</span>
-              <input id="cfg-wall-speed" type="number" min="0" max="30" step="0.5" value="8.5" />
-            </label>
-          </div>
-          <label class="field">
-            <span data-i18n="kernel.research_progress_multiplier">Research progress multiplier</span>
-            <input id="cfg-research-progress-multiplier" type="number" min="0.1" max="10" step="0.1" value="1" />
-          </label>
-
-        </div>
-        <p class="form-error" id="cfg-error" role="alert" hidden></p>
-        <div class="modal-actions modal-actions-split">
-          <button class="btn-secondary" id="cfg-reset" type="button" data-i18n="kernel.reset_defaults">Defaults</button>
-          <div class="modal-actions-right">
-            <button class="btn-secondary" id="cfg-cancel" type="button" data-i18n="kernel.cancel">Close</button>
-            <button class="btn-primary" id="cfg-launch" type="submit">Launch match</button>
-          </div>
-        </div>
-      </form>
-      <input id="cfg-recording" type="file" accept=".vvrec,.json,application/json" hidden />
     </dialog>
+
+    <input id="cfg-recording" type="file" accept=".vvrec,.json,application/json" hidden />
 
     <script type="module" src="./src/main.ts"></script>
   </body>

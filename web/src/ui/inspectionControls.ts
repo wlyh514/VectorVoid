@@ -21,7 +21,12 @@ export interface InspectionControls {
    * target (null = player's own ship). `replay` is null while watching a live
    * match, non-null during replay playback. Un-hides the strip.
    */
-  update(view: PlayerView, target: InspectTarget | null, replay: ReplayStripState | null): void;
+  update(
+    view: PlayerView,
+    target: InspectTarget | null,
+    replay: ReplayStripState | null,
+    showReturnToRoom?: boolean,
+  ): void;
   /** Hide the whole strip (player POV on a live match, or between sessions). */
   hide(): void;
 }
@@ -57,6 +62,7 @@ export function createInspectionControls(
   onSeek: (tick: number) => void,
   onToggle: () => void,
   host?: HTMLElement,
+  onReturnToRoom?: () => void,
 ): InspectionControls {
   const mount =
     host ??
@@ -81,6 +87,10 @@ export function createInspectionControls(
         <span class="strip-end mono-val"></span>
         <button class="strip-toggle" type="button"></button>
       </div>
+      <button class="strip-return-room" type="button" hidden>
+        ${ti('server', { size: 13 })}
+        <span class="strip-return-room-label"></span>
+      </button>
     </div>
   `;
   mount.appendChild(strip);
@@ -95,6 +105,8 @@ export function createInspectionControls(
   const slider = strip.querySelector<HTMLInputElement>('.strip-slider')!;
   const endEl = strip.querySelector<HTMLElement>('.strip-end')!;
   const toggleBtn = strip.querySelector<HTMLButtonElement>('.strip-toggle')!;
+  const returnRoomBtn = strip.querySelector<HTMLButtonElement>('.strip-return-room')!;
+  const returnRoomLabel = strip.querySelector<HTMLElement>('.strip-return-room-label')!;
 
   let optionKeys: string[] = [];
   let lastAnchorName: string | null = null;
@@ -141,6 +153,9 @@ export function createInspectionControls(
 
   toggleBtn.addEventListener('click', () => {
     onToggle();
+  });
+  returnRoomBtn.addEventListener('click', () => {
+    onReturnToRoom?.();
   });
 
   function syncOptions(view: PlayerView): void {
@@ -192,9 +207,10 @@ export function createInspectionControls(
   }
 
   return {
-    update(view, target, replay) {
+    update(view, target, replay, showReturnToRoom = false) {
       mount.hidden = false;
       syncOptions(view);
+      returnRoomBtn.hidden = !showReturnToRoom || !onReturnToRoom;
 
       const selfCivId = view.civs.find((c) => c.is_self)?.id ?? view.self_ship.id;
       const value = target === null ? String(selfCivId) : target === 'map' ? 'map' : String(target);
@@ -231,6 +247,7 @@ export function createInspectionControls(
         povSelect.setAttribute('aria-label', t('inspect.pov_label'));
         bar.setAttribute('aria-label', t('inspect.strip_label'));
         slider.setAttribute('aria-label', t('inspect.replay_position'));
+        returnRoomLabel.textContent = t('lobby.return_to_room');
       }
 
       replayGroup.hidden = replay === null;

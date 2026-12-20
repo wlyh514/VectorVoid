@@ -112,11 +112,32 @@ function renderChartStory(args: ChartStoryArgs): HTMLElement {
       chart.zoomBy(args.zoomScale);
     }
 
-    renderContextInspector(inspector, selection, view, MOCK_CATALOG);
+    const syncInspector = () => {
+      renderContextInspector(inspector, selection, view, MOCK_CATALOG);
+      if (selection.kind !== 'none' && frame.clientWidth > 720) {
+        const anchor = chart.getSelectionScreenAnchor(selection, view);
+        if (anchor) {
+          inspector.classList.add('is-anchored');
+          const boxW = inspector.offsetWidth || 320;
+          const boxH = inspector.offsetHeight || 160;
+          const left = Math.max(14, Math.min(frame.clientWidth - boxW - 14, anchor.x - boxW / 2));
+          const top = Math.max(14, Math.min(frame.clientHeight - boxH - 14, anchor.y + anchor.radius + 16));
+          inspector.style.left = `${Math.round(left)}px`;
+          inspector.style.top = `${Math.round(top)}px`;
+          inspector.style.setProperty('--caret-x', `${Math.round(Math.max(20, Math.min(boxW - 20, anchor.x - left)))}px`);
+          return;
+        }
+      }
+      inspector.classList.remove('is-anchored');
+      inspector.style.left = '';
+      inspector.style.top = '';
+    };
+
+    syncInspector();
 
     canvas.addEventListener('click', (e) => {
       selection = chart.hitTest(e.clientX, e.clientY, view);
-      renderContextInspector(inspector, selection, view, MOCK_CATALOG);
+      syncInspector();
     });
     canvas.addEventListener(
       'wheel',
@@ -137,6 +158,18 @@ function renderChartStory(args: ChartStoryArgs): HTMLElement {
         catalog: MOCK_CATALOG,
         showTraces: args.showTraces,
       });
+      if (selection.kind !== 'none' && frame.clientWidth > 720) {
+        const anchor = chart.getSelectionScreenAnchor(selection, view);
+        if (anchor) {
+          const boxW = inspector.offsetWidth || 320;
+          const boxH = inspector.offsetHeight || 160;
+          const left = Math.max(14, Math.min(frame.clientWidth - boxW - 14, anchor.x - boxW / 2));
+          const top = Math.max(14, Math.min(frame.clientHeight - boxH - 14, anchor.y + anchor.radius + 16));
+          inspector.style.left = `${Math.round(left)}px`;
+          inspector.style.top = `${Math.round(top)}px`;
+          inspector.style.setProperty('--caret-x', `${Math.round(Math.max(20, Math.min(boxW - 20, anchor.x - left)))}px`);
+        }
+      }
       rafId = requestAnimationFrame(tick);
     };
     tick();
@@ -192,4 +225,8 @@ export const FogOfWarZones: Story = {
 
 export const MovementTracesOverlay: Story = {
   args: { overview: false, zoomScale: 0.85, showVectors: false, showTraces: true, selectedKind: 'none' },
+};
+
+export const SpecialProjectAndSingularity: Story = {
+  args: { overview: false, zoomScale: 0.72, showVectors: false, showTraces: false, selectedKind: 'planet' },
 };

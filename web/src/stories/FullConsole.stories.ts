@@ -17,7 +17,8 @@ import {
 import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
 import { createWindowManager } from '../ui/windowManager.ts';
 import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
-import { updateMineButton } from '../mine.ts';
+import { computeActiveAbilities } from '../abilities.ts';
+import { formatDurationYears } from '../ui/timeFormat.ts';
 
 interface ConsoleStoryArgs {
   initialWindow: WindowId | 'none';
@@ -162,7 +163,6 @@ const meta: Meta<ConsoleStoryArgs> = {
               </div>
             </div>
             <div class="chart-tools">
-              <button class="icon-button" type="button" data-role="mine" aria-keyshortcuts="M">${ti('bomb', { size: 16 })}</button>
               <button class="icon-button" type="button" aria-pressed="${args.showVectors}" data-role="vectors">${ti('direction-arrows', { size: 16 })}</button>
               <button class="icon-button" type="button" aria-pressed="${args.showTraces}" data-role="traces">${ti('arrow-guide', { size: 16 })}</button>
               <button class="icon-button" type="button" data-role="snap">${ti('navigation', { size: 16 })}</button>
@@ -175,6 +175,8 @@ const meta: Meta<ConsoleStoryArgs> = {
           </div>
 
           <aside class="context-inspector" data-role="inspector"></aside>
+
+          <div class="ability-bar" data-role="ability-bar" ${args.readOnly ? 'hidden' : ''}></div>
 
           <div id="inspector-strip" data-role="inspector-strip" hidden></div>
 
@@ -295,7 +297,29 @@ const meta: Meta<ConsoleStoryArgs> = {
       );
       controls.update(view, 'map', null);
     }
-    updateMineButton(root.querySelector<HTMLButtonElement>('[data-role="mine"]')!, s, MOCK_CATALOG, args.readOnly);
+    const abilityBarEl = root.querySelector<HTMLElement>('[data-role="ability-bar"]')!;
+    if (!args.readOnly) {
+      const abilities = computeActiveAbilities(s, MOCK_CATALOG).filter((a) => a.status !== 'missing');
+      abilityBarEl.innerHTML = abilities
+        .map((ab) => {
+          const icon = ab.kind === 'teleport' ? 'sparkles' : ab.kind === 'blackhole' ? 'atom-2' : 'bomb';
+          const accent = ab.kind === 'teleport' ? '#c084fc' : ab.kind === 'blackhole' ? '#f472b6' : '#f28c6d';
+          const label = t(ab.kind === 'teleport' ? 'ability.teleport' : ab.kind === 'blackhole' ? 'ability.blackhole' : 'ability.mine');
+          const statusHtml =
+            ab.status === 'ready'
+              ? `<span class="is-ready">${t('ability.ready')}</span>`
+              : ab.status === 'cooldown'
+                ? `<span>${formatDurationYears(ab.cooldownRemaining)}</span>`
+                : `<span class="is-warn">${t('ability.no_fuel', { fuel: Math.round(ab.fuelCost) })}</span>`;
+          return `<button type="button" class="ability-btn" style="--ab-accent:${accent}" ${ab.status === 'ready' ? '' : 'disabled'}>
+            <span class="ability-btn-icon">${ti(icon, { size: 17, color: ab.status === 'ready' ? accent : '#68809b' })}</span>
+            <span class="ability-btn-head"><span class="ability-btn-name">${label}</span><kbd>${ab.hotkey}</kbd></span>
+            <span class="ability-btn-meta">${statusHtml}<span>${Math.round(ab.fuelCost)}F</span>${ab.range > 0 ? `<span>${Math.round(ab.range)}km</span>` : ''}</span>
+            <span class="ability-btn-cd"><span style="width:${ab.status === 'ready' ? 100 : 35}%"></span></span>
+          </button>`;
+        })
+        .join('');
+    }
     refresh();
     renderContextInspector(inspector, selection, view, MOCK_CATALOG);
 

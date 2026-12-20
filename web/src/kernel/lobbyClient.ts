@@ -8,17 +8,23 @@ export interface RoomSummary {
   readonly started: boolean;
 }
 
+export interface RoomMember {
+  readonly id: string;
+  readonly name: string;
+  readonly ready: boolean;
+  readonly spectator: boolean;
+  readonly in_game: boolean;
+}
+
 export interface LobbyRoom {
   readonly id: string;
   readonly name: string;
   readonly self: string;
   readonly host: string;
-  readonly members: readonly {
-    readonly id: string;
-    readonly name: string;
-    readonly ready: boolean;
-    readonly spectator: boolean;
-  }[];
+  readonly capacity: number;
+  readonly started: boolean;
+  readonly config: MatchConfig;
+  readonly members: readonly RoomMember[];
 }
 
 export interface LobbyState {
@@ -26,20 +32,24 @@ export interface LobbyState {
   readonly rooms: readonly RoomSummary[];
   readonly room: LobbyRoom | null;
   readonly pending: boolean;
-  readonly error: { readonly kind: 'invalid-url' | 'disconnected' | 'room-closed' }
-    | { readonly kind: 'server'; readonly message: string } | null;
+  readonly error:
+    | { readonly kind: 'invalid-url' | 'disconnected' | 'room-closed' }
+    | { readonly kind: 'server'; readonly message: string }
+    | null;
 }
 
 type LobbyMessage =
-  | { type: 'list' | 'start' | 'leave' }
-  | { type: 'create'; name: string; player: string; capacity: number; config: MatchConfig }
+  | { type: 'list' | 'start' | 'leave' | 'return_to_room' | 'spectate_match' }
+  | { type: 'create'; name: string; player: string; config?: MatchConfig }
   | { type: 'join'; id: string; player: string; spectator: boolean }
+  | { type: 'update_config'; config: MatchConfig }
+  | { type: 'set_role'; spectator: boolean }
   | { type: 'ready'; ready: boolean };
 
 type LobbyResponse =
   | { type: 'rooms'; rooms: RoomSummary[] }
   | (LobbyRoom & { type: 'room' })
-  | { type: 'started'; ticket: string }
+  | { type: 'started'; ticket: string; spectator?: boolean }
   | { type: 'error'; message: string };
 
 export interface RoomAdmission {
@@ -48,7 +58,13 @@ export interface RoomAdmission {
   readonly spectator: boolean;
 }
 
-const OFFLINE: LobbyState = { connection: 'offline', rooms: [], room: null, pending: false, error: null };
+const OFFLINE: LobbyState = {
+  connection: 'offline',
+  rooms: [],
+  room: null,
+  pending: false,
+  error: null,
+};
 const CONNECTION_TIMEOUT_MS = 6000;
 
 interface WebSocketEndpoints {
@@ -69,9 +85,10 @@ function websocketEndpoints(raw: string): WebSocketEndpoints {
 
 export class LobbyClient {
   private socket: WebSocket | null = null;
+  private endpoints: WebSocketEndpoints | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private current = OFFLINE;
-  private config: MatchConfig | null = null;
+  private playerColor = '#74e2f2';
 
   constructor(
     private readonly onChange: (state: LobbyState) => void,
@@ -80,6 +97,10 @@ export class LobbyClient {
 
   get state(): LobbyState {
     return this.current;
+  }
+
+  setPlayerColor(color: string): void {
+    this.playerColor = color;
   }
 
   private update(patch: Partial<LobbyState>): void {
@@ -99,6 +120,7 @@ export class LobbyClient {
       return;
     }
     this.socket = socket;
+    this.endpoints = endpoints;
     this.update({ connection: 'connecting' });
     const fail = () => {
       if (this.socket !== socket) return;
@@ -124,7 +146,6 @@ export class LobbyClient {
           clearTimeout(this.timer);
           const room = this.current.room;
           if (room && !response.rooms.some(({ id }) => id === room.id)) {
-            this.config = null;
             this.update({ room: null, rooms: response.rooms, error: { kind: 'room-closed' } });
           } else {
             this.update({ connection: 'online', rooms: response.rooms });
@@ -132,20 +153,28 @@ export class LobbyClient {
           break;
         }
         case 'room':
-          if (this.config) this.update({ room: response, pending: false, error: null });
+          this.update({ room: response, pending: false, error: null });
           break;
         case 'started': {
           const room = this.current.room;
           const member = room?.members.find(({ id }) => id === room.self);
-          if (!this.config || !member) return;
-          endpoints.gameplay.searchParams.set('ticket', response.ticket);
-          const admission = { config: this.config, gameplayUrl: endpoints.gameplay.href, spectator: member.spectator };
-          this.disconnect();
-          this.onStart(admission);
+          if (!room || !member || !this.endpoints) return;
+          const url = new URL(this.endpoints.gameplay);
+          url.searchParams.set('ticket', response.ticket);
+          const config: MatchConfig = {
+            ...room.config,
+            player_name: member.name,
+            player_color: this.playerColor,
+          };
+          // Keep the /lobby socket open so the room overlives the match and players can return seamlessly!
+          this.onStart({
+            config,
+            gameplayUrl: url.href,
+            spectator: response.spectator ?? member.spectator,
+          });
           break;
         }
         case 'error':
-          if (!this.current.room) this.config = null;
           this.update({ pending: false, error: { kind: 'server', message: response.message } });
           break;
       }
@@ -157,7 +186,7 @@ export class LobbyClient {
   disconnect(): void {
     const socket = this.socket;
     this.socket = null;
-    this.config = null;
+    this.endpoints = null;
     clearTimeout(this.timer);
     socket?.close();
     if (this.current !== OFFLINE) {
@@ -166,18 +195,42 @@ export class LobbyClient {
     }
   }
 
-  create(name: string, config: MatchConfig): void {
-    this.enter({ type: 'create', name, player: config.player_name, capacity: config.ai_count + 1, config }, config);
+  create(name: string, player: string, config?: MatchConfig): void {
+    const msg: LobbyMessage = config
+      ? { type: 'create', name, player, config }
+      : { type: 'create', name, player };
+    if (this.current.pending || !this.send(msg)) return;
+    this.update({ pending: true, error: null });
   }
 
-  join(id: string, config: MatchConfig, spectator: boolean): void {
-    this.enter({ type: 'join', id, player: config.player_name, spectator }, config);
+  join(id: string, player: string, spectator: boolean): void {
+    if (this.current.pending || !this.send({ type: 'join', id, player, spectator })) return;
+    this.update({ pending: true, error: null });
+  }
+
+  updateConfig(config: MatchConfig): void {
+    if (!this.current.room) return;
+    this.send({ type: 'update_config', config });
+  }
+
+  setRole(spectator: boolean): void {
+    if (!this.current.room) return;
+    this.send({ type: 'set_role', spectator });
+  }
+
+  returnToRoom(): void {
+    if (!this.current.room) return;
+    this.send({ type: 'return_to_room' });
+  }
+
+  spectateMatch(): void {
+    if (!this.current.room) return;
+    this.send({ type: 'spectate_match' });
   }
 
   leave(): void {
     if (!this.current.room) return;
     this.send({ type: 'leave' });
-    this.config = null;
     this.update({ room: null, error: null });
   }
 
@@ -187,12 +240,6 @@ export class LobbyClient {
 
   start(): void {
     this.send({ type: 'start' });
-  }
-
-  private enter(message: LobbyMessage, config: MatchConfig): void {
-    if (this.current.pending || !this.send(message)) return;
-    this.config = config;
-    this.update({ pending: true, error: null });
   }
 
   private send(message: LobbyMessage): boolean {
