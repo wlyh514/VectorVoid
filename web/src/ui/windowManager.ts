@@ -393,7 +393,7 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
       const target = windows.get(resolvedId);
       if (!target) return;
 
-      if (target.open && opts?.toggle) {
+      if (!layerEl.hidden && target.open && opts?.toggle) {
         // If buried behind another open window on desktop, bring to front first; if already focused, close it
         if (!compact && focusedId !== resolvedId) {
           raiseWindow(target);
@@ -404,6 +404,7 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
         return;
       }
 
+      layerEl.hidden = false;
       // On compact screens keep single sheet; on desktop replace unpinned windows cleanly
       // so routine dock tab switching never piles overlapping windows across the star chart.
       if (compact) {
@@ -470,6 +471,7 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
     },
 
     renderOpenWindows(view, catalog, uiState) {
+      if (layerEl.hidden) return;
       const readOnly = uiState.readOnly === true;
       for (const win of windows.values()) {
         if (!win.open) continue;
@@ -488,15 +490,9 @@ export function createWindowManager(options: WindowManagerOptions): WindowManage
         const btn = dockButtons.get(id);
         const pip = btn?.querySelector<HTMLElement>('.dock-pip');
         if (!pip) return;
-        if (!text) {
-          pip.hidden = true;
-          pip.textContent = '';
-          pip.dataset['tone'] = '';
-        } else {
-          pip.hidden = false;
-          pip.textContent = text;
-          pip.dataset['tone'] = tone;
-        }
+        if (pip.hidden !== !text) pip.hidden = !text;
+        if (text && pip.textContent !== text) pip.textContent = text;
+        if (text && pip.dataset['tone'] !== tone) pip.dataset['tone'] = tone;
       };
 
       if (s.biomass_depleted || s.resources.fuel < s.caps.fuel * 0.16) {

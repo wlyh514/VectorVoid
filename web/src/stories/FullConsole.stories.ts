@@ -16,12 +16,13 @@ import {
 } from '../ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
 import { createWindowManager } from '../ui/windowManager.ts';
-import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
+import { createMockPlayerView, MOCK_CATALOG, PANEL_WORKSPACE } from './fixtures.ts';
 import { computeActiveAbilities } from '../abilities.ts';
 import { formatDurationYears } from '../ui/timeFormat.ts';
 
 interface ConsoleStoryArgs {
   initialWindow: WindowId | 'none';
+  panelsHidden: boolean;
   secondaryWindow: WindowId | 'none';
   galaxyOverview: boolean;
   showVectors: boolean;
@@ -49,6 +50,7 @@ const meta: Meta<ConsoleStoryArgs> = {
     readOnly: { control: 'boolean' },
   },
   args: {
+    panelsHidden: false,
     initialWindow: 'resources',
     secondaryWindow: 'none',
     galaxyOverview: false,
@@ -110,7 +112,7 @@ const meta: Meta<ConsoleStoryArgs> = {
             <span class="res-chip-cap">/${Math.round(s.max_population)}</span>
             <span class="res-chip-bar"><span style="width:${Math.round((s.population / Math.max(1, s.max_population)) * 100)}%"></span></span>
           </button>
-          <button class="res-chip res-sci" type="button" data-win-open="tech" title="${t('dock.tech')}">
+          <button aria-keyshortcuts="3" class="res-chip res-sci" type="button" data-win-open="tech" title="${t('dock.tech')}">
             ${ti('microscope', { size: 14 })}
             <span class="res-chip-val">+${s.rates.research_rate.toFixed(1)}${t('time.per_year')}</span>
           </button>
@@ -126,10 +128,10 @@ const meta: Meta<ConsoleStoryArgs> = {
           <div class="clock-cluster" data-phase="running">
             <span class="status-lamp"></span>
             <span class="clock-text">188.0 yr</span>
-            <button class="clock-speed-btn" type="button" title="${t('status.sim_speed', { speed: 1 })}">1×</button>
-            <button class="clock-pause-btn" type="button" title="${t('action.pause')}">${ti('player-pause', { size: 13 })}</button>
+            <button aria-keyshortcuts="F" class="clock-speed-btn" type="button" title="${t('status.sim_speed', { speed: 1 })}">1×</button>
+            <button aria-keyshortcuts="Space" class="clock-pause-btn" type="button" title="${t('action.pause')}">${ti('player-pause', { size: 13 })}</button>
           </div>
-          <button class="pill-button icon-pill-btn guide-btn" type="button" title="${t('guide.button')}">${ti('help-circle', { size: 14 })}</button>
+          <button aria-keyshortcuts="H" class="pill-button icon-pill-btn guide-btn" type="button" title="${t('guide.button')}">${ti('help-circle', { size: 14 })}</button>
           <button class="pill-button icon-pill-btn" type="button">${ti('server', { size: 14 })}<span class="pill-btn-text">${t('kernel.local')}</span></button>
           <button class="pill-button icon-pill-btn" type="button">${ti('message-language', { size: 14 })}<span>EN</span></button>
         </div>
@@ -143,6 +145,7 @@ const meta: Meta<ConsoleStoryArgs> = {
           <aside class="command-dock">
             <nav class="dock-nav" data-role="dock-nav"></nav>
             <div class="dock-footer">
+              <button class="icon-button" type="button" aria-keyshortcuts="P" aria-pressed="false" title="${t('action.hide_panels')}">${ti('eye', { size: 16 })}</button>
               <button class="dock-cut-btn" type="button" title="${t('action.cut_thrust')}">
                 ${ti('player-stop', { size: 16 })}
                 <kbd>X</kbd>
@@ -163,13 +166,13 @@ const meta: Meta<ConsoleStoryArgs> = {
               </div>
             </div>
             <div class="chart-tools">
-              <button class="icon-button" type="button" aria-pressed="${args.showVectors}" data-role="vectors">${ti('direction-arrows', { size: 16 })}</button>
-              <button class="icon-button" type="button" aria-pressed="${args.showTraces}" data-role="traces">${ti('arrow-guide', { size: 16 })}</button>
-              <button class="icon-button" type="button" data-role="snap">${ti('navigation', { size: 16 })}</button>
-              <button class="icon-button" type="button" data-role="galaxy">${ti('map', { size: 16 })}</button>
+              <button aria-keyshortcuts="V" class="icon-button" type="button" aria-pressed="${args.showVectors}" data-role="vectors">${ti('direction-arrows', { size: 16 })}</button>
+              <button aria-keyshortcuts="T" class="icon-button" type="button" aria-pressed="${args.showTraces}" data-role="traces">${ti('arrow-guide', { size: 16 })}</button>
+              <button aria-keyshortcuts="C" class="icon-button" type="button" data-role="snap">${ti('navigation', { size: 16 })}</button>
+              <button aria-keyshortcuts="G" class="icon-button" type="button" data-role="galaxy">${ti('map', { size: 16 })}</button>
               <div class="zoom-group">
-                <button class="icon-button" type="button" data-role="zin">${ti('circle-plus', { size: 16 })}</button>
-                <button class="icon-button" type="button" data-role="zout">${ti('circle-minus', { size: 16 })}</button>
+                <button aria-keyshortcuts="+" class="icon-button" type="button" data-role="zin">${ti('circle-plus', { size: 16 })}</button>
+                <button aria-keyshortcuts="-" class="icon-button" type="button" data-role="zout">${ti('circle-minus', { size: 16 })}</button>
               </div>
             </div>
           </div>
@@ -203,7 +206,13 @@ const meta: Meta<ConsoleStoryArgs> = {
     const inspector = root.querySelector<HTMLElement>('[data-role="inspector"]')!;
     const canvas = root.querySelector<HTMLCanvasElement>('#chart')!;
 
+    const panelsButton = root.querySelector<HTMLButtonElement>('[aria-keyshortcuts="P"]')!;
+    panelsButton.onclick = () => {
+      windowLayer.hidden = !windowLayer.hidden;
+      refresh();
+    };
     const refresh = () => {
+      panelsButton.setAttribute('aria-pressed', String(windowLayer.hidden));
       winMgr.renderOpenWindows(view, MOCK_CATALOG, uiState);
       winMgr.syncDockBadges(view);
       alertTray.update(view, MOCK_CATALOG);
@@ -287,6 +296,7 @@ const meta: Meta<ConsoleStoryArgs> = {
     if (args.secondaryWindow !== 'none' && args.secondaryWindow !== args.initialWindow) {
       winMgr.open(args.secondaryWindow, { keepOpen: true });
     }
+    windowLayer.hidden = args.panelsHidden;
     if (args.readOnly) {
       const stripMount = root.querySelector<HTMLElement>('[data-role="inspector-strip"]')!;
       const controls = createInspectionControls(
@@ -395,7 +405,11 @@ export const ResourcesWindowOpen: Story = {
 };
 
 export const MultiWindowWorkspace: Story = {
-  args: { initialWindow: 'resources', secondaryWindow: 'ship', galaxyOverview: false, showVectors: false },
+  args: PANEL_WORKSPACE,
+};
+
+export const PanelsHidden: Story = {
+  args: { ...PANEL_WORKSPACE, panelsHidden: true },
 };
 
 export const CleanFullscreenChart: Story = {

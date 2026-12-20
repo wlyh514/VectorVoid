@@ -2079,6 +2079,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     ctx.restore();
   }
 
+  const starFogStates: FogState[] = [];
+
   function draw(
     view: PlayerView,
     selection: ChartSelection,
@@ -2140,9 +2142,6 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       fog.sync(view);
       fog.paintFovIllumination(ctx, view, sx, sy, zoom, width, height);
     }
-
-    // Pre-classify star visibility for this frame (unexplored / explored / fov)
-    const starFogStates: FogState[] = new Array(view.stars.length);
 
     // 1. Stars + orbital rings + coronas (drawn under fog so explored/unexplored dim naturally)
     for (let i = 0; i < view.stars.length; i++) {

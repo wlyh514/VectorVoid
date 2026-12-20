@@ -1277,7 +1277,7 @@ export function renderDrawerPanel(
           <h3>${esc(t('nav.route_stops', { count: ship.route.length }))}</h3>
           ${
             ship.route.length > 0
-              ? `<button type="button" class="icon-chip-btn" data-key="clear-route-btn" data-action="clear-route" title="${esc(t('nav.clear_route'))}" aria-label="${esc(t('nav.clear_route'))}">${ti('trash', { size: 14 })}</button>`
+              ? `<button aria-keyshortcuts="K" type="button" class="icon-chip-btn" data-key="clear-route-btn" data-action="clear-route" title="${esc(t('nav.clear_route'))}" aria-label="${esc(t('nav.clear_route'))}">${ti('trash', { size: 14 })}</button>`
               : ''
           }
         </div>
@@ -1386,7 +1386,7 @@ export function renderDrawerPanel(
 
         <label class="toggle-row">
           <input type="checkbox" data-toggle="auto-engage" ${ship.auto_engage ? 'checked' : ''} />
-          <span>${esc(t('combat.auto_engage'))}</span>
+          <span>${esc(t('combat.auto_engage'))} <kbd class="inline-hotkey">N</kbd></span>
         </label>
 
         <div class="metric-box ${lockedContact ? 'is-target-box' : ''}">

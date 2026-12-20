@@ -118,12 +118,12 @@ export const TopRibbonStates: StoryObj = {
             <div class="clock-cluster" data-phase="${v.phase}">
               <span class="status-lamp"></span>
               <span class="clock-text">${v.clock}</span>
-              <button class="clock-speed-btn ${v.critical ? 'is-slow' : ''}" type="button" ${guest ? `disabled title="${t('kernel.host_only')}"` : ''}>${v.critical ? '0.5×' : '1×'}</button>
-              <button class="clock-pause-btn" type="button" ${guest ? `disabled title="${t('kernel.host_only')}"` : ''}>
+              <button aria-keyshortcuts="F" class="clock-speed-btn ${v.critical ? 'is-slow' : ''}" type="button" ${guest ? `disabled title="${t('kernel.host_only')}"` : ''}>${v.critical ? '0.5×' : '1×'}</button>
+              <button aria-keyshortcuts="Space" class="clock-pause-btn" type="button" ${guest ? `disabled title="${t('kernel.host_only')}"` : ''}>
                 ${ti(v.phase === 'paused' ? 'player-play' : 'player-pause', { size: 13 })}
               </button>
             </div>
-            <button class="pill-button icon-pill-btn guide-btn" type="button" title="${t('guide.button')}">${ti('help-circle', { size: 14 })}</button>
+            <button aria-keyshortcuts="H" class="pill-button icon-pill-btn guide-btn" type="button" title="${t('guide.button')}">${ti('help-circle', { size: 14 })}</button>
             <button class="pill-button icon-pill-btn" type="button">${ti('server', { size: 14 })}<span class="pill-btn-text">${t(guest ? 'kernel.remote' : 'kernel.local')}</span></button>
             <button class="pill-button icon-pill-btn" type="button">${ti('message-language', { size: 14 })}<span>EN</span></button>
           </div>

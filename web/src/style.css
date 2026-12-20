@@ -606,7 +606,33 @@ select:focus-visible {
   border-color: var(--pulsar);
 }
 
+[aria-keyshortcuts] {
+  position: relative;
+}
+
+[aria-keyshortcuts]::after {
+  content: attr(aria-keyshortcuts);
+  position: absolute;
+  bottom: 1px;
+  right: 2px;
+  font: 9px/1 var(--mono);
+  color: #94abc5;
+  pointer-events: none;
+}
+
+[aria-keyshortcuts='Escape']::after { content: 'Esc'; }
+[aria-keyshortcuts='Space']::after { content: '␣'; }
+.clock-cluster [aria-keyshortcuts]::after { bottom: -4px; background: var(--bay); }
+.inline-hotkey { font: 9px var(--mono); color: #94abc5; }
+
+.window-layer[hidden] ~ .context-inspector {
+  display: none;
+}
+
 .dock-footer {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
   padding: 8px 5px;
   border-top: 1px solid var(--line);
 }
@@ -3259,6 +3285,8 @@ body[data-screen='game'] > #front-shell {
     border-radius: 0 0 2px 2px;
   }
 
+  [aria-keyshortcuts]::after,
+  .inline-hotkey,
   .dock-hotkey {
     display: none;
   }

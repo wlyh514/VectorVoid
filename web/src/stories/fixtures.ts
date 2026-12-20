@@ -9,6 +9,8 @@ import type {
 } from '../protocol.ts';
 import type { LobbyRoom, LobbyState } from '../kernel/lobbyClient.ts';
 
+export const PANEL_WORKSPACE = { initialWindow: 'resources', secondaryWindow: 'ship' } as const;
+
 export const MENU_STATES = [
   'title',
   'paused',

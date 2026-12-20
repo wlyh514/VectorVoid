@@ -79,6 +79,7 @@ const chart = createStarChart(canvas);
 
 const dockNav = $<HTMLElement>('dock-nav');
 const windowLayer = $<HTMLElement>('window-layer');
+const panelsButton = $<HTMLButtonElement>('panels-btn');
 const alertTrayEl = $<HTMLElement>('alert-tray');
 const contextInspector = $<HTMLElement>('context-inspector');
 const abilityBar = $<HTMLElement>('ability-bar');
@@ -708,6 +709,7 @@ const winMgr = createWindowManager({
     activePanelPointer = active;
   },
   onLayoutChange: () => {
+    setPanelsHidden(false);
     forceRefreshPanels();
   },
 });
@@ -738,12 +740,13 @@ function updateSpeedButton(): void {
   const speed = currentGameSpeed();
   const canControl = Boolean(latestView && canControlMatch() && (replay || !finished));
   const label = formatSpeedMultiplier(speed);
-  speedButton.hidden = false;
-  speedButton.disabled = !canControl;
-  speedButton.textContent = `${label}×`;
+  if (speedButton.hidden) speedButton.hidden = false;
+  if (speedButton.disabled === canControl) speedButton.disabled = !canControl;
+  setText(speedButton, `${label}×`);
   speedButton.classList.toggle('is-boosted', speed > 1.001);
   speedButton.classList.toggle('is-slow', speed < 0.999);
-  speedButton.title = canControl ? t('status.sim_speed', { speed: label }) : t('kernel.host_only');
+  const title = canControl ? t('status.sim_speed', { speed: label }) : t('kernel.host_only');
+  if (speedButton.title !== title) speedButton.title = title;
 }
 
 function cycleSimSpeed(step: 1 | -1, quickCycle = false): void {
@@ -805,7 +808,7 @@ function renderSessionState(): void {
 }
 
 function refreshInspector(view: PlayerView): void {
-  if (!catalog) return;
+  if (!catalog || windowLayer.hidden) return;
   if (briefingOpen) renderMissionBriefing(contextInspector, view);
   else renderContextInspector(contextInspector, selection, view, catalog);
   setPanelReadOnly(contextInspector, displayedTarget !== null);
@@ -825,6 +828,10 @@ function forceRefreshPanels(): void {
   lastPanelView = latestView;
 }
 
+function setText(el: HTMLElement, value: string): void {
+  if (el.textContent !== value) el.textContent = value;
+}
+
 function updateHud(view: PlayerView): void {
   lastHudView = view;
   lastHudRenderAt = performance.now();
@@ -838,10 +845,10 @@ function updateHud(view: PlayerView): void {
   // Match status & clock cluster
   const statusPill = $('match-status-pill');
   const phase = replay ? (replay.playing ? 'running' : 'paused') : view.match_state.phase;
-  statusPill.dataset['phase'] = phase;
+  if (statusPill.dataset['phase'] !== phase) statusPill.dataset['phase'] = phase;
   const statusText = t(`status.${phase}`);
   statusPill.title = `${statusText} · ${clockLabel} (${t('time.scale_badge', { rate: formatSpeedMultiplier(yps) })})`;
-  $('match-clock').textContent = clockLabel;
+  setText($('match-clock'), clockLabel);
 
   const wallPill = $('wall-pill');
   const wallDist = Math.min(
@@ -857,17 +864,17 @@ function updateHud(view: PlayerView): void {
   } else if (view.walls.shrink_speed > 0 && view.time < WALL_GRACE_SEC) {
     const remSec = Math.max(0, WALL_GRACE_SEC - view.time);
     const remDur = formatDurationYears(remSec);
-    $('wall-readout').textContent = remDur;
+    setText($('wall-readout'), remDur);
     wallPill.title = t('status.wall_countdown', { dur: remDur });
   } else {
-    $('wall-readout').textContent = '—';
+    setText($('wall-readout'), '—');
     wallPill.title = t('status.wall_grace');
   }
   wallPill.classList.toggle('is-alert', wallAlert);
   setIconSlot($('wall-icon'), 'barrier-block', 13, wallAlert ? '#ef6c72' : '#f2b66d');
 
   const aliveCount = view.civs.filter((c) => c.alive && !c.extracted).length;
-  $('civs-readout').textContent = `${aliveCount}/${view.civs.length}`;
+  setText($('civs-readout'), `${aliveCount}/${view.civs.length}`);
   $('civs-pill').title = t('status.civs_alive', {
     alive: aliveCount,
     total: view.civs.length,
@@ -883,9 +890,11 @@ function updateHud(view: PlayerView): void {
   );
   const canControl = canControlMatch() && (!finished || replay !== null);
   const pauseLabel = canControl ? (isPaused ? t('action.resume') : t('action.pause')) : t('kernel.host_only');
-  pauseButton.disabled = !canControl;
-  pauseButton.title = canControl ? `${pauseLabel} (Space)` : pauseLabel;
-  pauseButton.setAttribute('aria-label', pauseLabel);
+  if (pauseButton.disabled === canControl) pauseButton.disabled = !canControl;
+  if (pauseButton.ariaLabel !== pauseLabel) {
+    pauseButton.title = canControl ? `${pauseLabel} (Space)` : pauseLabel;
+    pauseButton.ariaLabel = pauseLabel;
+  }
   playAgainButton.disabled = !finished && !canControl;
   playAgainButton.title = playAgainButton.disabled ? t('kernel.host_only') : '';
 
@@ -893,14 +902,16 @@ function updateHud(view: PlayerView): void {
   let nearestStar = view.stars[0];
   let bestD = Infinity;
   for (const st of view.stars) {
-    const d = Math.hypot(st.pos.x - s.pos.x, st.pos.y - s.pos.y);
+    const dx = st.pos.x - s.pos.x;
+    const dy = st.pos.y - s.pos.y;
+    const d = dx * dx + dy * dy;
     if (d < bestD) {
       bestD = d;
       nearestStar = st;
     }
   }
   if (nearestStar) {
-    $('nearest-star-name').textContent = `${nearestStar.name} (${Math.round(bestD)} km)`;
+    setText($('nearest-star-name'), `${nearestStar.name} (${Math.round(Math.sqrt(bestD))} km)`);
     setIconSlot(
       $('nearest-star-icon'),
       nearestStar.is_pulsar ? 'sparkles' : 'sun',
@@ -925,7 +936,7 @@ function updateHud(view: PlayerView): void {
   }
   if (s.rates.looting_debris !== null) activityParts.push(t('nav.stop_loot'));
   if (s.rates.docking_gate !== null) activityParts.push(t('mission.docking'));
-  $('status-activity').textContent = activityParts.join(' · ');
+  setText($('status-activity'), activityParts.join(' · '));
 
   // Live Mission Objective tracker pill
   if (catalog) {
@@ -961,7 +972,7 @@ function updateHud(view: PlayerView): void {
     } else {
       const chain = ['wideband_sensors', 'ion_injectors', 'ancient_cipher', 'warp_gate_activation'];
       const done = chain.filter(hasTechBit).length;
-      $('objective-text').textContent = t('objective.research_gate', { done });
+      setText($('objective-text'), t('objective.research_gate', { done }));
       objectivePill.dataset['state'] = 'tech';
       objectivePill.title = t('objective.research_gate_hint');
       setIconSlot($('objective-icon'), 'aperture', 14, '#e6b85c');
@@ -971,37 +982,37 @@ function updateHud(view: PlayerView): void {
   // Coordinates & Speed
   const fx = `${s.pos.x >= 0 ? '+' : '-'}${String(Math.round(Math.abs(s.pos.x))).padStart(4, '0')}`;
   const fy = `${s.pos.y >= 0 ? '+' : '-'}${String(Math.round(Math.abs(s.pos.y))).padStart(4, '0')}`;
-  $('coords').textContent = `${fx} / ${fy}`;
+  setText($('coords'), `${fx} / ${fy}`);
 
   const speed = Math.hypot(s.vel.x, s.vel.y);
-  $('tel-speed').textContent = speed.toFixed(0);
+  setText($('tel-speed'), speed.toFixed(0));
   $('bar-power').style.width = `${Math.round(s.engine_power * 100)}%`;
 
   // Top Ribbon Hull + Resource Readouts
-  $('tel-hull').textContent = String(Math.ceil(s.hp));
-  $('tel-hull-max').textContent = `/${Math.round(s.max_hp)}`;
+  setText($('tel-hull'), String(Math.ceil(s.hp)));
+  setText($('tel-hull-max'), `/${Math.round(s.max_hp)}`);
   const hullPct = Math.max(0, Math.min(100, (s.hp / Math.max(1, s.max_hp)) * 100));
   $('bar-hull').style.width = `${hullPct}%`;
   $('bar-hull').parentElement?.classList.toggle('is-low', hullPct < 35);
   setIconSlot($('hull-icon'), 'shield-half', 14, hullPct < 35 ? '#ef6c72' : '#5ce0a0');
 
-  $('tel-fuel').textContent = s.resources.fuel.toFixed(0);
-  $('tel-fuel-cap').textContent = `/${Math.round(s.caps.fuel)}`;
+  setText($('tel-fuel'), s.resources.fuel.toFixed(0));
+  setText($('tel-fuel-cap'), `/${Math.round(s.caps.fuel)}`);
   $('bar-fuel').style.width = `${Math.min(100, (s.resources.fuel / Math.max(1, s.caps.fuel)) * 100)}%`;
   setRate($('rate-fuel'), s.rates.fuel_net);
 
-  $('tel-bio').textContent = s.resources.biomass.toFixed(0);
-  $('tel-bio-cap').textContent = `/${Math.round(s.caps.biomass)}`;
+  setText($('tel-bio'), s.resources.biomass.toFixed(0));
+  setText($('tel-bio-cap'), `/${Math.round(s.caps.biomass)}`);
   $('bar-bio').style.width = `${Math.min(100, (s.resources.biomass / Math.max(1, s.caps.biomass)) * 100)}%`;
   setRate($('rate-bio'), s.rates.biomass_net);
 
-  $('tel-min').textContent = s.resources.mineral.toFixed(0);
-  $('tel-min-cap').textContent = `/${Math.round(s.caps.mineral)}`;
+  setText($('tel-min'), s.resources.mineral.toFixed(0));
+  setText($('tel-min-cap'), `/${Math.round(s.caps.mineral)}`);
   $('bar-min').style.width = `${Math.min(100, (s.resources.mineral / Math.max(1, s.caps.mineral)) * 100)}%`;
   setRate($('rate-min'), s.rates.mineral_net);
 
-  $('tel-pop').textContent = s.population.toFixed(0);
-  $('tel-pop-cap').textContent = `/${Math.round(s.max_population)}`;
+  setText($('tel-pop'), s.population.toFixed(0));
+  setText($('tel-pop-cap'), `/${Math.round(s.max_population)}`);
   $('bar-pop').style.width = `${Math.min(100, (s.population / Math.max(1, s.max_population)) * 100)}%`;
   const popBtn = $('tel-pop').closest('button');
   if (popBtn) {
@@ -1013,7 +1024,7 @@ function updateHud(view: PlayerView): void {
     });
   }
 
-  $('tel-sci').textContent = `+${ratePerYear(s.rates.research_rate).toFixed(1)}${t('time.per_year')}`;
+  setText($('tel-sci'), `+${ratePerYear(s.rates.research_rate).toFixed(1)}${t('time.per_year')}`);
 
   // End-of-match overlay & inspector strip
   const ms = view.match_state;
@@ -1062,7 +1073,7 @@ function updateHud(view: PlayerView): void {
 
 function setRate(el: HTMLElement, valuePerSec: number): void {
   const perYear = ratePerYear(valuePerSec);
-  el.textContent = `${formatSignedPerYear(valuePerSec)}`;
+  setText(el, formatSignedPerYear(valuePerSec));
   el.classList.toggle('pos', perYear > 0.05);
   el.classList.toggle('neg', perYear < -0.05);
 }
@@ -1104,6 +1115,7 @@ function populateConfigForm(cfg: MatchConfig): void {
 }
 
 function clearSession(): void {
+  setPanelsHidden(false);
   unsubSnapshot?.();
   unsubSnapshot = null;
   kernel?.disconnect();
@@ -1384,7 +1396,7 @@ document.querySelectorAll<HTMLButtonElement>('[data-res-open]').forEach((btn) =>
   btn.addEventListener('click', () => {
     const focus = btn.dataset['resOpen'] as ResourceFocus | undefined;
     if (!focus) return;
-    if (winMgr.isOpen('resources') && resourceFocus === focus) {
+    if (!windowLayer.hidden && winMgr.isOpen('resources') && resourceFocus === focus) {
       winMgr.close('resources');
       return;
     }
@@ -1427,6 +1439,17 @@ $('guide-dismiss-btn').addEventListener('click', dismissHelpModal);
 guideModal.addEventListener('click', (e) => {
   if (e.target === guideModal) dismissHelpModal();
 });
+function setPanelsHidden(hidden: boolean): void {
+  windowLayer.hidden = hidden;
+  panelsButton.setAttribute('aria-pressed', String(hidden));
+  chartDirty = true;
+}
+
+panelsButton.addEventListener('click', () => {
+  setPanelsHidden(!windowLayer.hidden);
+  if (!windowLayer.hidden) forceRefreshPanels();
+});
+
 objectivePill.addEventListener('click', () => {
   if (!latestView || !catalog) return;
   const state = objectivePill.dataset['state'];
@@ -1435,6 +1458,7 @@ objectivePill.addEventListener('click', () => {
     if (activeGate) {
       chart.focusWorldPoint(activeGate.pos.x, activeGate.pos.y);
       updateZoomButtons();
+      setPanelsHidden(false);
       selection = { kind: 'gate', gateId: activeGate.id };
       briefingOpen = false;
       refreshInspector(latestView);
@@ -1698,6 +1722,7 @@ const chartGestures = bindChartPointerGestures(canvas, {
       forceRefreshPanels();
       return;
     }
+    if (hit.kind !== 'none') setPanelsHidden(false);
     selection = hit;
     chartDirty = true;
     refreshInspector(latestView);
@@ -1902,6 +1927,10 @@ window.addEventListener('keydown', (e) => {
       dismissHelpModal();
       return;
     }
+    if (windowLayer.hidden) {
+      panelsButton.click();
+      return;
+    }
     if (selection.kind !== 'none' || briefingOpen) {
       briefingOpen = false;
       selection = { kind: 'none' };
@@ -1927,6 +1956,10 @@ window.addEventListener('keydown', (e) => {
   if (clientScreen.phase !== 'game') return;
   if (e.ctrlKey || e.metaKey || e.altKey) return;
 
+  if (e.code === 'KeyP' && !e.repeat) {
+    panelsButton.click();
+    return;
+  }
   if (e.key === ']') {
     cycleSimSpeed(1);
     return;
@@ -2092,12 +2125,12 @@ function frame(now: number): void {
       chart.draw(chartView, selection, showVectors, visualDt, {
         catalog,
         hover: hoverSelection,
-        showWeaponRanges: winMgr.isOpen('combat'),
+        showWeaponRanges: !windowLayer.hidden && winMgr.isOpen('combat'),
         showTraces,
         revealMap: kernel?.inspectTarget === 'map',
         abilityTarget: currentAbilityOverlay(chartView, catalog),
       });
-      if (!contextInspector.hidden && !briefingOpen && selection.kind !== 'none') {
+      if (!windowLayer.hidden && !contextInspector.hidden && !briefingOpen && selection.kind !== 'none') {
         positionContextInspector(chartView);
       }
       chartDirty = false;
@@ -2112,7 +2145,7 @@ function frame(now: number): void {
     }
     if (
       now - lastPanelRenderAt >= PANEL_REFRESH_MS &&
-      (!isPaused || latestView !== lastPanelView)
+      latestView !== lastPanelView
     ) {
       alertTray.update(latestView, catalog);
       if (!activePanelPointer) {

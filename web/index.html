@@ -176,7 +176,7 @@
           <span class="res-chip-bar"><span id="bar-pop" style="width:47%"></span></span>
         </button>
 
-        <button class="res-chip res-sci" type="button" data-win-open="tech" data-i18n-title="dock.tech" title="Research">
+        <button aria-keyshortcuts="3" class="res-chip res-sci" type="button" data-win-open="tech" data-i18n-title="dock.tech" title="Research">
           <span data-ti="microscope" data-ti-size="14"></span>
           <span class="res-chip-val" id="tel-sci">+0.0/yr</span>
         </button>
@@ -202,16 +202,16 @@
         <div class="clock-cluster" id="match-status-pill" data-phase="running" title="Match clock">
           <span class="status-lamp"></span>
           <span class="clock-text" id="match-clock">0.0 yr</span>
-          <button class="clock-speed-btn" id="speed-btn" type="button" title="Game speed (1×) · F / [ / ]" aria-label="Game speed">1×</button>
-          <button class="clock-pause-btn" id="pause-btn" type="button" title="Pause (Space)" aria-label="Pause" disabled>
+          <button aria-keyshortcuts="F" class="clock-speed-btn" id="speed-btn" type="button" title="Game speed (1×) · F / [ / ]" aria-label="Game speed">1×</button>
+          <button aria-keyshortcuts="Space" class="clock-pause-btn" id="pause-btn" type="button" title="Pause (Space)" aria-label="Pause" disabled>
             <span id="pause-icon-slot" data-ti="player-pause" data-ti-size="13"></span>
           </button>
         </div>
 
-        <button class="pill-button icon-pill-btn guide-btn" id="guide-btn" type="button" data-i18n-title="guide.button" title="Field guide (H)" aria-label="Field guide">
+        <button aria-keyshortcuts="H" class="pill-button icon-pill-btn guide-btn" id="guide-btn" type="button" data-i18n-title="guide.button" title="Field guide (H)" aria-label="Field guide">
           <span data-ti="help-circle" data-ti-size="14"></span>
         </button>
-        <button class="pill-button icon-pill-btn" id="kernel-btn" type="button" title="Game menu (Esc)">
+        <button aria-keyshortcuts="Escape" class="pill-button icon-pill-btn" id="kernel-btn" type="button" title="Game menu (Esc)">
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M1 3h14M1 8h14M1 13h14" stroke="currentColor" stroke-width="2"/></svg>
           <span class="pill-btn-text" data-i18n="menu.label">Menu</span>
         </button>
@@ -230,6 +230,9 @@
         <aside class="command-dock" id="command-dock" aria-label="Command dock">
           <nav class="dock-nav" id="dock-nav"></nav>
           <div class="dock-footer">
+            <button class="icon-button" id="panels-btn" type="button" aria-keyshortcuts="P" aria-pressed="false" data-i18n-title="action.hide_panels">
+              <span data-ti="eye" data-ti-size="16"></span>
+            </button>
             <button class="dock-cut-btn" id="cut-btn" type="button" data-i18n-title="action.cut_thrust" title="Cut thrust (X)" aria-label="Cut thrust">
               <span data-ti="player-stop" data-ti-size="16"></span>
               <kbd>X</kbd>
@@ -256,23 +259,23 @@
           </button>
 
           <div class="chart-tools">
-            <button class="icon-button" id="vectors-btn" type="button" aria-pressed="false" data-i18n-title="action.vectors" title="Acceleration vectors (V)" aria-label="Acceleration vectors">
+            <button aria-keyshortcuts="V" class="icon-button" id="vectors-btn" type="button" aria-pressed="false" data-i18n-title="action.vectors" title="Acceleration vectors (V)" aria-label="Acceleration vectors">
               <span data-ti="direction-arrows" data-ti-size="16"></span>
             </button>
-            <button class="icon-button" id="traces-btn" type="button" aria-pressed="false" data-i18n-title="action.traces" title="Movement traces (T)" aria-label="Movement traces">
+            <button aria-keyshortcuts="T" class="icon-button" id="traces-btn" type="button" aria-pressed="false" data-i18n-title="action.traces" title="Movement traces (T)" aria-label="Movement traces">
               <span data-ti="arrow-guide" data-ti-size="16"></span>
             </button>
-            <button class="icon-button" id="snap-btn" type="button" data-i18n-title="action.snap_ship" title="Center on ship (C)" aria-label="Center on ship">
+            <button aria-keyshortcuts="C" class="icon-button" id="snap-btn" type="button" data-i18n-title="action.snap_ship" title="Center on ship (C)" aria-label="Center on ship">
               <span data-ti="navigation" data-ti-size="16"></span>
             </button>
-            <button class="icon-button" id="galaxy-btn" type="button" data-i18n-title="action.galaxy_view" title="Full galaxy view (G)" aria-label="Full galaxy view">
+            <button aria-keyshortcuts="G" class="icon-button" id="galaxy-btn" type="button" data-i18n-title="action.galaxy_view" title="Full galaxy view (G)" aria-label="Full galaxy view">
               <span data-ti="map" data-ti-size="16"></span>
             </button>
             <div class="zoom-group">
-              <button class="icon-button" id="zoom-in-btn" type="button" data-i18n-title="action.zoom_in" title="Zoom in (+)" aria-label="Zoom in">
+              <button aria-keyshortcuts="+" class="icon-button" id="zoom-in-btn" type="button" data-i18n-title="action.zoom_in" title="Zoom in (+)" aria-label="Zoom in">
                 <span data-ti="circle-plus" data-ti-size="16"></span>
               </button>
-              <button class="icon-button" id="zoom-out-btn" type="button" data-i18n-title="action.zoom_out" title="Zoom out (-)" aria-label="Zoom out">
+              <button aria-keyshortcuts="-" class="icon-button" id="zoom-out-btn" type="button" data-i18n-title="action.zoom_out" title="Zoom out (-)" aria-label="Zoom out">
                 <span data-ti="circle-minus" data-ti-size="16"></span>
               </button>
             </div>
