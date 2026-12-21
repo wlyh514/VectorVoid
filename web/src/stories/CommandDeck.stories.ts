@@ -17,6 +17,7 @@ import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
 interface WindowStoryArgs {
   windowId: WindowId;
   techSubTab: TechSubTab;
+  specialResearch: boolean;
   resourceFocus: ResourceFocus;
   resourceHorizon: ProjectionHorizon;
   biomassDepleted: boolean;
@@ -24,7 +25,9 @@ interface WindowStoryArgs {
   pulsarBoost: boolean;
   researchProgressMultiplier: number;
   navMode: PlayerView['self_ship']['nav_mode'];
+  clusteredStops?: boolean;
   repairBay: boolean;
+  autoEquip: boolean;
 }
 
 function applyMockCommand(view: PlayerView, cmd: Command): PlayerView {
@@ -79,6 +82,9 @@ function applyMockCommand(view: PlayerView, cmd: Command): PlayerView {
     );
     return { ...view, self_ship: { ...s, slots: nextSlots, inventory: nextInv } };
   }
+  if (cmd.type === 'set_auto_equip') {
+    return { ...view, self_ship: { ...s, auto_equip: cmd.enabled } };
+  }
   if (cmd.type === 'queue_factory') {
     if (s.factory_queue.length >= 8) return view;
     return { ...view, self_ship: { ...s, factory_queue: [...s.factory_queue, cmd.blueprint] } };
@@ -97,14 +103,24 @@ function applyMockCommand(view: PlayerView, cmd: Command): PlayerView {
   if (cmd.type === 'set_cruise_speed') {
     return { ...view, self_ship: { ...s, cruise_speed: cmd.speed } };
   }
-  if (cmd.type === 'set_research_projects') {
-    return { ...view, self_ship: { ...s, active_projects: cmd.projects } };
+  if (cmd.type === 'cancel_special_project') {
+    return {
+      ...view,
+      self_ship: { ...s, active_special_project: null, max_research_projects: 1 },
+      special_projects: view.special_projects.map((p) => p.active ? { ...p, active: false } : p),
+    };
+  }
+  if (cmd.type === 'set_research_projects' && s.max_research_projects > 0) {
+    return { ...view, self_ship: { ...s, active_projects: cmd.projects.slice(0, 1) } };
   }
   if (cmd.type === 'set_target_ship') {
     return { ...view, self_ship: { ...s, target_ship: cmd.target_id } };
   }
   if (cmd.type === 'set_auto_engage') {
     return { ...view, self_ship: { ...s, auto_engage: cmd.enabled } };
+  }
+  if (cmd.type === 'set_route') {
+    return { ...view, self_ship: { ...s, route: cmd.stops }, route_preview: { ...view.route_preview, samples: [] } };
   }
   if (cmd.type === 'clear_route') {
     return { ...view, self_ship: { ...s, route: [], nav_mode: 'manual' } };
@@ -120,7 +136,26 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
     researchProgressMultiplier: args.researchProgressMultiplier,
     navMode: args.navMode,
     repairBay: args.repairBay,
+    autoEquip: args.autoEquip,
   });
+  if (args.clusteredStops) {
+    const preview = state.route_preview;
+    state = {
+      ...state,
+      route_preview: {
+        ...preview,
+        samples: preview.samples.map(s => s.stop === 1 ? { ...s, elapsed: 13 + (s.elapsed - 9) / 4 } : s),
+      },
+    };
+  }
+  if (args.specialResearch) {
+    state = {
+      ...state,
+      self_ship: { ...state.self_ship, active_projects: [], active_special_project: 400, max_research_projects: 0 },
+      special_projects: state.special_projects.map((p) =>
+        p.id === 400 ? { ...p, active: true, can_work: true } : p),
+    };
+  }
   let currentWindow: WindowId = args.windowId;
   let uiState: PanelUiState = {
     resourceFocus: args.resourceFocus,
@@ -230,7 +265,7 @@ const meta: Meta<WindowStoryArgs> = {
   title: 'UI/Command Windows',
   argTypes: {
     windowId: { control: 'select', options: ['resources', 'ship', 'factory', 'tech', 'nav', 'combat'] },
-    techSubTab: { control: 'select', options: ['research', 'completed'] },
+    techSubTab: { control: 'select', options: ['research', 'tree'] },
     resourceFocus: { control: 'select', options: ['all', 'fuel', 'biomass', 'mineral', 'population'] },
     resourceHorizon: { control: 'select', options: [60, 120, 300] },
     biomassDepleted: { control: 'boolean' },
@@ -239,10 +274,12 @@ const meta: Meta<WindowStoryArgs> = {
     researchProgressMultiplier: { control: { type: 'number', min: 0.1, max: 10, step: 0.1 } },
     navMode: { control: 'select', options: ['manual', 'autopilot', 'orbiting', 'following'] },
     repairBay: { control: 'boolean' },
+    autoEquip: { control: 'boolean' },
   },
   args: {
     windowId: 'resources',
     techSubTab: 'research',
+    specialResearch: false,
     resourceFocus: 'all',
     resourceHorizon: 120,
     biomassDepleted: false,
@@ -251,6 +288,7 @@ const meta: Meta<WindowStoryArgs> = {
     researchProgressMultiplier: 1,
     navMode: 'autopilot',
     repairBay: false,
+    autoEquip: true,
   },
   render: (args) => createWindowStory(args),
 };
@@ -274,17 +312,28 @@ export const FactoryRepairBay: Story = {
   args: { windowId: 'factory', repairBay: true },
   globals: { viewport: { value: 'mobile1', isRotated: false } },
 };
+export const FactoryManualEquip: Story = { args: { windowId: 'factory', autoEquip: false } };
 export const FactoryMobilePanel: Story = {
   args: { windowId: 'factory' },
   globals: { viewport: { value: 'mobile1', isRotated: false } },
 };
 export const ShipBiomassDepleted: Story = { args: { windowId: 'ship', biomassDepleted: true } };
 export const TechWindow: Story = { args: { windowId: 'tech', techSubTab: 'research', pulsarBoost: true } };
+export const TechSpecialResearch: Story = { args: { windowId: 'tech', specialResearch: true } };
 export const TechAcceleratedResearch: Story = {
   args: { windowId: 'tech', techSubTab: 'research', researchProgressMultiplier: 2, pulsarBoost: false },
 };
-export const TechCompletedTab: Story = { args: { windowId: 'tech', techSubTab: 'completed', pulsarBoost: false } };
+export const TechTree: Story = { args: { windowId: 'tech', techSubTab: 'tree', pulsarBoost: false } };
+export const TechTreePaused: Story = { args: { windowId: 'tech', techSubTab: 'tree', specialResearch: true } };
 export const NavWindow: Story = { args: { windowId: 'nav' } };
+export const NavRouteMobile: Story = {
+  args: { windowId: 'nav' },
+  globals: { viewport: { value: 'mobile1', isRotated: false } },
+};
+export const NavClusteredStops: Story = {
+  args: { windowId: 'nav', clusteredStops: true },
+  globals: { viewport: { value: 'mobile1', isRotated: false } },
+};
 export const NavOrbitLocked: Story = { args: { windowId: 'nav', navMode: 'orbiting' } };
 export const NavLowFuelWarning: Story = { args: { windowId: 'nav', lowFuel: true } };
 export const CombatWindow: Story = { args: { windowId: 'combat' } };

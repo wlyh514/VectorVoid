@@ -20,6 +20,7 @@ import type {
   PlayerView,
   RouteStop,
   SpecialProjectView,
+  SpecialRewardKind,
   StaticCatalog,
   TechCategory,
   TechId,
@@ -40,11 +41,12 @@ import {
   type ResourceFocus,
 } from './resourceCharts.ts';
 import { formatDurationYears, formatSignedPerYear, ratePerYear } from './timeFormat.ts';
+import { routePlan, type RoutePlan } from './routePlan.ts';
 
 export type WindowId = 'resources' | 'ship' | 'factory' | 'tech' | 'nav' | 'combat';
 export type DrawerTab = WindowId;
 export type BlueprintFilter = 'all' | 'econ' | 'combat' | 'util';
-export type TechSubTab = 'research' | 'completed';
+export type TechSubTab = 'research' | 'tree';
 export type FacilityCategory =
   | 'residential'
   | 'research'
@@ -326,6 +328,29 @@ function renderSlotCrewGauge(
   </div>`;
 }
 
+const resourceIcons = {
+  fuel: { icon: 'flame', labelKey: 'telemetry.fuel' },
+  biomass: { icon: 'leaf', labelKey: 'telemetry.biomass' },
+  mineral: { icon: 'diamond', labelKey: 'telemetry.mineral' },
+  pop: { icon: 'user', labelKey: 'telemetry.pop' },
+  research: { icon: 'microscope', labelKey: 'tab.tech' },
+} as const;
+
+function renderReward(reward: SpecialRewardKind): string {
+  const label = esc(formatSpecialReward(reward));
+  if (reward.kind === 'complete_tech' || reward.kind === 'grant_module') return label;
+  const amount = (key: keyof typeof resourceIcons, value: number) => {
+    if (value <= 0) return '';
+    const { icon, labelKey } = resourceIcons[key];
+    return `<span class="row-title-with-icon" title="${esc(t(labelKey))}">${ti(icon, { size: 13 })}+${Math.round(value)}</span>`;
+  };
+  const values = reward.kind === 'research_progress'
+    ? amount('research', reward.amount)
+    : amount('fuel', reward.fuel) + amount('biomass', reward.biomass) + amount('mineral', reward.mineral)
+      + (reward.kind === 'resources' ? amount('pop', reward.pop) : amount('research', reward.research));
+  return `<span class="sp-reward" role="img" aria-label="${label}">${values}</span>`;
+}
+
 function renderSpecialProjectCard(
   sp: SpecialProjectView,
   catalog: StaticCatalog,
@@ -340,7 +365,7 @@ function renderSpecialProjectCard(
   const lootRows = (spec?.loot ?? [])
     .map(
       (entry) =>
-        `<li><span class="sp-loot-prob">${Math.round(entry.probability * 100)}%</span><span>${esc(formatSpecialReward(entry.reward))}</span></li>`,
+        `<li><span class="sp-loot-prob">${Math.round(entry.probability * 100)}%</span><span>${renderReward(entry.reward)}</span></li>`,
     )
     .join('');
 
@@ -370,17 +395,63 @@ function renderSpecialProjectCard(
   </div>`;
 }
 
-function formatRouteStop(stop: RouteStop, view: PlayerView): string {
+function routeTime(elapsed: number): string {
+  return t('time.year_short', { val: Number(elapsed.toFixed(2)) });
+}
+
+function routeFuelCurve(view: PlayerView, plan: RoutePlan): string {
+  const { samples, fuel_after, runs_out_of_fuel } = view.route_preview;
+  const { segments, arrivals, duration } = plan;
+  if (!segments.length) return '';
+  const start = samples[0]!.fuel;
+  const label = t('nav.forecast', { eta: routeTime(duration) });
+  let ceiling = 1;
+  for (const sample of samples) ceiling = Math.max(ceiling, sample.fuel);
+  const step = Math.ceil(ceiling / 4);
+  const totals = { accelerate: 0, cruise: 0, turn: 0, decelerate: 0 };
+  const x = (elapsed: number) => 100 * elapsed / duration;
+  const paths = segments.map(({ kind, first, last }) => {
+    totals[kind] += samples[last]!.elapsed - samples[first]!.elapsed;
+    let path = '';
+    for (let i = first; i <= last; i++) {
+      const s = samples[i]!;
+      path += `${i === first ? 'M' : 'L'}${x(s.elapsed).toFixed(3)} ${(100 - 25 * s.fuel / step).toFixed(3)}`;
+    }
+    return `<g data-phase="${kind}">
+      <path d="${path}V100H${x(samples[first]!.elapsed).toFixed(3)}Z" fill="currentColor" fill-opacity=".26"/>
+      <path d="${path}" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+    </g>`;
+  }).join('');
+  let maxLane = 0;
+  const pins = arrivals.map(({ elapsed, lane }, i) => {
+    maxLane = Math.max(maxLane, lane);
+    return `<span class="route-arrival" style="left:${x(elapsed)}%;--lane:${lane}" title="${esc(routeTime(elapsed))}"><span class="route-pin">${i + 1}</span></span>`;
+  }).join('');
+  const legend = (['accelerate', 'cruise', 'turn', 'decelerate'] as const).map(kind => totals[kind] > 0
+    ? `<span data-phase="${kind}">${esc(t(`nav.${kind}`))} <b>${esc(routeTime(totals[kind]))}</b></span>` : '').join('');
+  return `<div class="route-fuel${runs_out_of_fuel ? ' is-warn' : ''}" data-key="route-fuel">
+    <div class="route-fuel-head"><span>${esc(label)}</span><strong>${start.toFixed(1)} → ${fuel_after.toFixed(1)}</strong></div>
+    <div class="route-plot" style="--lanes:${arrivals.length ? maxLane + 1 : 0}">
+      ${[0, 1, 2, 3, 4].map(i => `<span class="route-level" style="bottom:${25 * i}%"><span>${step * i}</span></span>`).join('')}
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>
+      ${pins}
+      ${[0, 1, 2, 3, 4].map(i => `<span class="route-time" style="left:${25 * i}%">${esc(routeTime(duration * i / 4))}</span>`).join('')}
+    </div>
+    <div class="route-legend">${legend}</div>
+  </div>`;
+}
+
+function formatRouteStop(stop: RouteStop, view: PlayerView, intermediate: boolean): string {
   switch (stop.kind) {
     case 'waypoint':
       return t('nav.stop_waypoint', { x: Math.round(stop.x), y: Math.round(stop.y) });
     case 'orbit_star': {
       const s = view.stars.find((st) => st.id === stop.star_id);
-      return t('nav.stop_orbit_star', { name: s?.name ?? `#${stop.star_id}`, r: Math.round(stop.radius) });
+      return t(intermediate ? 'nav.flyby' : 'nav.stop_orbit_star', { name: s?.name ?? `#${stop.star_id}`, r: Math.round(stop.radius) });
     }
     case 'orbit_planet': {
       const p = view.planets.find((pl) => pl.id === stop.planet_id);
-      return t('nav.stop_orbit_planet', { name: p?.name ?? `#${stop.planet_id}`, r: Math.round(stop.radius) });
+      return t(intermediate ? 'nav.flyby' : 'nav.stop_orbit_planet', { name: p?.name ?? `#${stop.planet_id}`, r: Math.round(stop.radius) });
     }
     case 'dock_gate': {
       const g = view.gates.find((gt) => gt.id === stop.gate_id);
@@ -396,18 +467,11 @@ function formatRouteStop(stop: RouteStop, view: PlayerView): string {
 }
 
 export function renderGuideResourcesHtml(): string {
-  const tokenMap: Record<string, { readonly icon: TablerIconName; readonly labelKey: MessageKey }> = {
-    '{fuel}': { icon: 'flame', labelKey: 'telemetry.fuel' },
-    '{biomass}': { icon: 'leaf', labelKey: 'telemetry.biomass' },
-    '{mineral}': { icon: 'diamond', labelKey: 'telemetry.mineral' },
-    '{pop}': { icon: 'user', labelKey: 'telemetry.pop' },
-    '{research}': { icon: 'microscope', labelKey: 'tab.tech' },
-  };
   let html = esc(t('guide.resources_body'));
-  for (const [token, info] of Object.entries(tokenMap)) {
+  for (const [key, info] of Object.entries(resourceIcons)) {
     const label = t(info.labelKey);
     const chip = `<span class="guide-res-icon" title="${esc(label)}" aria-label="${esc(label)}">${ti(info.icon, { size: 14 })}</span>`;
-    html = html.replaceAll(token, chip);
+    html = html.replaceAll(`{${key}}`, chip);
   }
   return html;
 }
@@ -592,11 +656,79 @@ function buildFactoryMarkup(
       .join('');
 
   return {
-    queueHtml,
+    queueHtml: `<label class="toggle-row" data-key="factory-auto-equip">
+      <input type="checkbox" data-toggle="auto-equip" ${ship.auto_equip ? 'checked' : ''} />
+      <span>${esc(t('ship.auto_equip'))}</span>
+    </label>${queueHtml}`,
     bpFilterHtml,
     unlockedCount: unlockedBlueprints.length,
     renderBlueprintCardsHtml,
   };
+}
+
+// Keep the gate route close to the origin and leave a channel between rows
+// 2 and 3 for the direct Ion Injectors → Warp Gate connection.
+const TECH_MAP: Record<TechId, [number, number, TablerIconName]> = {
+  wideband_sensors: [18, 1, 'radar'],
+  swarm_guidance: [220, 0, 'direction-arrows'],
+  deep_scan_array: [220, 1, 'eye'],
+  quantum_optics: [508, 1, 'aperture'],
+  ancient_cipher: [220, 2, 'message-language'],
+  warp_gate_activation: [426, 2, 'diamond'],
+  phase_folding: [220, 3, 'sparkles'],
+  singularity_forge: [508, 3, 'atom-2'],
+  ion_injectors: [18, 3.5, 'engine'],
+  solar_collectors: [220, 4, 'sun'],
+  rail_ballistics: [220, 5, 'target'],
+  closed_loop_bio: [18, 5, 'leaf'],
+  core_drills: [18, 7, 'tool'],
+  rapid_fab: [220, 6, 'server'],
+  composite_hull: [220, 7, 'shield-half'],
+  proximity_mines: [220, 8, 'bomb'],
+};
+
+function bindTechMap(tree: HTMLElement): void {
+  const viewport = tree.querySelector<HTMLElement>('.tech-viewport')!;
+  const inspect = (event: Event) => {
+    const node = event.target instanceof Element && event.target.closest<HTMLButtonElement>('.tech-node');
+    if (!node || node.ariaPressed === 'true') return;
+    tree.querySelector('.tech-node[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+    node.ariaPressed = 'true';
+    tree.querySelector<HTMLElement>('.tech-detail:not([hidden])')!.hidden = true;
+    tree.querySelector<HTMLElement>(`[data-detail="${node.dataset['tech']}"]`)!.hidden = false;
+  };
+  viewport.addEventListener('focusin', inspect);
+  viewport.addEventListener('click', inspect);
+  viewport.addEventListener('pointerover', (event) => {
+    if (!event.buttons && event.pointerType !== 'touch') inspect(event);
+  });
+
+  // Native scrolling handles touch, wheel and keyboard. Capture the mouse
+  // only after a drag starts, so a normal press still clicks the button.
+  viewport.addEventListener('pointerdown', (down) => {
+    if (down.pointerType !== 'mouse' || down.button !== 0) return;
+    const left = viewport.scrollLeft;
+    const top = viewport.scrollTop;
+    const move = (event: PointerEvent) => {
+      if (event.pointerId !== down.pointerId) return;
+      const dx = event.clientX - down.clientX;
+      const dy = event.clientY - down.clientY;
+      if (!viewport.hasPointerCapture(event.pointerId)) {
+        if (Math.abs(dx) + Math.abs(dy) < 5) return;
+        viewport.setPointerCapture(event.pointerId);
+      }
+      viewport.scrollTo(left - dx, top - dy);
+    };
+    const end = (event: PointerEvent) => {
+      if (event.pointerId !== down.pointerId) return;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', end);
+      window.removeEventListener('pointercancel', end);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+    window.addEventListener('pointercancel', end);
+  });
 }
 
 export function renderDrawerPanel(
@@ -885,12 +1017,13 @@ export function renderDrawerPanel(
   }
 
   /* =========================================================
-     RESEARCH (Simple Queue Slots + Scrollable Available Options + Completed Tab)
+     RESEARCH (Shared lab output + technology tree)
      ========================================================= */
   if (tab === 'tech') {
     const pulsarPct = Math.round(ship.rates.pulsar_bonus * 100);
-    const activeCount = Math.max(1, ship.active_projects.length);
-    const ratePerProject = ship.rates.research_rate / activeCount;
+    const reserved = ship.max_research_projects === 0;
+    const activeCount = reserved ? 1 : ship.active_projects.length;
+    const ratePerProject = ship.rates.research_rate;
 
     const gatePath = gatePrerequisites(catalog);
     const techBadges = (spec: TechSpec): string[] => {
@@ -911,6 +1044,95 @@ export function renderDrawerPanel(
     const completedTechs = catalog.techs.filter((spec) =>
       hasTech(ship.completed_tech_mask, spec.id, catalog),
     );
+    const subTabBarHtml = `
+      <div class="subtab-bar tech-subtabs" data-key="tech-subtabs">
+        <button type="button" class="subtab-btn ${techSubTab === 'research' ? 'is-active' : ''}" data-action="set-tech-subtab" data-subtab="research">
+          ${ti('microscope', { size: 13 })}
+          <span>${esc(t('tech.subtab_research'))}</span>
+          <span class="subtab-count ${activeCount ? 'is-live' : ''}">${activeCount}/1</span>
+        </button>
+        <button type="button" class="subtab-btn ${techSubTab === 'tree' ? 'is-active' : ''}" data-action="set-tech-subtab" data-subtab="tree">
+          ${ti('aperture', { size: 13 })}
+          <span>${esc(t('tech.subtab_tree'))}</span>
+          <span class="subtab-count">${completedTechs.length}/${catalog.techs.length}</span>
+        </button>
+      </div>
+    `;
+
+    if (techSubTab === 'tree') {
+      const previous = container.querySelector<HTMLElement>('.tech-tree');
+      const selected = previous?.querySelector<HTMLElement>('[aria-pressed="true"]')?.dataset['tech']
+        ?? ship.active_projects[0] ?? 'wideband_sensors';
+      const width = 116;
+      const height = 100;
+      const pitch = 120;
+      const center = (row: number) => 16 + height / 2 + pitch * row;
+      let edges = '';
+      let nodes = '';
+      let details = '';
+      for (const [index, spec] of catalog.techs.entries()) {
+        const id = spec.id;
+        const [x, row, icon] = TECH_MAP[id];
+        const y = center(row);
+        const done = completedTechs.includes(spec);
+        const active = ship.active_projects.includes(id);
+        const available = canResearch(ship.completed_tech_mask, spec, catalog);
+        const status = done ? t('tech.completed') : active ? t('tech.researching')
+          : available ? t('tech.ready') : t('tech.blocked');
+        const progress = done ? spec.cost : ship.tech_progress[index] ?? 0;
+        const pct = done ? 100 : Math.min(99, Math.floor(progress * 100 / spec.cost));
+        const parents: string[] = [];
+        for (const parent of [spec.prereq_a, spec.prereq_b]) {
+          if (!parent) continue;
+          const met = hasTech(ship.completed_tech_mask, parent, catalog);
+          parents.push(`${met ? '✓' : '○'} ${tTech(parent)}`);
+          const [px, pr] = TECH_MAP[parent];
+          const start = px + width;
+          const end = y + (spec.prereq_b ? parent === 'ion_injectors' ? 14 : -14 : 0);
+          const path = parent === 'ion_injectors' && id === 'warp_gate_activation'
+            ? `H192 V${center(2.5)} H382 V${end} H${x}`
+            : `C${start + 50} ${center(pr)} ${x - 50} ${end} ${x} ${end}`;
+          edges += `<path data-from="${parent}" data-to="${id}" class="${met ? 'is-met' : 'is-pending'}" d="M${start} ${center(pr)} ${path}"/>`;
+        }
+        const accent = TECH_CAT_ACCENTS[spec.category];
+        const name = esc(tTech(id));
+        const reqs = parents.length ? esc(t('tech.locked', { reqs: parents.join(' + ') })) : '';
+        const benefits = techBadges(spec).map(esc);
+        nodes += `<button type="button" data-key="node-${id}" data-tech="${id}" aria-pressed="${id === selected}"
+          aria-label="${name}, ${esc(status)}, ${pct}%. ${reqs} ${benefits.join(', ')}"
+          class="tech-node ${done ? 'is-done' : active ? 'is-active' : available ? 'is-ready' : 'is-locked'}"
+          style="left:${x}px;top:${y - height / 2}px;width:${width}px;height:${height}px;--slot-accent:${accent}">
+          ${ti(icon, { size: 24, color: accent })}
+          <strong>${name}</strong>
+          <span class="tech-node-status">${esc(status)}${!done && progress > 0 ? ` · ${pct}%` : ''}</span>
+          <span class="queue-progress-track"><span style="width:${pct}%"></span></span>
+        </button>`;
+        details += `<div class="tech-detail" data-key="detail-${id}" data-detail="${id}" ${id === selected ? '' : 'hidden'}>
+          <div class="tech-card-head">${ti(icon, { size: 16, color: accent })}<strong>${name}</strong>
+            <span class="tier-tag">T${spec.tier}</span>${esc(tTechCategory(spec.category))}
+          </div>
+          <div class="tech-node-progress"><span>${esc(status)}</span><span>${Math.floor(progress)}/${spec.cost} · ${pct}%</span></div>
+          ${reqs ? `<div class="tech-parents">${reqs}</div>` : ''}
+          <div class="tech-badges">${benefits.map((b) => `<span>${b}</span>`).join('')}</div>
+        </div>`;
+      }
+      patchHtml(container, `<div class="tech-panel-layout has-tree" data-key="tech-layout">
+        ${subTabBarHtml}
+        <section class="tech-tree" data-key="tech-tree" aria-label="${esc(t('tech.subtab_tree'))}">
+          <div class="tech-viewport" tabindex="0" role="region" aria-label="${esc(t('tech.map_hint'))}">
+            <div class="tech-canvas" style="width:${508 + width + 18}px;height:${center(8) + height / 2 + 16}px">
+              <svg aria-hidden="true" width="100%" height="100%">${edges}</svg>
+              ${nodes}
+            </div>
+          </div>
+          <div class="tech-map-hint">${esc(t('tech.map_hint'))}</div>
+          <div class="tech-inspector">${details}</div>
+        </section>
+      </div>`);
+      if (!previous) bindTechMap(container.querySelector<HTMLElement>('.tech-tree')!);
+      return;
+    }
+
     const availableTechs = catalog.techs
       .filter(
         (spec) =>
@@ -927,68 +1149,6 @@ export function renderDrawerPanel(
         if (a.tier !== b.tier) return a.tier - b.tier;
         return catalog.techs.indexOf(a) - catalog.techs.indexOf(b);
       });
-
-    const subTabBarHtml = `
-      <div class="subtab-bar tech-subtabs" data-key="tech-subtabs">
-        <button type="button" class="subtab-btn ${techSubTab === 'research' ? 'is-active' : ''}" data-action="set-tech-subtab" data-subtab="research">
-          ${ti('microscope', { size: 13 })}
-          <span>${esc(t('tech.subtab_research'))}</span>
-          <span class="subtab-count ${ship.active_projects.length > 0 ? 'is-live' : ''}">${ship.active_projects.length}/${ship.max_research_projects}</span>
-        </button>
-        <button type="button" class="subtab-btn ${techSubTab === 'completed' ? 'is-active' : ''}" data-action="set-tech-subtab" data-subtab="completed">
-          ${ti('circle-check', { size: 13 })}
-          <span>${esc(t('tech.subtab_completed'))}</span>
-          <span class="subtab-count">${completedTechs.length}/${catalog.techs.length}</span>
-        </button>
-      </div>
-    `;
-
-    if (techSubTab === 'completed') {
-      const doneCardsHtml =
-        completedTechs.length === 0
-          ? `<p class="muted-note tech-empty-note" data-key="tech-done-empty">${esc(t('tech.completed_empty'))}</p>`
-          : completedTechs
-              .map((spec) => {
-                const accent = TECH_CAT_ACCENTS[spec.category];
-                const catLabel = tTechCategory(spec.category);
-                const badgesHtml = techBadges(spec)
-                  .map((b) => `<span>${esc(b)}</span>`)
-                  .join('');
-                return `<div class="tech-option-card is-done ${spec.unlocks_gate_activation ? 'is-special' : ''}" style="--slot-accent:${accent}" data-key="tech-done-${spec.id}">
-                  <div class="tech-cat-tile" title="${esc(catLabel)}">
-                    ${ti(techCategoryIconName(spec.category), { size: 16, color: accent, title: catLabel })}
-                  </div>
-                  <div class="tech-card-main">
-                    <div class="tech-card-head">
-                      <span class="tech-card-name">${esc(tTech(spec.id))}</span>
-                      <span class="tier-tag">T${spec.tier}</span>
-                    </div>
-                    <div class="tech-badges">${badgesHtml}</div>
-                  </div>
-                  <span class="tech-done-mark">${ti('circle-check', { size: 16, title: t('tech.completed') })}</span>
-                </div>`;
-              })
-              .join('');
-
-      patchHtml(
-        container,
-        `
-        <div class="tech-panel-layout" data-key="tech-layout">
-          ${subTabBarHtml}
-          <section class="tech-options-panel" data-key="tech-completed-panel">
-            <div class="block-head">
-              <h3 class="row-title-with-icon">${ti('circle-check', { size: 14 })}${esc(t('tech.subtab_completed'))}</h3>
-              <span class="mono-val">${completedTechs.length}/${catalog.techs.length}</span>
-            </div>
-            <div class="tech-options-scroll" data-key="tech-done-scroll">
-              ${doneCardsHtml}
-            </div>
-          </section>
-        </div>
-      `,
-      );
-      return;
-    }
 
     const activeResearchSp =
       ship.active_special_project !== null
@@ -1024,12 +1184,10 @@ export function renderDrawerPanel(
         })()
       : '';
 
-    // Active Queue Slots (compact rows pinned above the scrollable options list)
-    const queueSlotsHtml = Array.from({ length: Math.max(1, ship.max_research_projects) }, (_, slotIdx) => {
-      const tid = ship.active_projects[slotIdx];
+    const queueSlotHtml = activeSpQueueHtml || (() => {
+      const tid = ship.active_projects[0];
       if (!tid) {
-        return `<div class="tech-queue-slot is-idle" data-key="rslot-${slotIdx}">
-          <span class="slot-idx">${slotIdx + 1}</span>
+        return `<div class="tech-queue-slot is-idle" data-key="rslot-0">
           ${ti('microscope', { size: 14, color: '#e6b85c' })}
           <span class="tech-queue-idle-text">${esc(t('tech.slot_empty'))}</span>
         </div>`;
@@ -1048,7 +1206,7 @@ export function renderDrawerPanel(
       const catLabel = spec ? tTechCategory(spec.category) : '';
       const catIcon = spec ? techCategoryIconName(spec.category) : 'microscope';
 
-      return `<button type="button" class="tech-queue-slot is-busy ${spec?.unlocks_gate_activation ? 'is-special' : ''}" style="--slot-accent:${accent}" data-key="rslot-${slotIdx}" data-action="toggle-tech" data-tech="${tid}" title="${esc(t('tech.click_to_stop'))}" aria-label="${esc(`${t('tech.stop')}: ${tTech(tid)}`)}">
+      return `<button type="button" class="tech-queue-slot is-busy ${spec?.unlocks_gate_activation ? 'is-special' : ''}" style="--slot-accent:${accent}" data-key="rslot-0" data-action="toggle-tech" data-tech="${tid}" title="${esc(t('tech.click_to_stop'))}" aria-label="${esc(`${t('tech.stop')}: ${tTech(tid)}`)}">
         <div class="tech-cat-tile is-sm" title="${esc(catLabel)}">
           ${ti(catIcon, { size: 14, color: accent, title: catLabel })}
         </div>
@@ -1060,11 +1218,7 @@ export function renderDrawerPanel(
           <div class="queue-progress-track"><span style="width:${pct}%;background:${accent}"></span></div>
         </div>
       </button>`;
-    }).join('');
-
-    // Available Next Options (unlocked, unfinished, not currently in queue slots)
-    const nextSlotDivisor = Math.min(ship.max_research_projects, ship.active_projects.length + 1);
-    const estOptionRate = ship.rates.research_rate / Math.max(1, nextSlotDivisor);
+    })();
 
     const availableCardsHtml =
       availableTechs.length === 0
@@ -1080,8 +1234,8 @@ export function renderDrawerPanel(
               const pct = Math.min(100, Math.round((prog / Math.max(1, spec.cost)) * 100));
               const rem = Math.max(0, spec.cost - prog);
               const eta =
-                estOptionRate > 0
-                  ? t('tech.eta', { dur: formatDurationYears(rem / estOptionRate) })
+                ratePerProject > 0
+                  ? t('tech.eta', { dur: formatDurationYears(rem / ratePerProject) })
                   : null;
               const accent = TECH_CAT_ACCENTS[spec.category];
               const catLabel = tTechCategory(spec.category);
@@ -1089,7 +1243,7 @@ export function renderDrawerPanel(
                 .map((b) => `<span>${esc(b)}</span>`)
                 .join('');
 
-              return `<button type="button" class="tech-option-card is-selectable ${spec.unlocks_gate_activation ? 'is-special' : ''}" style="--slot-accent:${accent}" data-key="tech-${spec.id}" data-action="toggle-tech" data-tech="${spec.id}" title="${esc(t('tech.click_to_select'))}">
+              return `<button type="button" class="tech-option-card is-selectable ${spec.unlocks_gate_activation ? 'is-special' : ''}" style="--slot-accent:${accent}" data-key="tech-${spec.id}" data-action="toggle-tech" data-tech="${spec.id}" ${reserved ? 'disabled' : ''} title="${esc(t(reserved ? 'tech.reserved' : 'tech.click_to_select'))}">
                 <div class="tech-cat-tile" title="${esc(catLabel)}">
                   ${ti(techCategoryIconName(spec.category), { size: 16, color: accent, title: catLabel })}
                 </div>
@@ -1121,7 +1275,7 @@ export function renderDrawerPanel(
         const spec = catalog.techs.find((item) => item.id === tid);
         const avail = spec ? canResearch(ship.completed_tech_mask, spec, catalog) : false;
         const cls = done ? 'is-done' : active ? 'is-active' : avail ? 'is-avail' : 'is-locked';
-        return `<button type="button" class="roadmap-chip ${cls}" data-action="${avail || active ? 'toggle-tech' : ''}" data-tech="${tid}" ${done || (!avail && !active) ? 'disabled' : ''} title="${esc(tTech(tid))}">
+        return `<button type="button" class="roadmap-chip ${cls}" data-action="${avail || active ? 'toggle-tech' : ''}" data-tech="${tid}" ${reserved || done || (!avail && !active) ? 'disabled' : ''} title="${esc(tTech(tid))}">
           ${done ? ti('circle-check', { size: 11, color: '#5ce0a0' }) : active ? ti('microscope', { size: 11, color: '#4fd1c5' }) : avail ? ti('player-play', { size: 10, color: '#f6d591' }) : tid === 'warp_gate_activation' ? ti('aperture', { size: 11, color: '#e6b85c' }) : ti('lock', { size: 10, color: '#849bb5' })}
           <span>${esc(tTech(tid))}</span>
         </button>`;
@@ -1146,13 +1300,14 @@ export function renderDrawerPanel(
         ${roadmapHtml}
         <section class="panel-block tech-queue-block" data-key="tech-summary">
           <div class="block-head">
-            <h3 class="row-title-with-icon">${ti('microscope', { size: 14 })}${esc(t('tech.title', { active: ship.active_projects.length, max: ship.max_research_projects }))}</h3>
+            <h3 class="row-title-with-icon">${ti('microscope', { size: 14 })}${esc(t('tech.title'))}</h3>
             <div class="tech-rate-group">
               ${pulsarPct > 0 ? `<span class="meta-pill pulsar-pill row-title-with-icon" data-key="pulsar-pill">${ti('sparkles', { size: 11 })}${esc(t('tech.pulsar_boost', { pct: pulsarPct }))}</span>` : ''}
               <span class="mono-val">${esc(t('tech.rate', { rate: ratePerYear(ship.rates.research_rate).toFixed(2) }))}</span>
             </div>
           </div>
-          <div class="tech-queue-list" data-key="rslots">${activeSpQueueHtml}${queueSlotsHtml}</div>
+          <div class="tech-queue-list" data-key="rslots">${queueSlotHtml}</div>
+          ${reserved ? `<p class="muted-note">${esc(t('tech.reserved'))}</p>` : ''}
         </section>
         <section class="tech-options-panel" data-key="tech-options-panel">
           <div class="block-head">
@@ -1169,15 +1324,13 @@ export function renderDrawerPanel(
   }
 
   /* =========================================================
-     NAVIGATION (Stellaris Fleet Orders & Timeline)
+     NAVIGATION (Fuel projection & orders)
      ========================================================= */
   if (tab === 'nav') {
     const preview = view.route_preview;
     const firstStop = ship.route[0];
-    const hasBlockedQueue =
-      ship.route.length > 1 &&
-      firstStop !== undefined &&
-      (firstStop.kind === 'orbit_star' || firstStop.kind === 'orbit_planet' || firstStop.kind === 'follow_ship');
+    const hasBlockedQueue = ship.route.length > 1 && firstStop?.kind === 'follow_ship';
+    const plan = routePlan(preview.samples);
 
     const stopsHtml =
       ship.route.length === 0
@@ -1189,18 +1342,27 @@ export function renderDrawerPanel(
                   <button type="button" class="btn-sm primary" data-action="remove-stop" data-index="0">${esc(t('nav.depart_now'))}</button>
                 </div>`
               : ''
-          }<div class="route-timeline" data-key="route-list">${ship.route
-            .map(
-              (stop, idx) => `<div class="route-row" data-key="route-${idx}">
-                <span class="slot-idx">${idx + 1}</span>
-                ${ti(routeStopIconName(stop.kind), { size: 14 })}
-                <span class="route-label">${esc(formatRouteStop(stop, view))}</span>
-                <button type="button" class="icon-chip-btn" data-action="remove-stop" data-index="${idx}" title="${esc(t('ship.factory_cancel'))}" aria-label="${esc(t('ship.factory_cancel'))}">
-                  ${ti('circle-x', { size: 14 })}
-                </button>
-              </div>`,
-            )
-            .join('')}</div>`;
+          }${routeFuelCurve(view, plan)}<ol class="route-orders" data-key="route-list">${ship.route
+            .map((stop, idx) => {
+              const name = formatRouteStop(stop, view, idx < ship.route.length - 1);
+              const remove = esc(t('nav.remove', { name }));
+              const arrival = plan.arrivals[idx];
+              const timing = arrival ? routeTime(arrival.elapsed)
+                : idx === 0 && (ship.nav_mode === 'following' || ship.nav_mode === 'orbiting')
+                  ? t(ship.nav_mode === 'following' ? 'nav.mode_following' : 'nav.mode_orbiting')
+                  : t('nav.no_eta');
+              return `<li data-key="route-${idx}">
+                <div class="route-row">
+                  <span class="route-pin">${idx + 1}</span>
+                  ${ti(routeStopIconName(stop.kind), { size: 14 })}
+                  <strong>${esc(name)}</strong>
+                  <span class="route-eta">${esc(timing)}</span>
+                  <button type="button" class="icon-chip-btn" data-action="remove-stop" data-index="${idx}" title="${remove}" aria-label="${remove}">
+                    ${ti('circle-x', { size: 16 })}
+                  </button>
+                </div>
+              </li>`;
+            }).join('')}</ol>`;
 
     const speedPresets = [
       { label: t('nav.preset_eco'), speed: 56 },
@@ -1247,7 +1409,7 @@ export function renderDrawerPanel(
             <div class="horizon-group">${presetsHtml}</div>
           </div>
         </div>
-        <input class="range-input" type="range" min="42" max="158" step="4" value="${Math.round(ship.cruise_speed)}" data-range="cruise-speed" />
+        <input class="range-input" aria-label="${esc(t('nav.cruise_speed'))}" type="range" min="42" max="158" step="4" value="${Math.round(ship.cruise_speed)}" data-range="cruise-speed" />
 
         <div class="nav-metrics-grid">
           <div class="metric-card ${preview.runs_out_of_fuel ? 'is-warn' : ''}">
@@ -1746,17 +1908,8 @@ export function bindPanelActions(
       case 'toggle-tech': {
         const tid = btn.dataset['tech'] as TechId | undefined;
         if (!tid) return;
-        const current = [...view.self_ship.active_projects];
-        const pos = current.indexOf(tid);
-        if (pos >= 0) {
-          current.splice(pos, 1);
-        } else {
-          if (current.length >= view.self_ship.max_research_projects) {
-            current.shift();
-          }
-          current.push(tid);
-        }
-        cb.send({ type: 'set_research_projects', projects: current });
+        if (!view.self_ship.max_research_projects) return;
+        cb.send({ type: 'set_research_projects', projects: view.self_ship.active_projects.includes(tid) ? [] : [tid] });
         break;
       }
       case 'clear-route':
@@ -1882,7 +2035,9 @@ export function bindPanelActions(
   root.addEventListener('change', (event) => {
     const input = event.target as HTMLInputElement;
     if (input.closest(`.${READONLY_CLASS}`)) return;
-    if (input.dataset['toggle'] === 'auto-engage') {
+    if (input.dataset['toggle'] === 'auto-equip') {
+      cb.send({ type: 'set_auto_equip', enabled: input.checked });
+    } else if (input.dataset['toggle'] === 'auto-engage') {
       cb.send({ type: 'set_auto_engage', enabled: input.checked });
     }
   });

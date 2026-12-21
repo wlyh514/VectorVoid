@@ -23,7 +23,9 @@ A core component of the game. Be flexible when coding this part as more resource
 
 Each ship has a fixed slots for facilities (make it 16 for now). Repurposing slots for different facilities is the major way of controlling resource production and consumption. Code should be ready for future extension 
 
-A facility module is an 'unquiped' facility, can be placed into a slot to be equipped. Equipping takes a certain time, especially for weaponaries. 
+Each ship starts with two different modules in cargo, drawn from the blueprints unlocked by its starting technologies. The match seed determines the draw.
+
+Auto-equip is on by default. When a module finishes in the factory queue, it starts equipping in the first empty slot. If all slots are occupied or auto-equip is off, the module goes into cargo. Equipping takes the same time whether started automatically or manually. Changing the setting leaves existing cargo and slots alone.
 
 - Residential District: Increase the population on the ship by people working on such facilities * some factor
 - Research Station: Each lab supports up to seven researchers. Add labs to use a larger crew, or upgrade a lab to increase output per researcher.
@@ -37,7 +39,7 @@ Ratio of active / non-active population can be adjusted with a slider. All activ
 
 ## Tech Tree
 
-The match's research progress multiplier scales base lab output (default 1×, range 0.1×–10×). The pulsar bonus applies separately. Players can run one project per research station. Projects fall into overlapping categories:
+The match's research progress multiplier scales base lab output (default 1×, range 0.1×–10×). The pulsar bonus applies separately. All labs pool their output into one project at a time. Switching technologies preserves progress. A research special project occupies that same slot until paused or completed. The Tech tree shows every technology, its prerequisites and progress. Projects fall into overlapping categories:
 
 - Projects that unlocks other projects
 - Unlocks facility module blueprints
@@ -45,7 +47,7 @@ The match's research progress multiplier scales base lab output (default 1×, ra
 - Survaliance, allow civ to see further, takes effect immediately,
 - Special project that unlocks warp gate activation technique
 
-Project tree structure is shared by all civs. 
+All civilizations share the same technology graph. Drag to pan between branches. Hover or focus a technology to inspect its requirements, progress and benefits, or click or tap to select it.
 
 ## The Map 
 
@@ -56,7 +58,9 @@ The galaxy would look somewhat like in the gravity prototype. Some additions
 
 ## Navigating the galaxy
 
-There will be munal control and autopilot just like in the gravity prototype, but players will be able to plan more sophistiated routes e.g. make waypoints, orbit planet, follow some target, set cruising speed, view route fuel cost etc. Players will have access the entire game map as a control/route planning interface. 
+Players can steer manually or plan an autopilot route on the map, set cruise speed, follow targets and review estimated fuel costs. Right-click replaces the route. Shift + right-click or a stationary long press on touch appends a waypoint. Coordinates are flybys without arrival braking; the ship coasts after the last one. A star or planet is a flyby with collision clearance unless it ends the route, in which case the ship enters orbit. Appending while already in orbit departs immediately. 
+
+Navigation plots projected fuel against elapsed years, including stellar refueling. The line and shaded area distinguish turning, acceleration, cruising and deceleration. Numbered markers on the time axis match orders to estimated arrivals. Orders beyond the forecast remain in the list without an invented arrival time.
 
 ## Combat and Information
 
@@ -67,6 +71,8 @@ Types of weapons:
 - Artilery: long distance, mid accuracy. high atk, long cd
 - Drones: short distance, high accuracy, mid atk, reduces opponent artilery accuracy on self  
 - Mine: manually deployed (ejected with velocity), activated by other ships at short distance, high damage
+- Phase Blink: instantly travel up to 1,350 km for 14 fuel, with a 12-year cooldown.
+- Mini black hole: deflects ships on impact, dealing 3 damage plus 0.04 per unit of impact speed.
 
 When a ship is down (hp <=0), it becomes a floating debries without power. Ships near it can loot resources from it. Looting takes time
 

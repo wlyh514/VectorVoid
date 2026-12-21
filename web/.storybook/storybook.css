@@ -53,6 +53,11 @@ body,
   max-height: 540px;
 }
 
+.sb-window-frame.cmd-window-tech:has(.has-tree) {
+  height: 640px;
+  max-height: 85dvh;
+}
+
 @media (max-width: 720px) {
   .sb-dock-preview {
     flex-direction: column;

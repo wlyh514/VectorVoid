@@ -188,6 +188,7 @@ const meta: Meta<ConsoleStoryArgs> = {
 
           <div class="chart-footer">
             <span class="chart-hint">${t('chart.hint')}</span>
+            <span class="chart-hint-mobile">${t('chart.hint_mobile')}</span>
             <span class="chart-hint-spectate">${t('chart.hint_spectate')}</span>
             <div class="flight-pill">
               ${ti('gauge', { size: 14 })}
@@ -415,6 +416,10 @@ export const MultiWindowWorkspace: Story = {
 
 export const PanelsHidden: Story = {
   args: { ...PANEL_WORKSPACE, panelsHidden: true },
+};
+
+export const WaypointFlybys: Story = {
+  args: { initialWindow: 'none', secondaryWindow: 'none', galaxyOverview: false, mapZoom: 0.18 },
 };
 
 export const WideMap: Story = {

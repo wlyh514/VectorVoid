@@ -117,6 +117,7 @@ fn own_ship_update(old: &wire::OwnShipView, new: &wire::OwnShipView) -> wire::Ow
         slots: changed!(slots, Slots),
         weapon_cooldowns: changed!(weapon_cooldowns, Doubles),
         inventory: changed!(inventory, Inventory),
+        auto_equip: changed!(auto_equip),
         factory_queue: changed!(factory_queue, FactoryQueue),
         factory_progress: changed!(factory_progress),
         rates: changed!(rates).flatten(),

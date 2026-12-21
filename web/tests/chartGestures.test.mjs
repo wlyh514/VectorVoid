@@ -43,6 +43,32 @@ test('map +/- scale buttons step through exactly 3 discrete zoom levels', () => 
   assert.equal(stepZoomLevel(1.9, -1, steps), steps[2]);
 });
 
+test('Shift + right click and a stationary touch hold append once without selecting', () => {
+  const events = [];
+  const ctrl = new ChartGestureController({
+    hasView: () => true,
+    isNearOwnShip: () => false,
+    onWaypointClick: (x, y) => events.push(['append', x, y]),
+    onSelectTap: (x, y) => events.push(['tap', x, y]),
+    onPanBy: () => {},
+  });
+  const right = { ...touch(1, 10, 20), pointerType: 'mouse', button: 2, shiftKey: true };
+  ctrl.pointerDown(right);
+  ctrl.pointerEnd(right, false);
+  const down = { ...touch(2, 30, 40), timeStamp: 100 };
+  const held = { ...down, timeStamp: 700 };
+  ctrl.pointerDown(down);
+  ctrl.pointerEnd(held, false);
+  ctrl.pointerDown(down);
+  ctrl.pointerEnd(held, true);
+  ctrl.pointerDown(down);
+  ctrl.pointerMove({ ...down, clientX: 60 });
+  ctrl.pointerEnd(held, false);
+  ctrl.pointerDown(down);
+  ctrl.pointerEnd({ ...down, timeStamp: 190 }, false);
+  assert.deepEqual(events, [['append', 10, 20], ['append', 30, 40], ['tap', 30, 40]]);
+});
+
 test('two-finger pinch zooms smoothly around midpoint and never triggers accidental taps', () => {
   const events = [];
   let following = false;

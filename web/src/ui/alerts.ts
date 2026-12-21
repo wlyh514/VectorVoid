@@ -194,20 +194,17 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
     ? catalog.special_projects.find((spec) => spec.id === activeSp.kind)?.queue
     : undefined;
 
-  // 6. Idle research slot(s)
-  const availableTechs = catalog.techs.filter(
-    (spec) => canResearchTech(s.completed_tech_mask, spec, catalog) && !s.active_projects.includes(spec.id),
-  );
-  const idleResearchSlots = Math.max(0, s.max_research_projects - s.active_projects.length);
-  if (activeSpQueue !== 'research' && idleResearchSlots > 0 && availableTechs.length > 0) {
+  // 6. Idle research
+  if (s.max_research_projects > 0 && !s.active_projects.length &&
+      catalog.techs.some((spec) => canResearchTech(s.completed_tech_mask, spec, catalog))) {
     alerts.push({
       id: 'idle-research',
       tone: 'warn',
       icon: 'microscope',
       iconColor: '#e6b85c',
-      badge: String(idleResearchSlots),
+      badge: '1',
       title: t('alert.idle_research_title'),
-      desc: t('alert.idle_research_desc', { idle: idleResearchSlots }),
+      desc: t('alert.idle_research_desc'),
       action: { kind: 'open-window', windowId: 'tech' },
       urgent: false,
     });

@@ -325,6 +325,7 @@ function fromOwnShip(s: Wire.OwnShipView): Domain.OwnShipView {
     resources: fromResources(required(s.resources, 'ship resources')), caps: fromResources(required(s.caps, 'ship resource caps')),
     population: s.population, max_population: s.maxPopulation, active_ratio: s.activeRatio, biomass_depleted: s.biomassDepleted,
     slots: s.slots.map(fromSlot), weapon_cooldowns: s.weaponCooldowns, inventory: s.inventory.map(fromModule),
+    auto_equip: s.autoEquip,
     factory_queue: s.factoryQueue.map(blueprint.decode), factory_progress: s.factoryProgress,
     active_special_project: s.activeSpecialProject ?? null,
     rates: fromRates(required(s.rates, 'ship economy rates')), completed_tech_mask: s.completedTechMask,
@@ -356,6 +357,7 @@ function applyOwnShip(s: Domain.OwnShipView, p: Wire.OwnShipPatch): Domain.OwnSh
     slots: p.slots ? p.slots.items.map(fromSlot) : s.slots,
     weapon_cooldowns: p.weaponCooldowns?.items ?? s.weapon_cooldowns,
     inventory: p.inventory ? p.inventory.items.map(fromModule) : s.inventory,
+    auto_equip: p.autoEquip ?? s.auto_equip,
     factory_queue: p.factoryQueue ? p.factoryQueue.items.map(blueprint.decode) : s.factory_queue,
     factory_progress: p.factoryProgress ?? s.factory_progress,
     active_special_project: p.activeSpecialProject ? p.activeSpecialProject.value ?? null : s.active_special_project,
@@ -480,6 +482,7 @@ function fromDustCloud(d: Wire.DustCloud): Domain.DustCloud {
 
 function fromRoutePreview(r: Wire.RoutePreview): Domain.RoutePreview {
   return {
+    samples: r.samples,
     points: r.points, estimated_time: r.estimatedTime, estimated_fuel_cost: r.estimatedFuelCost,
     fuel_after: r.fuelAfter, runs_out_of_fuel: r.runsOutOfFuel, impact_hazard: r.impactHazard,
   };
@@ -575,6 +578,7 @@ export function toCommand(c: Domain.Command): MessageInitShape<typeof Wire.Comma
     case 'equip_module': return { action: { case: 'equipModule', value: { slotIndex: c.slot_index, itemId: c.item_id } } };
     case 'unequip_slot': return { action: { case: 'unequipSlot', value: { slotIndex: c.slot_index } } };
     case 'toggle_slot': return { action: { case: 'toggleSlot', value: { slotIndex: c.slot_index, enabled: c.enabled } } };
+    case 'set_auto_equip': return { action: { case: 'setAutoEquip', value: { enabled: c.enabled } } };
     case 'queue_factory': return { action: { case: 'queueFactory', value: { blueprint: blueprint.encode(c.blueprint) } } };
     case 'cancel_factory_queue': return { action: { case: 'cancelFactoryQueue', value: { queueIndex: c.queue_index } } };
     case 'set_research_projects': return { action: { case: 'setResearchProjects', value: { projects: c.projects.map(tech.encode) } } };

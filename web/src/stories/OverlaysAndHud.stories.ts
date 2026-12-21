@@ -182,10 +182,11 @@ export const ContextInspectors: StoryObj = {
     grid.className = 'sb-grid';
 
     const selections: ChartSelection[] = [
-      { kind: 'none' },
-      { kind: 'star', starId: 0 },
+      // Keep mixed research and population rewards side by side.
       { kind: 'star', starId: 1 },
       { kind: 'planet', planetId: 0 },
+      { kind: 'none' },
+      { kind: 'star', starId: 0 },
       { kind: 'gate', gateId: 0 },
       { kind: 'gate', gateId: 1 },
       { kind: 'gate', gateId: 2 },

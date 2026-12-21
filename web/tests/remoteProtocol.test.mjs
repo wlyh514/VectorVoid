@@ -8,6 +8,7 @@ const ship = {
   id: 12, name: 'Pilot', color: '#777', pos: { x: 8 }, vel: {}, thrust: {}, gravity: {}, drivePenalty: {}, netAccel: {},
   resources: { fuel: 2 }, caps: { fuel: 100 }, rates: { flows: {} }, hp: 5, alive: true, deathReason: 1,
   slots: [{ state: { case: 'empty', value: {} } }], weaponCooldowns: [2], inventory: [{ itemId: 7 }],
+  autoEquip: true,
   factoryQueue: [0], techProgress: [1], activeProjects: [0], navMode: 1,
   route: [{ kind: { case: 'waypoint', value: { x: 3 } } }], targetShip: 8,
 };
@@ -20,14 +21,18 @@ test('ship deltas preserve omitted fields and apply zero, false, null, and empty
   const before = view();
   const after = patch(before, { selfShip: {
     pos: {}, resources: {}, hp: 0, alive: false, deathReason: {}, name: '',
+    autoEquip: false,
     slots: {}, weaponCooldowns: {}, inventory: {}, factoryQueue: {}, techProgress: {},
     activeProjects: {}, navMode: 0, route: {}, targetShip: { value: 0 },
   } });
   const expected = view({ selfShip: {
     ...ship, pos: {}, resources: {}, hp: 0, alive: false, deathReason: undefined, name: '',
+    autoEquip: false,
     slots: [], weaponCooldowns: [], inventory: [], factoryQueue: [], techProgress: [],
     activeProjects: [], navMode: 0, route: [], targetShip: 0,
   } });
+  assert.equal(before.self_ship.auto_equip, true);
+  assert.equal(after.self_ship.auto_equip, false);
   assert.deepEqual(after, expected);
   assert.deepEqual(before, view());
   const next = patch(after, { selfShip: { targetShip: {}, deathReason: { value: 0 } } });

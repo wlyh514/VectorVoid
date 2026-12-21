@@ -7,6 +7,7 @@ const ZOOM_STEP_TOLERANCE = 1.04;
 const PINCH_MIN_DIST_PX = 4;
 const PINCH_UNLOCK_PAN_PX = 8;
 const TAP_SLOP_PX = 5;
+const WAYPOINT_HOLD_MS = 450;
 
 export function computeGalaxyOverviewZoom(width: number, height: number, mapHalf: number): number {
   const safeHalf = Math.max(1000, mapHalf);
@@ -65,6 +66,7 @@ export interface PointerSample {
   readonly button: number;
   readonly pointerType: string;
   readonly shiftKey: boolean;
+  readonly timeStamp: number;
 }
 
 export interface ChartGestureCallbacks {
@@ -89,7 +91,7 @@ interface Point {
 
 /**
  * Pure multi-pointer gesture state machine for the star chart canvas:
- * - Single pointer: tap to inspect, drag ship for thrust, drag empty space to pan, Shift+Click waypoint
+ * - Single pointer: tap to inspect, drag ship for thrust, drag empty space to pan, hold to append
  * - Two pointers: pinch to zoom smoothly with simultaneous midpoint pan
  */
 export class ChartGestureController {
@@ -99,6 +101,7 @@ export class ChartGestureController {
   private downPos: Point = { x: 0, y: 0 };
   private lastPos: Point = { x: 0, y: 0 };
   private moved = false;
+  private downTime = 0;
   private lastPinchDist = 0;
   private lastPinchMid: Point = { x: 0, y: 0 };
   private pinchStartMid: Point = { x: 0, y: 0 };
@@ -148,18 +151,15 @@ export class ChartGestureController {
 
   pointerDown(e: PointerSample): boolean {
     if (!this.cb.hasView()) return false;
-    if (e.pointerType === 'mouse' && e.button !== 0) return false;
+    if (e.pointerType === 'mouse' && e.button !== 0) {
+      if (e.button === 2 && e.shiftKey) this.cb.onWaypointClick(e.clientX, e.clientY);
+      return false;
+    }
 
     this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (this.pointers.size === 1) {
-      if (e.shiftKey) {
-        this.pointers.delete(e.pointerId);
-        this.cb.onWaypointClick(e.clientX, e.clientY);
-        this.mode = 'none';
-        this.primaryPointerId = null;
-        return false;
-      }
+      this.downTime = e.timeStamp;
       this.primaryPointerId = e.pointerId;
       this.downPos = { x: e.clientX, y: e.clientY };
       this.lastPos = { x: e.clientX, y: e.clientY };
@@ -240,7 +240,7 @@ export class ChartGestureController {
       this.moved = true;
     }
 
-    if (this.mode === 'thrust') {
+    if (this.mode === 'thrust' && this.moved) {
       this.cb.onThrustDrag(e.clientX, e.clientY);
     } else if (this.mode === 'pan' && this.moved) {
       this.cb.onPanBy(dx, dy);
@@ -282,10 +282,13 @@ export class ChartGestureController {
       !cancelled &&
       !this.moved &&
       this.cb.hasView() &&
-      !e.shiftKey &&
       e.pointerId === this.primaryPointerId
     ) {
-      this.cb.onSelectTap(e.clientX, e.clientY);
+      if (e.pointerType === 'touch' && e.timeStamp - this.downTime >= WAYPOINT_HOLD_MS) {
+        this.cb.onWaypointClick(e.clientX, e.clientY);
+      } else {
+        this.cb.onSelectTap(e.clientX, e.clientY);
+      }
     }
     this.mode = 'none';
     this.primaryPointerId = null;

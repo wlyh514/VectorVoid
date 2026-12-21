@@ -1131,48 +1131,28 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
     }
 
     // 6. Research project planning (respects personality openings + extraction chain).
-    let max_proj = econ
-        .research_station_count()
-        .saturating_sub(usize::from(active_sp_queue == Some(SpecialProjectQueue::Research)))
-        .max(usize::from(active_sp_queue != Some(SpecialProjectQueue::Research)));
-    if max_proj > 0 {
+    if active_sp_queue != Some(SpecialProjectQueue::Research) {
         let opening = tech_priority(ctx.personality)
             .iter()
             .take(2)
             .copied()
             .find(|&t| tech.can_research(t));
         let priority = opening.or_else(|| GATE_RESEARCH.into_iter().find(|&t| tech.can_research(t)));
-        let needs_refresh = tech.active_projects.is_empty()
-            || tech.active_projects.len() < max_proj
-            || tech.active_projects.iter().any(|t| !tech.can_research(*t));
-        if let Some(project) = priority {
+        let next = priority.or_else(|| {
+            if !tech.active_projects.is_empty() {
+                return None;
+            }
+            tech_priority(ctx.personality)
+                .iter()
+                .chain(&crate::catalog::ALL_TECHS)
+                .copied()
+                .find(|&t| tech.can_research(t))
+        });
+        if let Some(project) = next {
             if tech.active_projects.as_slice() != [project] {
                 out.push(Command::SetResearchProjects {
                     projects: vec![project],
                 });
-            }
-        } else if needs_refresh {
-            let mut chosen = Vec::with_capacity(max_proj);
-            for &t in tech_priority(ctx.personality) {
-                if chosen.len() >= max_proj {
-                    break;
-                }
-                if tech.can_research(t) {
-                    chosen.push(t);
-                }
-            }
-            if chosen.is_empty() {
-                for &t in &crate::catalog::ALL_TECHS {
-                    if chosen.len() >= max_proj {
-                        break;
-                    }
-                    if tech.can_research(t) {
-                        chosen.push(t);
-                    }
-                }
-            }
-            if !chosen.is_empty() && chosen != tech.active_projects {
-                out.push(Command::SetResearchProjects { projects: chosen });
             }
         }
     }

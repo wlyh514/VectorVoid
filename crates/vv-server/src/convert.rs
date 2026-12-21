@@ -217,6 +217,7 @@ impl From<OwnShipView> for wire::OwnShipView {
             slots: v.slots.into_iter().map(Into::into).collect(),
             weapon_cooldowns: v.weapon_cooldowns.into(),
             inventory: v.inventory.into_iter().map(Into::into).collect(),
+            auto_equip: v.auto_equip,
             factory_queue: v.factory_queue.into_iter().map(|id| wire::BlueprintId::from(id) as i32).collect(),
             factory_progress: v.factory_progress,
             rates: Some(v.rates.into()),
@@ -518,6 +519,17 @@ impl From<DustCloud> for wire::DustCloud {
 impl From<RoutePreview> for wire::RoutePreview {
     fn from(v: RoutePreview) -> Self {
         Self {
+            samples: v
+                .samples
+                .into_iter()
+                .map(|s| wire::RouteSample {
+                    elapsed: s.elapsed,
+                    fuel: s.fuel,
+                    stop: s.stop,
+                    vx: s.vx,
+                    vy: s.vy,
+                })
+                .collect(),
             points: v.points,
             estimated_time: v.estimated_time,
             estimated_fuel_cost: v.estimated_fuel_cost,
@@ -811,6 +823,7 @@ impl TryFrom<wire::Command> for Command {
             Action::EquipModule(v) => Self::EquipModule { slot_index: v.slot_index as usize, item_id: v.item_id },
             Action::UnequipSlot(v) => Self::UnequipSlot { slot_index: v.slot_index as usize },
             Action::ToggleSlot(v) => Self::ToggleSlot { slot_index: v.slot_index as usize, enabled: v.enabled },
+            Action::SetAutoEquip(v) => Self::SetAutoEquip { enabled: v.enabled },
             Action::QueueFactory(v) => Self::QueueFactory { blueprint: Decoded::try_from(v.blueprint)?.0 },
             Action::CancelFactoryQueue(v) => Self::CancelFactoryQueue { queue_index: v.queue_index as usize },
             Action::SetResearchProjects(v) => Self::SetResearchProjects {

@@ -517,7 +517,7 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         weapon: None,
         hull_repair: None,
         ability: Some(AbilityStats {
-            range: 540.0,
+            range: 1350.0,
             fuel_cost: 14.0,
             cooldown: 12.0,
             duration: 0.0,

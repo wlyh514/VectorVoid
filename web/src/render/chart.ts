@@ -1184,39 +1184,28 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     route.forEach((stop, idx) => {
       let tx = prevX;
       let ty = prevY;
+      const body = stop.kind === 'orbit_star' || stop.kind === 'orbit_planet';
+      const flyby = stop.kind === 'waypoint' || (body && idx < route.length - 1);
       if (stop.kind === 'waypoint') {
         tx = sx(stop.x);
         ty = sy(stop.y);
-      } else if (stop.kind === 'orbit_star') {
-        const s = view.stars.find((st) => st.id === stop.star_id);
-        if (!s) return;
-        tx = sx(s.pos.x);
-        ty = sy(s.pos.y);
-        const locked = idx === 0 && view.self_ship.nav_mode === 'orbiting';
-        ctx.strokeStyle = locked ? '#5ce0a0cc' : '#74e2f288';
-        ctx.lineWidth = locked ? 1.8 : 1.3;
-        if (!locked) ctx.setLineDash([7, 5]);
-        if (circleIntersectsViewport(tx, ty, stop.radius * zoom, width, height, 2)) {
+      } else if (body) {
+        const target = stop.kind === 'orbit_star'
+          ? view.stars.find((star) => star.id === stop.star_id)
+          : view.planets.find((planet) => planet.id === stop.planet_id);
+        if (!target) return;
+        tx = sx(target.pos.x);
+        ty = sy(target.pos.y);
+        if (!flyby && circleIntersectsViewport(tx, ty, stop.radius * zoom, width, height, 2)) {
+          const locked = idx === 0 && view.self_ship.nav_mode === 'orbiting';
+          ctx.strokeStyle = locked ? '#5ce0a0cc' : stop.kind === 'orbit_star' ? '#74e2f288' : '#6ee7a899';
+          ctx.lineWidth = locked ? 1.8 : 1.3;
+          if (!locked) ctx.setLineDash([7, 5]);
           ctx.beginPath();
           ctx.arc(tx, ty, stop.radius * zoom, 0, TAU);
           ctx.stroke();
+          ctx.setLineDash([]);
         }
-        ctx.setLineDash([]);
-      } else if (stop.kind === 'orbit_planet') {
-        const p = view.planets.find((pl) => pl.id === stop.planet_id);
-        if (!p) return;
-        tx = sx(p.pos.x);
-        ty = sy(p.pos.y);
-        const locked = idx === 0 && view.self_ship.nav_mode === 'orbiting';
-        ctx.strokeStyle = locked ? '#5ce0a0e0' : '#6ee7a899';
-        ctx.lineWidth = locked ? 1.8 : 1.3;
-        if (!locked) ctx.setLineDash([5, 4]);
-        if (circleIntersectsViewport(tx, ty, stop.radius * zoom, width, height, 2)) {
-          ctx.beginPath();
-          ctx.arc(tx, ty, stop.radius * zoom, 0, TAU);
-          ctx.stroke();
-        }
-        ctx.setLineDash([]);
       } else if (stop.kind === 'dock_gate') {
         const g = view.gates.find((gt) => gt.id === stop.gate_id);
         if (!g) return;
@@ -1252,7 +1241,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       ctx.setLineDash([]);
 
       // Waypoint diamond node
-      if (stop.kind === 'waypoint' && tx >= -40 && tx <= width + 6 && ty >= -10 && ty <= height + 10) {
+      if (flyby && tx >= -40 && tx <= width + 6 && ty >= -10 && ty <= height + 10) {
         ctx.fillStyle = '#74e2f2';
         ctx.beginPath();
         ctx.moveTo(tx, ty - 5);
@@ -1260,9 +1249,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.lineTo(tx, ty + 5);
         ctx.lineTo(tx - 5, ty);
         ctx.closePath();
+        ctx.strokeStyle = '#091625';
+        ctx.lineWidth = 3;
+        ctx.stroke();
         ctx.fill();
         ctx.font = '600 10px ui-monospace, monospace';
         ctx.fillStyle = '#d6f4fb';
+        ctx.strokeText(String(idx + 1), tx + 8, ty + 3);
         ctx.fillText(String(idx + 1), tx + 8, ty + 3);
       }
 

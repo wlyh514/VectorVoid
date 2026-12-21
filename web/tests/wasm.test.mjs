@@ -73,6 +73,10 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
   ex.vv_step(10);
   const vOrbit = view();
   assert.equal(vOrbit.self_ship.nav_mode, 'orbiting');
+  const forecast = vOrbit.route_preview;
+  assert.equal(forecast.samples[0].fuel, vOrbit.self_ship.resources.fuel);
+  assert.equal(forecast.samples.at(-1).fuel, forecast.fuel_after);
+  assert.equal(forecast.samples.at(-1).elapsed, forecast.estimated_time);
   assert.ok(Math.abs(vOrbit.time_years - vOrbit.time) < 1e-6);
 
   // Issue waypoint route command and step 120 ticks (2 simulation seconds = 2 in-game years)

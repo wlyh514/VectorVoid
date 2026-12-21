@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "id name color pos vel thrust heading engine_power gravity drive_penalty net_accel ",
             "alive extracted death_reason hp max_hp taking_wall_damage sensor_range resources caps ",
             "population max_population active_ratio biomass_depleted slots weapon_cooldowns ",
-            "inventory factory_queue factory_progress rates completed_tech_mask tech_progress ",
+            "inventory auto_equip factory_queue factory_progress rates completed_tech_mask tech_progress ",
             "active_projects max_research_projects nav_mode cruise_speed route orbit_captured ",
             "target_ship auto_engage drone_jamming sensor_range_lv2 active_special_project",
         )),

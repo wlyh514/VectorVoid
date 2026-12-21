@@ -94,6 +94,14 @@ pub enum FacilitySlot {
 }
 
 impl FacilitySlot {
+    pub(crate) fn equipping(module: ModuleItem) -> Self {
+        let total = module.blueprint.spec().equip_time;
+        Self::Equipping {
+            module,
+            remaining: total,
+            total,
+        }
+    }
     #[inline]
     pub fn is_empty(&self) -> bool {
         matches!(self, Self::Empty)
@@ -162,6 +170,7 @@ pub struct ShipEconomy {
     pub biomass_depleted: bool,
     pub slots: [FacilitySlot; FACILITY_SLOTS],
     pub inventory: Vec<ModuleItem>,
+    pub auto_equip: bool,
     pub factory_queue: Vec<BlueprintId>,
     pub factory_progress: f64,
     pub active_special_project: Option<u32>,
