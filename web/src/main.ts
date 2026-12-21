@@ -55,6 +55,7 @@ import {
   type WindowId,
 } from './ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from './ui/resourceCharts.ts';
+import { createSpecialProjectPopup } from './ui/specialProjectPopup.ts';
 import {
   formatDurationYears,
   formatSignedPerYear,
@@ -87,6 +88,7 @@ const abilityBar = $<HTMLElement>('ability-bar');
 const abilityTargetBanner = $<HTMLElement>('ability-target-banner');
 const vectorLegend = $<HTMLElement>('vector-legend');
 const endOverlay = $<HTMLElement>('end-overlay');
+const spRewardPopupEl = $<HTMLElement>('sp-reward-popup');
 const guideModal = $<HTMLElement>('guide-modal');
 const sessionModal = $<HTMLDialogElement>('session-modal');
 const frontTitle = $('front-title');
@@ -697,8 +699,20 @@ const alertTray = createAlertTray(alertTrayEl, (action: AlertAction) => {
       }
       break;
     }
+    case 'open-special-project-reward': {
+      if (catalog) spPopup.show(action.event, catalog);
+      break;
+    }
   }
   forceRefreshPanels();
+});
+
+const spPopup = createSpecialProjectPopup(spRewardPopupEl, {
+  onOpenWindow(id) {
+    setPanelsHidden(false);
+    winMgr.open(id);
+    forceRefreshPanels();
+  },
 });
 
 const winMgr = createWindowManager({
@@ -1137,6 +1151,7 @@ function clearSession(): void {
   selection = { kind: 'none' };
   briefingOpen = true;
   alertTray.resetDismissed();
+  spPopup.reset();
   chart.resetFog();
   activePanelPointer = false;
   refreshOnNextSnapshot = false;
@@ -1197,6 +1212,7 @@ function publishView(view: PlayerView): void {
   displayedShipId = view.self_ship.id;
   if (perspectiveChanged) {
     displayedTarget = target;
+    spPopup.dismissAll();
     if (target !== null) setAbilityTargetMode('none');
     document.body.classList.toggle('is-inspecting', target !== null);
     selection = hoverSelection = { kind: 'none' };
@@ -1226,6 +1242,13 @@ function publishView(view: PlayerView): void {
     else chart.syncTrace(view, revealMap);
   } else if (!replay || replay.seeking === null) {
     chart.syncTrace(view, revealMap);
+  }
+  if (catalog) {
+    const canPopup = target === null && !replay && !finished && view.self_ship.alive && !view.self_ship.extracted;
+    spPopup.syncView(view, catalog, canPopup);
+    if (!canPopup && (finished || !view.self_ship.alive || view.self_ship.extracted)) {
+      spPopup.dismissAll();
+    }
   }
   if (refreshOnNextSnapshot && !activePanelPointer) {
     refreshOnNextSnapshot = false;
@@ -1419,6 +1442,7 @@ $('locale-btn').addEventListener('click', () => {
 });
 onLocaleChange(() => {
   applyStaticTranslations();
+  spPopup.refreshLocale();
   if (clientScreen.phase === 'title' || clientScreen.phase === 'menu' || clientScreen.phase === 'leave') {
     syncClientScreen();
   }
@@ -1921,6 +1945,10 @@ window.addEventListener('keydown', (e) => {
     }
     if (clientScreen.phase === 'help') {
       dismissHelpModal();
+      return;
+    }
+    if (spPopup.isOpen()) {
+      spPopup.dismiss();
       return;
     }
     if (windowLayer.hidden) {

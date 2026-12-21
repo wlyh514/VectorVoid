@@ -180,7 +180,7 @@ function facilityCategoryOf(kind: FacilityKind): FacilityCategory {
   }
 }
 
-const FACILITY_ACCENTS: Record<FacilityKind, string> = {
+export const FACILITY_ACCENTS: Record<FacilityKind, string> = {
   residential: '#5ce0a0',
   research: '#b38cf7',
   artillery: '#ef6c72',
@@ -193,7 +193,7 @@ const FACILITY_ACCENTS: Record<FacilityKind, string> = {
   blackhole_generator: '#f472b6',
 };
 
-const TECH_CAT_ACCENTS: Record<TechCategory, string> = {
+export const TECH_CAT_ACCENTS: Record<TechCategory, string> = {
   extraction: '#e6b85c',
   surveillance: '#4fd1c5',
   efficiency: '#5ce0a0',
@@ -253,7 +253,7 @@ function blueprintMatchesFilter(bp: BlueprintSpec, filter: BlueprintFilter): boo
   return bp.kind === 'storage' || bp.kind === 'repair';
 }
 
-function blueprintStatChips(bp: BlueprintSpec): string[] {
+export function blueprintStatChips(bp: BlueprintSpec): string[] {
   const stats: string[] = [];
   if (bp.pop_cap_bonus > 0) stats.push(`+${bp.pop_cap_bonus} Pop`);
   if (bp.research_per_worker > 0) stats.push(`${bp.research_per_worker.toFixed(2)} Sci/w`);
@@ -1026,20 +1026,7 @@ export function renderDrawerPanel(
     const ratePerProject = ship.rates.research_rate;
 
     const gatePath = gatePrerequisites(catalog);
-    const techBadges = (spec: TechSpec): string[] => {
-      const badges: string[] = [];
-      if (spec.unlocks_gate_activation) badges.push(t('tech.gate_badge'));
-      else if (gatePath.has(spec.id)) badges.push(t('tech.gate_path'));
-      if (spec.unlocks_blueprint) badges.push(t('tech.bp_badge', { bp: tBlueprint(spec.unlocks_blueprint) }));
-      if (spec.sensor_bonus > 0) badges.push(t('tech.sensor_gain', { value: spec.sensor_bonus }));
-      if (spec.fuel_efficiency_bonus > 0) badges.push(t('tech.fuel_gain', { pct: Math.round(spec.fuel_efficiency_bonus * 100) }));
-      if (spec.solar_refuel_bonus > 0) badges.push(t('tech.solar_gain', { pct: Math.round(spec.solar_refuel_bonus * 100) }));
-      if (spec.bio_efficiency_bonus > 0) badges.push(t('tech.bio_gain', { pct: Math.round(spec.bio_efficiency_bonus * 100) }));
-      if (spec.mining_bonus > 0) badges.push(t('tech.mining_gain', { pct: Math.round(spec.mining_bonus * 100) }));
-      if (spec.max_hp_bonus > 0) badges.push(t('tech.hull_gain', { value: spec.max_hp_bonus }));
-      if (spec.research_bonus > 0) badges.push(t('tech.research_gain', { pct: Math.round(spec.research_bonus * 100) }));
-      return badges;
-    };
+    const techBadges = (spec: TechSpec): string[] => techEffectBadges(spec, catalog);
 
     const completedTechs = catalog.techs.filter((spec) =>
       hasTech(ship.completed_tech_mask, spec.id, catalog),
@@ -1585,6 +1572,22 @@ export function renderDrawerPanel(
     );
     return;
   }
+}
+
+export function techEffectBadges(spec: TechSpec, catalog: StaticCatalog): string[] {
+  const gatePath = gatePrerequisites(catalog);
+  const badges: string[] = [];
+  if (spec.unlocks_gate_activation) badges.push(t('tech.gate_badge'));
+  else if (gatePath.has(spec.id)) badges.push(t('tech.gate_path'));
+  if (spec.unlocks_blueprint) badges.push(t('tech.bp_badge', { bp: tBlueprint(spec.unlocks_blueprint) }));
+  if (spec.sensor_bonus > 0) badges.push(t('tech.sensor_gain', { value: spec.sensor_bonus }));
+  if (spec.fuel_efficiency_bonus > 0) badges.push(t('tech.fuel_gain', { pct: Math.round(spec.fuel_efficiency_bonus * 100) }));
+  if (spec.solar_refuel_bonus > 0) badges.push(t('tech.solar_gain', { pct: Math.round(spec.solar_refuel_bonus * 100) }));
+  if (spec.bio_efficiency_bonus > 0) badges.push(t('tech.bio_gain', { pct: Math.round(spec.bio_efficiency_bonus * 100) }));
+  if (spec.mining_bonus > 0) badges.push(t('tech.mining_gain', { pct: Math.round(spec.mining_bonus * 100) }));
+  if (spec.max_hp_bonus > 0) badges.push(t('tech.hull_gain', { value: spec.max_hp_bonus }));
+  if (spec.research_bonus > 0) badges.push(t('tech.research_gain', { pct: Math.round(spec.research_bonus * 100) }));
+  return badges;
 }
 
 const gatePaths = new WeakMap<StaticCatalog, Set<TechId>>();

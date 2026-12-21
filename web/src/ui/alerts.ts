@@ -5,6 +5,7 @@ import { patchHtml } from './domPatch.ts';
 import { ti, type TablerIconName } from './icons.ts';
 import type { WindowId } from './panels.ts';
 import type { ResourceFocus } from './resourceCharts.ts';
+import type { SpecialProjectCompletedEvent } from './specialProjectQueue.ts';
 
 export type AlertTone = 'danger' | 'warn' | 'info' | 'pulsar' | 'good';
 
@@ -13,7 +14,8 @@ export type AlertAction =
   | { readonly kind: 'open-resources'; readonly focus: ResourceFocus }
   | { readonly kind: 'inspect-gate'; readonly gateId: number }
   | { readonly kind: 'focus-contact'; readonly shipId: number }
-  | { readonly kind: 'open-nav-center' };
+  | { readonly kind: 'open-nav-center' }
+  | { readonly kind: 'open-special-project-reward'; readonly event: SpecialProjectCompletedEvent };
 
 export interface AlertBubble {
   readonly id: string;
@@ -380,7 +382,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       badge: null,
       title: t('alert.sp_done_title'),
       desc: `${tSpecialProject(recentSp.project_kind)} · ${formatSpecialReward(recentSp.reward)}`,
-      action: { kind: 'open-window', windowId: 'tech' },
+      action: { kind: 'open-special-project-reward', event: recentSp },
       urgent: false,
     });
   }

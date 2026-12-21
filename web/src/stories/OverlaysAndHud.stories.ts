@@ -16,6 +16,11 @@ import {
   setPanelReadOnly,
 } from '../ui/panels.ts';
 import {
+  createSpecialProjectPopup,
+  renderSpecialProjectPopupHtml,
+} from '../ui/specialProjectPopup.ts';
+import type { SpecialProjectCompletedEvent } from '../ui/specialProjectQueue.ts';
+import {
   createFinalStandings,
   createGateApproach,
   createMockPlayerView,
@@ -652,6 +657,124 @@ export const ReadOnlyContextInspector: StoryObj = {
     }
 
     stage.appendChild(grid);
+    return stage;
+  },
+};
+
+const SAMPLE_SP_COMPLETIONS: readonly SpecialProjectCompletedEvent[] = [
+  {
+    kind: 'special_project_completed',
+    time: 142.5,
+    project_kind: 'ancient_data_vault',
+    reward: { kind: 'complete_tech', preferred: 'phase_folding' },
+  },
+  {
+    kind: 'special_project_completed',
+    time: 168.0,
+    project_kind: 'precursor_relic',
+    reward: { kind: 'grant_module', blueprint: 'phase_teleporter' },
+  },
+  {
+    kind: 'special_project_completed',
+    time: 196.2,
+    project_kind: 'bio_sanctuary',
+    reward: { kind: 'resources', fuel: 20, biomass: 95, mineral: 20, pop: 18 },
+  },
+  {
+    kind: 'special_project_completed',
+    time: 224.8,
+    project_kind: 'solar_anomaly',
+    reward: { kind: 'combo_resources_and_research', fuel: 100, biomass: 0, mineral: 25, research: 60 },
+  },
+  {
+    kind: 'special_project_completed',
+    time: 248.4,
+    project_kind: 'derelict_shipyard',
+    reward: { kind: 'research_progress', amount: 80 },
+  },
+];
+
+export const SpecialProjectRewardPopups: StoryObj = {
+  render: () => {
+    const stage = document.createElement('div');
+    stage.className = 'sb-stage';
+
+    const controlsBar = document.createElement('div');
+    controlsBar.style.display = 'flex';
+    controlsBar.style.flexWrap = 'wrap';
+    controlsBar.style.gap = '8px';
+    controlsBar.style.marginBottom = '10px';
+
+    const log = document.createElement('p');
+    log.className = 'inspect-desc';
+    log.textContent = 'Trigger a completion reward or drag the popup header on desktop.';
+
+    const frame = document.createElement('div');
+    frame.className = 'viewport';
+    frame.style.position = 'relative';
+    frame.style.height = '480px';
+    frame.style.width = '100%';
+    frame.style.border = '1px solid var(--line)';
+    frame.style.borderRadius = '8px';
+    frame.style.background = 'radial-gradient(circle at 50% 45%, #0d1d34, #050a12)';
+    frame.style.overflow = 'hidden';
+
+    const popupEl = document.createElement('section');
+    popupEl.className = 'cmd-window sp-reward-popup';
+    popupEl.setAttribute('role', 'dialog');
+    popupEl.hidden = true;
+    frame.appendChild(popupEl);
+
+    const popup = createSpecialProjectPopup(popupEl, {
+      onOpenWindow(id) {
+        log.textContent = `onOpenWindow('${id}')`;
+      },
+    });
+
+    const labels = ['Complete Tech', 'Grant Module', 'Resources', 'Combo', 'Research Burst'];
+    SAMPLE_SP_COMPLETIONS.forEach((ev, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn-secondary';
+      btn.textContent = labels[idx] ?? ev.project_kind;
+      btn.addEventListener('click', () => {
+        popup.dismissAll();
+        popup.show(ev, MOCK_CATALOG);
+      });
+      controlsBar.appendChild(btn);
+    });
+
+    const queueBtn = document.createElement('button');
+    queueBtn.type = 'button';
+    queueBtn.className = 'btn-secondary';
+    queueBtn.textContent = 'Queue 2';
+    queueBtn.addEventListener('click', () => {
+      popup.dismissAll();
+      popup.show(SAMPLE_SP_COMPLETIONS[1]!, MOCK_CATALOG);
+      popup.show(SAMPLE_SP_COMPLETIONS[0]!, MOCK_CATALOG);
+    });
+    controlsBar.appendChild(queueBtn);
+
+    popup.show(SAMPLE_SP_COMPLETIONS[0]!, MOCK_CATALOG);
+
+    const gallery = document.createElement('div');
+    gallery.style.display = 'flex';
+    gallery.style.flexWrap = 'wrap';
+    gallery.style.gap = '18px';
+    gallery.style.marginTop = '18px';
+    gallery.style.alignItems = 'flex-start';
+
+    for (const [idx, ev] of SAMPLE_SP_COMPLETIONS.entries()) {
+      const spec = MOCK_CATALOG.special_projects.find((item) => item.id === ev.project_kind);
+      const accent = spec?.queue === 'manufacture' ? '#f2b66d' : '#c084fc';
+      const card = document.createElement('section');
+      card.className = 'cmd-window sp-reward-popup is-static';
+      card.style.setProperty('--win-accent', accent);
+      card.innerHTML = renderSpecialProjectPopupHtml(ev, MOCK_CATALOG, idx === 0 ? 1 : 0);
+      gallery.appendChild(card);
+    }
+
+    stage.append(controlsBar, frame, log, gallery);
     return stage;
   },
 };

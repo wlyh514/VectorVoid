@@ -158,6 +158,23 @@ const en = {
   'sp.kind.solar_anomaly': 'Chronal Corona Anomaly',
   'sp.kind.derelict_shipyard': 'Derelict Drydock',
   'sp.kind.bio_sanctuary': 'Precursor Bio-Sanctuary',
+  'sp.desc.ancient_data_vault': 'Decrypted archival cores from the ancient vault.',
+  'sp.desc.precursor_relic': 'Extracted precursor artifacts and telemetry from the monolith.',
+  'sp.desc.solar_anomaly': 'Stabilized the coronal distortion and harvested its readings.',
+  'sp.desc.derelict_shipyard': 'Salvage teams cleared the derelict drydock bays.',
+  'sp.desc.bio_sanctuary': 'Recovered intact ecological specimens and sanctuary reserves.',
+  'sp.popup_title': 'Special Project Completed',
+  'sp.popup_rewards_heading': 'Rewards Received',
+  'sp.popup_ack': 'Acknowledge',
+  'sp.popup_next': 'Next ({count})',
+  'sp.popup_open_cargo': 'Open Ship & Cargo',
+  'sp.popup_open_research': 'Open Research',
+  'sp.popup_open_resources': 'Open Resources',
+  'sp.popup_delivered_cargo': 'Delivered to ship cargo',
+  'sp.popup_tech_unlocked': 'Technology completed immediately',
+  'sp.popup_research_burst': 'Applied to active or next available research',
+  'sp.popup_research_label': 'Research Progress',
+  'sp.popup_queue_badge': '+{count} more',
   'sp.reward_resources': '+{parts}',
   'sp.reward_research': '+{amount} Research',
   'sp.reward_complete_tech': 'Complete {tech}',
@@ -751,6 +768,23 @@ const zhCN: Record<MessageKey, string> = {
   'sp.kind.solar_anomaly': '时序日冕异常',
   'sp.kind.derelict_shipyard': '废弃星港船坞',
   'sp.kind.bio_sanctuary': '先驱生态圣所',
+  'sp.desc.ancient_data_vault': '已成功破译远古资料库中的加密核心数据。',
+  'sp.desc.precursor_relic': '已从先驱者巨碑中提取出遗物与远古遥测数据。',
+  'sp.desc.solar_anomaly': '已稳定日冕异常扰动并收集到关键观测成果。',
+  'sp.desc.derelict_shipyard': '打捞小队已完成废弃星港船坞舱段的清理回收。',
+  'sp.desc.bio_sanctuary': '已从先驱生态圣所回收完好的生态样本与储备。',
+  'sp.popup_title': '特殊项目已完成',
+  'sp.popup_rewards_heading': '获得奖励',
+  'sp.popup_ack': '确认',
+  'sp.popup_next': '下一项 ({count})',
+  'sp.popup_open_cargo': '查看舰船货舱',
+  'sp.popup_open_research': '查看科研',
+  'sp.popup_open_resources': '查看资源',
+  'sp.popup_delivered_cargo': '已送入舰船货舱',
+  'sp.popup_tech_unlocked': '已立即完成该项科技',
+  'sp.popup_research_burst': '已注入当前或下一项可研发科技',
+  'sp.popup_research_label': '科研进度',
+  'sp.popup_queue_badge': '+{count} 项待阅',
   'sp.reward_resources': '+{parts}',
   'sp.reward_research': '+{amount} 科研进度',
   'sp.reward_complete_tech': '立即完成「{tech}」',
@@ -1256,6 +1290,10 @@ export function tTechCategory(c: TechCategory): string {
 
 export function tSpecialProject(kind: SpecialProjectKind): string {
   return t(`sp.kind.${kind}` as MessageKey);
+}
+
+export function tSpecialProjectDesc(kind: SpecialProjectKind): string {
+  return t(`sp.desc.${kind}` as MessageKey);
 }
 
 export function formatSpecialReward(reward: SpecialRewardKind): string {
