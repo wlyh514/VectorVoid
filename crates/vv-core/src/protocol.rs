@@ -154,6 +154,9 @@ pub enum Command {
         slot_index: usize,
         enabled: bool,
     },
+    SetAutoEquip {
+        enabled: bool,
+    },
     QueueFactory {
         blueprint: BlueprintId,
     },
@@ -315,6 +318,7 @@ pub struct OwnShipView {
     pub slots: [FacilitySlot; FACILITY_SLOTS],
     pub weapon_cooldowns: [f64; FACILITY_SLOTS],
     pub inventory: Vec<ModuleItem>,
+    pub auto_equip: bool,
     pub factory_queue: Vec<BlueprintId>,
     pub factory_progress: f64,
     pub active_special_project: Option<u32>,

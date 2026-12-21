@@ -349,7 +349,7 @@ export const MOCK_BLUEPRINTS: readonly BlueprintSpec[] = [
     factory_work_per_worker: 0,
     storage_bonus: { fuel: 0, biomass: 0, mineral: 0 },
     weapon: null,
-    ability: { range: 520, fuel_cost: 16, cooldown: 8, duration: 0 },
+    ability: { range: 1350, fuel_cost: 14, cooldown: 12, duration: 0 },
   },
   {
     id: 'singularity_generator',
@@ -386,7 +386,7 @@ export const MOCK_TECHS: readonly TechSpec[] = [
   { id: 'ancient_cipher', category: 'extraction', cost: 76, tier: 2, prereq_a: 'wideband_sensors', prereq_b: null, sensor_bonus: 250, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0.12, unlocks_gate_activation: false, unlocks_blueprint: null },
   { id: 'warp_gate_activation', category: 'extraction', cost: 135, tier: 3, prereq_a: 'ancient_cipher', prereq_b: 'ion_injectors', sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: true, unlocks_blueprint: null },
   { id: 'phase_folding', category: 'blueprints', cost: 74, tier: 2, prereq_a: 'ion_injectors', prereq_b: 'wideband_sensors', sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: 'phase_teleporter' },
-  { id: 'singularity_forge', category: 'blueprints', cost: 96, tier: 3, prereq_a: 'phase_folding', prereq_b: 'rapid_fab', sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: 'singularity_generator' },
+  { id: 'singularity_forge', category: 'blueprints', cost: 96, tier: 3, prereq_a: 'phase_folding', prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_blueprint: 'singularity_generator' },
 ];
 
 export const MOCK_SPECIAL_PROJECTS: readonly SpecialProjectSpec[] = [
@@ -487,6 +487,7 @@ export function createMockPlayerView(overrides?: {
   phase?: PlayerView['match_state'];
   navMode?: PlayerView['self_ship']['nav_mode'];
   repairBay?: boolean;
+  autoEquip?: boolean;
   yearsPerSecond?: number;
 }): PlayerView {
   // Bitmask: wideband_sensors (0) + ion_injectors (3) + core_drills (6) + proximity_mines (11)
@@ -552,6 +553,7 @@ export function createMockPlayerView(overrides?: {
         { item_id: 21, blueprint: 'cargo_hold' },
         { item_id: 22, blueprint: 'research_lab' },
       ],
+      auto_equip: overrides?.autoEquip ?? true,
       factory_queue: ['deep_vault', 'defense_drones'],
       factory_progress: 19.5,
       rates: {
@@ -587,14 +589,14 @@ export function createMockPlayerView(overrides?: {
       },
       completed_tech_mask: completedMask,
       tech_progress: [28, 22, 0, 34, 0, 12, 44, repairBay ? 52 : 0, 0, 0, 0, 48, 52, 0, 0, 0],
-      active_projects: ['ancient_cipher', 'deep_scan_array'],
+      active_projects: ['ancient_cipher'],
       active_special_project: null,
-      max_research_projects: 2,
+      max_research_projects: 1,
       nav_mode: navMode,
       cruise_speed: 108,
-      route: [
+      route: navMode === 'orbiting' ? [{ kind: 'orbit_star', star_id: 0, radius: 240, direction: 1 }] : [
         { kind: 'waypoint', x: 1450, y: -780 },
-        { kind: 'orbit_planet', planet_id: 1, radius: 56, direction: 1 },
+        { kind: 'orbit_planet', planet_id: 3, radius: 56, direction: 1 },
         { kind: 'dock_gate', gate_id: 0 },
       ],
       orbit_captured: navMode === 'orbiting' || navMode === 'following',
@@ -739,6 +741,20 @@ export function createMockPlayerView(overrides?: {
       },
     ],
     route_preview: {
+      samples: navMode === 'orbiting' ? [
+        { elapsed: 0, fuel: lowFuel ? 14 : 112, stop: 0, vx: -46, vy: -62 },
+        { elapsed: 26.4, fuel: lowFuel ? 0 : 87.4, stop: 0, vx: 62, vy: -46 },
+      ] : [
+        { elapsed: 0, fuel: lowFuel ? 14 : 112, stop: 0, vx: -46, vy: -62 },
+        { elapsed: 3, fuel: lowFuel ? 9 : 106, stop: 0, vx: -58, vy: 50 },
+        { elapsed: 5, fuel: lowFuel ? 5 : 101, stop: 0, vx: -82, vy: 70 },
+        { elapsed: 9, fuel: lowFuel ? 4 : 100, stop: 1, vx: -82, vy: 70 },
+        { elapsed: 12, fuel: lowFuel ? 2 : 96, stop: 1, vx: -108, vy: 0 },
+        { elapsed: 14, fuel: lowFuel ? 1 : 95, stop: 2, vx: -108, vy: 0 },
+        { elapsed: 17, fuel: lowFuel ? 0 : 92, stop: 2, vx: -75, vy: 76 },
+        { elapsed: 24, fuel: lowFuel ? 0 : 92, stop: 2, vx: -75, vy: 76 },
+        { elapsed: 26.4, fuel: lowFuel ? 0 : 87.4, stop: lowFuel ? 2 : 3, vx: 0, vy: 0 },
+      ],
       points: [1840, -1120, 1740, -1040, 1630, -940, 1520, -840, 1450, -780, 1340, -680, 1180, -540, 960, -410],
       estimated_time: 26.4,
       estimated_fuel_cost: lowFuel ? 32.8 : 24.6,

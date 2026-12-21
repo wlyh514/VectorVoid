@@ -181,6 +181,7 @@ export type FacilitySlot =
       readonly enabled: boolean;
     };
 
+/** Coordinates are flybys. Star and planet stops capture only at the end of a route. */
 export type RouteStop =
   | { readonly kind: 'waypoint'; readonly x: number; readonly y: number }
   | { readonly kind: 'orbit_star'; readonly star_id: number; readonly radius: number; readonly direction: -1 | 1 }
@@ -316,6 +317,7 @@ export interface OwnShipView {
   readonly slots: readonly FacilitySlot[];
   readonly weapon_cooldowns: readonly number[];
   readonly inventory: readonly ModuleItem[];
+  readonly auto_equip: boolean;
   readonly factory_queue: readonly BlueprintId[];
   readonly factory_progress: number;
   readonly active_special_project: number | null;
@@ -414,7 +416,16 @@ export interface DustCloud {
   readonly seed: number;
 }
 
+export interface RouteSample {
+  readonly elapsed: number;
+  readonly fuel: number;
+  readonly stop: number;
+  readonly vx: number;
+  readonly vy: number;
+}
+
 export interface RoutePreview {
+  readonly samples: readonly RouteSample[];
   readonly points: readonly number[];
   readonly estimated_time: number;
   readonly estimated_fuel_cost: number;
@@ -512,6 +523,7 @@ export type Command =
   | { readonly type: 'equip_module'; readonly slot_index: number; readonly item_id: number }
   | { readonly type: 'unequip_slot'; readonly slot_index: number }
   | { readonly type: 'toggle_slot'; readonly slot_index: number; readonly enabled: boolean }
+  | { readonly type: 'set_auto_equip'; readonly enabled: boolean }
   | { readonly type: 'queue_factory'; readonly blueprint: BlueprintId }
   | { readonly type: 'cancel_factory_queue'; readonly queue_index: number }
   | { readonly type: 'set_research_projects'; readonly projects: readonly TechId[] }

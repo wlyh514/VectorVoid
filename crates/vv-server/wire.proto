@@ -117,6 +117,7 @@ message Command {
   message EquipModule { uint32 slot_index = 1; uint32 item_id = 2; }
   message UnequipSlot { uint32 slot_index = 1; }
   message ToggleSlot { uint32 slot_index = 1; bool enabled = 2; }
+  message SetAutoEquip { bool enabled = 1; }
   message QueueFactory { BlueprintId blueprint = 1; }
   message CancelFactoryQueue { uint32 queue_index = 1; }
   message SetResearchProjects { repeated TechId projects = 1; }
@@ -150,6 +151,7 @@ message Command {
     Vec2 spawn_blackhole = 20;
     StartSpecialProject start_special_project = 21;
     Empty cancel_special_project = 22;
+    SetAutoEquip set_auto_equip = 23;
   }
 }
 
@@ -337,6 +339,7 @@ message OwnShipView {
   double drone_jamming = 41;
   double sensor_range_lv2 = 42;
   optional uint32 active_special_project = 43;
+  bool auto_equip = 44;
 }
 
 // Omission preserves the prior field. List messages replace the whole list,
@@ -395,6 +398,7 @@ message OwnShipPatch {
   optional double drone_jamming = 41;
   optional double sensor_range_lv2 = 42;
   ActiveSpecialProjectValue active_special_project = 43;
+  optional bool auto_equip = 44;
 }
 
 message ModuleItem {
@@ -632,6 +636,14 @@ message DustCloud {
   uint32 seed = 5;
 }
 
+message RouteSample {
+  double elapsed = 1;
+  double fuel = 2;
+  uint32 stop = 3;
+  double vx = 4;
+  double vy = 5;
+}
+
 message RoutePreview {
   repeated double points = 1 [packed = true]; // Flattened x, y coordinate pairs.
   double estimated_time = 2;
@@ -639,6 +651,7 @@ message RoutePreview {
   double fuel_after = 4;
   bool runs_out_of_fuel = 5;
   bool impact_hazard = 6;
+  repeated RouteSample samples = 7;
 }
 
 message GameEvent {

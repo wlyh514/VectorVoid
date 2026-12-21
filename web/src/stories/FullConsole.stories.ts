@@ -15,6 +15,7 @@ import {
   type WindowId,
 } from '../ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
+import { createSpecialProjectPopup } from '../ui/specialProjectPopup.ts';
 import { createWindowManager } from '../ui/windowManager.ts';
 import { createMockPlayerView, DUST_FOCUS, MAP_ZOOMS, MOCK_CATALOG, PANEL_WORKSPACE } from './fixtures.ts';
 import { computeActiveAbilities } from '../abilities.ts';
@@ -186,8 +187,11 @@ const meta: Meta<ConsoleStoryArgs> = {
 
           <div id="inspector-strip" data-role="inspector-strip" hidden></div>
 
+          <section class="cmd-window sp-reward-popup" data-role="sp-reward-popup" role="dialog" aria-modal="false" hidden></section>
+
           <div class="chart-footer">
             <span class="chart-hint">${t('chart.hint')}</span>
+            <span class="chart-hint-mobile">${t('chart.hint_mobile')}</span>
             <span class="chart-hint-spectate">${t('chart.hint_spectate')}</span>
             <div class="flight-pill">
               ${ti('gauge', { size: 14 })}
@@ -206,6 +210,7 @@ const meta: Meta<ConsoleStoryArgs> = {
     const dockNav = root.querySelector<HTMLElement>('[data-role="dock-nav"]')!;
     const windowLayer = root.querySelector<HTMLElement>('[data-role="window-layer"]')!;
     const alertTrayEl = root.querySelector<HTMLElement>('[data-role="alert-tray"]')!;
+    const spPopupEl = root.querySelector<HTMLElement>('[data-role="sp-reward-popup"]')!;
     const inspector = root.querySelector<HTMLElement>('[data-role="inspector"]')!;
     const canvas = root.querySelector<HTMLCanvasElement>('#chart')!;
 
@@ -235,10 +240,20 @@ const meta: Meta<ConsoleStoryArgs> = {
       } else if (action.kind === 'inspect-gate') {
         selection = { kind: 'gate', gateId: action.gateId };
         renderContextInspector(inspector, selection, view, MOCK_CATALOG);
+      } else if (action.kind === 'open-special-project-reward') {
+        spPopup.show(action.event, MOCK_CATALOG);
       } else {
         winMgr.open('nav');
       }
       refresh();
+    });
+
+    const spPopup = createSpecialProjectPopup(spPopupEl, {
+      onOpenWindow(id) {
+        windowLayer.hidden = false;
+        winMgr.open(id);
+        refresh();
+      },
     });
 
     const winMgr = createWindowManager({
@@ -415,6 +430,10 @@ export const MultiWindowWorkspace: Story = {
 
 export const PanelsHidden: Story = {
   args: { ...PANEL_WORKSPACE, panelsHidden: true },
+};
+
+export const WaypointFlybys: Story = {
+  args: { initialWindow: 'none', secondaryWindow: 'none', galaxyOverview: false, mapZoom: 0.18 },
 };
 
 export const WideMap: Story = {

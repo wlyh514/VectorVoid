@@ -267,9 +267,6 @@ impl GameWorld {
             };
         }
 
-        let inv_a = self.alloc_item(BlueprintId::ResearchLab);
-        let inv_b = self.alloc_item(BlueprintId::CargoHold);
-
         let mut econ = ShipEconomy {
             resources: ResourcePool::new(92.0, 80.0, 62.0),
             caps: ResourcePool::new(BASE_FUEL_CAP, BASE_BIOMASS_CAP, BASE_MINERAL_CAP),
@@ -278,7 +275,8 @@ impl GameWorld {
             active_ratio: 0.85,
             biomass_depleted: false,
             slots,
-            inventory: vec![inv_a, inv_b],
+            inventory: Vec::with_capacity(2),
+            auto_equip: true,
             factory_queue: Vec::new(),
             factory_progress: 0.0,
             active_special_project: None,
@@ -311,6 +309,23 @@ impl GameWorld {
             tech.completed_mask |= chosen.bit();
             tech.progress[chosen.index()] = chosen.spec().cost;
         }
+
+        // Draw two different cargo modules after applying the starting tech grants.
+        let mut unlocked = [BlueprintId::HabitatModule; BLUEPRINTS.len()];
+        let mut count = 0;
+        for spec in &BLUEPRINTS {
+            if tech.blueprint_unlocked(spec.id) {
+                unlocked[count] = spec.id;
+                count += 1;
+            }
+        }
+        for _ in 0..2 {
+            let pick = rng.range_usize(count);
+            econ.inventory.push(self.alloc_item(unlocked[pick]));
+            count -= 1;
+            unlocked[pick] = unlocked[count];
+        }
+
         // Pick an initial available research project so labs tick immediately.
         let initial_pref = [
             TechId::WidebandSensors,
@@ -441,12 +456,15 @@ impl GameWorld {
                 }
             }
             Command::PushRouteStop { stop } => {
-                if self.navs[idx].route.len() < 12 {
-                    let was_empty = self.navs[idx].route.is_empty();
-                    self.navs[idx].route.push(stop);
-                    if was_empty || self.navs[idx].mode == NavMode::Manual {
-                        self.navs[idx].enter_autopilot();
+                let nav = &mut self.navs[idx];
+                if nav.route.len() < 12 {
+                    // A locked destination has already been reached. Depart
+                    // immediately rather than queuing behind a perpetual lock.
+                    if nav.lock_matches_route() {
+                        nav.route.remove(0);
                     }
+                    nav.route.push(stop);
+                    nav.enter_autopilot();
                 }
             }
             Command::ClearRoute => {
@@ -484,12 +502,7 @@ impl GameWorld {
                             econ.inventory.push(module);
                         }
                     }
-                    let equip_time = item.blueprint.spec().equip_time;
-                    econ.slots[slot_index] = FacilitySlot::Equipping {
-                        module: item,
-                        remaining: equip_time,
-                        total: equip_time,
-                    };
+                    econ.slots[slot_index] = FacilitySlot::equipping(item);
                     econ.recompute_caps();
                     let active_slots = econ.active_slot_count();
                     econ.rates.active_population = econ.population * econ.active_ratio;
@@ -537,6 +550,9 @@ impl GameWorld {
                     *flag = enabled;
                 }
             }
+            Command::SetAutoEquip { enabled } => {
+                self.economies[idx].auto_equip = enabled;
+            }
             Command::QueueFactory { blueprint } => {
                 if !self.techs[idx].blueprint_unlocked(blueprint) {
                     return;
@@ -575,18 +591,14 @@ impl GameWorld {
                 }
             }
             Command::SetResearchProjects { projects } => {
-                let max_slots = self.economies[idx].research_station_count().max(1);
-                let tech = &mut self.techs[idx];
-                let mut valid = Vec::with_capacity(max_slots);
-                for id in projects {
-                    if valid.len() >= max_slots {
-                        break;
-                    }
-                    if tech.can_research(id) && !valid.contains(&id) {
-                        valid.push(id);
-                    }
+                if self.research_reserved(idx) {
+                    return;
                 }
-                tech.active_projects = valid;
+                let tech = &mut self.techs[idx];
+                tech.active_projects.clear();
+                if let Some(id) = projects.into_iter().find(|&id| tech.can_research(id)) {
+                    tech.active_projects.push(id);
+                }
             }
             Command::SetTargetShip { target_id } => {
                 if let Some(tid) = target_id {
@@ -753,18 +765,21 @@ impl GameWorld {
                 let queue = proj.kind.spec().queue;
                 self.economies[idx].active_special_project = Some(project_id);
                 if queue == SpecialProjectQueue::Research {
-                    let max_slots = self.economies[idx].research_station_count().max(1);
-                    if self.techs[idx].active_projects.len() >= max_slots {
-                        self.techs[idx]
-                            .active_projects
-                            .truncate(max_slots.saturating_sub(1));
-                    }
+                    self.techs[idx].active_projects.clear();
                 }
             }
             Command::CancelSpecialProject => {
                 self.economies[idx].active_special_project = None;
             }
         }
+    }
+
+    fn research_reserved(&self, idx: usize) -> bool {
+        self.economies[idx].active_special_project.is_some_and(|id| {
+            self.galaxy.special_projects.iter().any(|p| {
+                p.id == id && p.kind.spec().queue == SpecialProjectQueue::Research
+            })
+        })
     }
 
     /// Whether `ship_idx` is currently orbiting the star or planet hosting a special project.
@@ -1341,7 +1356,7 @@ impl GameWorld {
                 econ.rates.flows.factory_biomass_rate = 0.0;
             }
 
-            // Research progress across active projects (+ Research special project if active).
+            // All staffed labs contribute to the same project.
             let pulsar_mult = 1.0 + econ.rates.pulsar_bonus;
             let total_research_rate = if powered_facilities && research_stations > 0 {
                 raw_research * research_tech_mult * self.research_progress_multiplier * pulsar_mult
@@ -1355,7 +1370,17 @@ impl GameWorld {
             }
             if let Some(bp) = built_bp {
                 let item = self.alloc_item(bp);
-                self.economies[i].inventory.push(item);
+                let econ = &mut self.economies[i];
+                let empty_slot = if econ.auto_equip {
+                    econ.slots.iter_mut().find(|slot| slot.is_empty())
+                } else {
+                    None
+                };
+                if let Some(slot) = empty_slot {
+                    *slot = FacilitySlot::equipping(item);
+                } else {
+                    econ.inventory.push(item);
+                }
                 self.push_event(
                     i as ShipId,
                     GameEvent::ModuleBuilt {
@@ -1365,48 +1390,25 @@ impl GameWorld {
                 );
             }
 
-            // Trim active_projects if research stations were unequipped (leaving room for active research SP).
-            let sp_uses_research = active_sp_queue == Some(SpecialProjectQueue::Research);
-            let max_tech_slots = if sp_uses_research {
-                research_stations.saturating_sub(1)
-            } else {
-                research_stations
-            };
-            let tech = &mut self.techs[i];
-            if research_stations > 0 && tech.active_projects.len() > max_tech_slots {
-                tech.active_projects.truncate(max_tech_slots);
-            }
-
-            let research_streams = tech.active_projects.len() + usize::from(sp_uses_research);
-            if total_research_rate > 0.0 && research_streams > 0 {
-                let per_project = (total_research_rate * dt) / research_streams as f64;
-                if sp_uses_research {
+            if total_research_rate > 0.0 {
+                let work = total_research_rate * dt;
+                let tech = &mut self.techs[i];
+                if active_sp_queue == Some(SpecialProjectQueue::Research) {
                     if let Some(sp_idx) = active_sp_idx {
                         let sp = &mut self.galaxy.special_projects[sp_idx];
                         if i < sp.progress_by_ship.len() {
-                            sp.progress_by_ship[i] += per_project;
+                            sp.progress_by_ship[i] += work;
                             if sp.progress_by_ship[i] >= sp.kind.spec().work_required {
                                 completed_sp = Some(sp_idx);
                             }
                         }
                     }
-                }
-                let mut completed_now = Vec::new();
-                for &tid in &tech.active_projects {
-                    if !tech.has(tid) {
-                        tech.progress[tid.index()] += per_project;
-                        if tech.progress[tid.index()] >= tid.spec().cost {
-                            tech.progress[tid.index()] = tid.spec().cost;
-                            tech.completed_mask |= tid.bit();
-                            completed_now.push(tid);
-                        }
-                    }
-                }
-                if !completed_now.is_empty() {
-                    let completed_mask = tech.completed_mask;
-                    tech.active_projects
-                        .retain(|t| (completed_mask & t.bit()) == 0);
-                    for tid in completed_now {
+                } else if let Some(&tid) = tech.active_projects.first() {
+                    tech.progress[tid.index()] += work;
+                    if tech.progress[tid.index()] >= tid.spec().cost {
+                        tech.progress[tid.index()] = tid.spec().cost;
+                        tech.completed_mask |= tid.bit();
+                        tech.active_projects.clear();
                         self.push_event(
                             i as ShipId,
                             GameEvent::TechCompleted {
@@ -2445,6 +2447,7 @@ impl GameWorld {
         // Projected route & fuel cost preview (uses only visible blackholes for FoW fidelity).
         let route_preview = if full_map {
             crate::RoutePreview {
+                samples: Vec::new(),
                 points: Vec::new(),
                 estimated_time: 0.0,
                 estimated_fuel_cost: 0.0,
@@ -2534,6 +2537,7 @@ impl GameWorld {
                 slots: econ.slots,
                 weapon_cooldowns: combat.cooldowns,
                 inventory: econ.inventory.clone(),
+                auto_equip: econ.auto_equip,
                 factory_queue: econ.factory_queue.clone(),
                 factory_progress: econ.factory_progress,
                 active_special_project: econ.active_special_project,
@@ -2541,7 +2545,7 @@ impl GameWorld {
                 completed_tech_mask: tech.completed_mask,
                 tech_progress: tech.progress,
                 active_projects: tech.active_projects.clone(),
-                max_research_projects: econ.research_station_count().max(1),
+                max_research_projects: usize::from(!self.research_reserved(idx)),
                 nav_mode: nav.mode,
                 cruise_speed: nav.cruise_speed,
                 route: nav.route.clone(),
@@ -2605,6 +2609,57 @@ mod tests {
     }
 
     #[test]
+    fn starter_cargo_is_seeded_and_drawn_from_each_ships_unlocks() {
+        let cargo = |seed| {
+            let w = GameWorld::new(MatchConfig {
+                seed,
+                ..MatchConfig::default()
+            });
+            for (econ, tech) in w.economies.iter().zip(&w.techs) {
+                assert_eq!(econ.inventory.len(), 2);
+                assert_ne!(econ.inventory[0].blueprint, econ.inventory[1].blueprint);
+                assert!(econ.inventory.iter().all(|m| tech.blueprint_unlocked(m.blueprint)));
+            }
+            w.economies.into_iter().map(|e| e.inventory).collect::<Vec<_>>()
+        };
+        assert_eq!(cargo(42), cargo(42));
+        assert_ne!(cargo(42), cargo(43));
+    }
+
+    #[test]
+    fn factory_uses_free_slots_at_completion_and_never_replaces_modules() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        let blueprint = BlueprintId::CargoHold;
+        let finish = |w: &mut GameWorld| {
+            w.economies[0].factory_progress = blueprint.spec().build_work;
+            w.step_economy_and_research(SIM_DT);
+        };
+        w.apply_command(0, Command::QueueFactory { blueprint });
+        w.apply_command(0, Command::SetAutoEquip { enabled: false });
+        finish(&mut w);
+        assert_eq!(w.economies[0].inventory.len(), 3);
+
+        w.apply_command(0, Command::QueueFactory { blueprint });
+        w.apply_command(0, Command::SetAutoEquip { enabled: true });
+        finish(&mut w);
+        assert!(matches!(
+            w.economies[0].slots[6],
+            FacilitySlot::Equipping { module, remaining, .. }
+                if module.blueprint == blueprint && remaining == blueprint.spec().equip_time
+        ));
+        assert_eq!(w.economies[0].inventory.len(), 3);
+
+        for index in 7..FACILITY_SLOTS {
+            let module = w.alloc_item(blueprint);
+            w.economies[0].slots[index] = FacilitySlot::Active { module, enabled: false };
+        }
+        w.apply_command(0, Command::QueueFactory { blueprint });
+        finish(&mut w);
+        assert_eq!(w.economies[0].inventory.len(), 4);
+        assert_eq!(w.economies[0].inventory[3].blueprint, blueprint);
+    }
+
+    #[test]
     fn equipping_module_takes_time_then_activates() {
         let mut w = GameWorld::new(MatchConfig::default());
         let item = w.economies[0].inventory[0];
@@ -2624,8 +2679,7 @@ mod tests {
             w.economies[0].slots[empty_slot],
             FacilitySlot::Equipping { .. }
         ));
-        // Step past equip time (5s for ResearchLab -> 360 ticks = 6s).
-        w.step_ticks(360);
+        w.step_ticks((item.blueprint.spec().equip_time / SIM_DT).ceil() as u32 + 1);
         assert!(matches!(
             w.economies[0].slots[empty_slot],
             FacilitySlot::Active { enabled: true, .. }
@@ -2639,6 +2693,7 @@ mod tests {
         w.economies[0].population = 72.0;
         w.techs[0].completed_mask |= TechId::CoreDrills.bit();
 
+        w.apply_command(0, Command::SetAutoEquip { enabled: false });
         let blueprint = BlueprintId::RepairBay;
         let resources = w.economies[0].resources;
         w.apply_command(0, Command::QueueFactory { blueprint });
@@ -2799,6 +2854,39 @@ mod tests {
             normal_fuel_in > pulsar_fuel_in * 3.0,
             "normal star solar flux ({normal_fuel_in}) should greatly exceed pulsar flux ({pulsar_fuel_in})"
         );
+    }
+
+    #[test]
+    fn multiple_labs_share_one_project_even_when_special_research_starts() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.economies[0].slots[6] = FacilitySlot::Active {
+            module: w.alloc_item(BlueprintId::ResearchLab),
+            enabled: true,
+        };
+        w.techs[0] = ShipTech::default();
+        let select = || Command::SetResearchProjects {
+            projects: vec![TechId::QuantumOptics, TechId::CoreDrills, TechId::IonInjectors],
+        };
+        w.apply_command(0, select());
+        assert_eq!(w.techs[0].active_projects, [TechId::CoreDrills]);
+        w.step_economy_and_research(SIM_DT);
+        let saved = w.techs[0].progress[TechId::CoreDrills.index()];
+        assert!(saved > 0.0);
+        assert_eq!(saved, w.economies[0].rates.research_rate * SIM_DT);
+        assert_eq!(w.techs[0].progress[TechId::IonInjectors.index()], 0.0);
+
+        w.galaxy.special_projects[0].kind = crate::catalog::SpecialProjectKind::AncientDataVault;
+        let sp = &w.galaxy.special_projects[0];
+        w.physics[0].pos = w.galaxy.project_host_position(sp.host, w.time) + Vec2::new(90.0, 0.0);
+        w.apply_command(0, Command::StartSpecialProject { project_id: sp.id });
+        w.apply_command(0, select());
+        assert!(w.techs[0].active_projects.is_empty());
+        w.step_economy_and_research(SIM_DT);
+        assert_eq!(w.techs[0].progress[TechId::CoreDrills.index()], saved);
+        assert!(w.galaxy.special_projects[0].progress_by_ship[0] > 0.0);
+        w.apply_command(0, Command::CancelSpecialProject);
+        w.apply_command(0, select());
+        assert_eq!(w.techs[0].active_projects, [TechId::CoreDrills]);
     }
 
     #[test]
@@ -3214,7 +3302,11 @@ mod tests {
 
         // Step 20 seconds -> factory finishes CargoHold & habitable planet replenishes biomass!
         w.step_ticks(20 * 60);
-        assert!(w.economies[0].inventory.len() > inv_before);
+        assert_eq!(w.economies[0].inventory.len(), inv_before);
+        assert_eq!(
+            w.economies[0].slots[6].active_blueprint(),
+            Some(BlueprintId::CargoHold)
+        );
         assert!(w.economies[0].resources.biomass > 50.0);
     }
 
@@ -3297,6 +3389,28 @@ mod tests {
         let view_slow = w.build_player_view(0);
         assert_eq!(view_slow.years_per_second, 0.5);
         assert!((view_slow.time_years - time_before).abs() < 1e-6);
+    }
+
+    #[test]
+    fn appending_to_a_planet_approach_passes_it_without_capture() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        let star_id = w.galaxy.spawn_star_ids[0];
+        let star_pos = w.galaxy.stars[star_id as usize].pos;
+        let planet = &w.galaxy.star_planets(star_id)[0];
+        let radius = planet.radius + 45.0;
+        let pos = planet.position_at(star_pos, w.time);
+        let radial = (pos - star_pos).normalized_or_zero();
+        w.physics[0].pos = pos + radial * radius;
+        w.physics[0].vel = planet.velocity_at(w.time)
+            + Vec2::new(-radial.y, radial.x) * (planet.mu / radius).sqrt();
+        let orbit = RouteStop::OrbitPlanet { planet_id: planet.id, radius, direction: 1 };
+        w.apply_command(0, Command::SetRoute { stops: vec![orbit] });
+        w.apply_command(0, Command::PushRouteStop {
+            stop: RouteStop::Waypoint { x: pos.x + 700.0, y: pos.y },
+        });
+        w.step_ticks(1);
+        assert_eq!(w.navs[0].mode, NavMode::Autopilot);
+        assert!(matches!(w.navs[0].route.as_slice(), [RouteStop::Waypoint { .. }]));
     }
 
     #[test]

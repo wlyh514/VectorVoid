@@ -368,6 +368,9 @@ fn guide_point_rendezvous(
     let dist = to_target.len();
     let effective_dist = (dist - stand_off).max(0.0);
     let arrived = effective_dist < WAYPOINT_ARRIVE_RADIUS;
+    if arrived && !stop_on_arrival {
+        return (Vec2::ZERO, true);
+    }
 
     let desired_rel_vel = if effective_dist < 1e-3 {
         Vec2::ZERO
@@ -378,7 +381,7 @@ fn guide_point_rendezvous(
             let brake_speed = (2.0 * ENGINE_ACCELERATION * 0.55 * effective_dist).sqrt();
             brake_speed.min(cruise_speed)
         } else {
-            // Intermediate waypoint: fly through smoothly.
+            // Waypoints never request a braking burn.
             cruise_speed
         };
         dir * speed
@@ -1037,6 +1040,27 @@ fn step_ship_physics_known(
         None
     };
 
+    // Resolve intermediate bodies to moving flyby points before either capture
+    // check. Keep normal obstacle avoidance active and pass outside its margin.
+    let flyby = match active_stop {
+        Some(RouteStop::OrbitStar { star_id, .. }) if nav.route.len() > 1 => galaxy
+            .stars
+            .get(star_id as usize)
+            .map(|star| (star.pos, star.radius + 150.0)),
+        Some(RouteStop::OrbitPlanet { planet_id, .. }) if nav.route.len() > 1 => galaxy
+            .planets
+            .get(planet_id as usize)
+            .map(|planet| {
+                let pos = planet.position_at(galaxy.stars[planet.star_id as usize].pos, time);
+                (pos, planet.radius + 60.0)
+            }),
+        _ => None,
+    };
+    let (active_stop, clearance) = match flyby {
+        Some((pos, margin)) => (Some(RouteStop::Waypoint { x: pos.x, y: pos.y }), margin),
+        None => (active_stop, 0.0),
+    };
+
     let orbit_star_id = match active_stop {
         Some(RouteStop::OrbitStar { star_id, radius, .. }) => Some((star_id, radius)),
         _ => None,
@@ -1259,7 +1283,6 @@ fn step_ship_physics_known(
     let speed_sq = ship.vel.len_sq();
     if let Some(stop) = active_stop {
         let fuel_delta_v = (fuel / fuel_eff_mult.max(0.1)) * FULL_TANK_DELTA_V_PER_FUEL;
-        let is_last_stop = nav.route.len() <= 1;
         let raw_thrust = match stop {
             RouteStop::Waypoint { x, y } => {
                 let (t, arrived) = guide_point_rendezvous(
@@ -1267,18 +1290,16 @@ fn step_ship_physics_known(
                     ship.vel,
                     Vec2::new(x, y),
                     Vec2::ZERO,
-                    0.0,
+                    clearance,
                     gravity,
                     nav.cruise_speed,
-                    is_last_stop,
+                    false,
                     galaxy,
                     blackholes,
                     bh_elapsed,
                 );
-                if arrived && !is_last_stop {
-                    advance_stop = true;
-                }
-                nav.orbit_captured = arrived && is_last_stop && ship.vel.len() < 8.0;
+                advance_stop = arrived;
+                nav.orbit_captured = false;
                 t
             }
             RouteStop::OrbitStar {
@@ -1559,7 +1580,7 @@ fn step_ship_physics_known(
             normal
         };
         let impact_speed = (-ship.vel.dot(normal)).max(0.0);
-        blackhole_impact_damage = 6.0 + impact_speed * 0.08;
+        blackhole_impact_damage = 3.0 + impact_speed * 0.04;
         ship.pos = bh_pos + normal * (bh_hit_r + 4.0);
         ship.vel = (ship.vel + normal * (impact_speed * 1.55 + 28.0)) * 0.80;
     }
@@ -1753,7 +1774,17 @@ impl SafetyForecast<'_> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RouteSample {
+    pub elapsed: f64,
+    pub fuel: f64,
+    pub stop: u32,
+    pub vx: f64,
+    pub vy: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoutePreview {
+    pub samples: Vec<RouteSample>,
     /// Flattened [x0, y0, x1, y1, ...] world positions.
     pub points: Vec<f64>,
     pub estimated_time: f64,
@@ -1793,6 +1824,20 @@ pub fn predict_route(
     points.push(probe.pos.x);
     points.push(probe.pos.y);
 
+    // Coarser than the chart polyline; also sample at each handoff so maneuvers
+    // never straddle two orders. The stop index applies to the outgoing interval.
+    let mut samples = Vec::new();
+    if !nav.route.is_empty() {
+        samples.reserve(total_steps / 15 + nav.route.len() + 2);
+        samples.push(RouteSample {
+            elapsed: 0.0,
+            fuel,
+            stop: 0,
+            vx: ship.vel.x,
+            vy: ship.vel.y,
+        });
+    }
+
     let mut t = start_time;
     let mut elapsed = 0.0;
 
@@ -1821,10 +1866,25 @@ pub fn predict_route(
         }
         if out.advance_stop && !probe_nav.route.is_empty() {
             probe_nav.route.remove(0);
+            if probe_nav.route.is_empty() {
+                probe_nav.enter_manual();
+                probe.thrust = Vec2::ZERO;
+            } else {
+                probe_nav.enter_autopilot();
+            }
         }
         t += sub_dt;
         elapsed += sub_dt;
 
+        if !samples.is_empty() && ((step + 1) % 15 == 0 || out.advance_stop) {
+            samples.push(RouteSample {
+                elapsed,
+                fuel: probe_fuel,
+                stop: (nav.route.len() - probe_nav.route.len()) as u32,
+                vx: probe.vel.x,
+                vy: probe.vel.y,
+            });
+        }
         if step % sample_every == 0 || out.star_impact {
             points.push(probe.pos.x);
             points.push(probe.pos.y);
@@ -1850,7 +1910,17 @@ pub fn predict_route(
         }
     }
 
+    if samples.last().is_some_and(|s| s.elapsed < elapsed) {
+        samples.push(RouteSample {
+            elapsed,
+            fuel: probe_fuel,
+            stop: (nav.route.len() - probe_nav.route.len()) as u32,
+            vx: probe.vel.x,
+            vy: probe.vel.y,
+        });
+    }
     RoutePreview {
+        samples,
         points,
         estimated_time: elapsed,
         estimated_fuel_cost: total_spent,
@@ -1936,6 +2006,51 @@ mod tests {
             extracted: false,
             death_reason: None,
         }
+    }
+
+    #[test]
+    fn final_waypoint_flies_through_at_cruise_speed() {
+        let galaxy = system();
+        let mut ship = ship(Vec2::new(4000.0, 0.0), Vec2::new(100.0, 0.0));
+        let mut nav = ShipNav {
+            cruise_speed: 100.0,
+            route: vec![RouteStop::Waypoint { x: 4090.0, y: 0.0 }],
+            ..ShipNav::default()
+        };
+        nav.enter_autopilot();
+        for step in 0..60 {
+            let out = step_ship_physics(
+                &mut ship, &mut nav, 120.0, 1.0, 1.0, &galaxy,
+                step as f64 * SIM_DT, SIM_DT, None, &[],
+            );
+            assert!(ship.vel.x > 99.9);
+            if out.advance_stop {
+                assert!(!nav.orbit_captured);
+                return;
+            }
+        }
+        panic!("waypoint not consumed");
+    }
+
+    #[test]
+    fn intermediate_star_cannot_capture_even_in_a_circular_orbit() {
+        let galaxy = system();
+        let star = &galaxy.stars[0];
+        let radius = 205.0;
+        let mut ship = ship(star.pos + Vec2::new(radius, 0.0), Vec2::new(0.0, (star.mu / radius).sqrt()));
+        let mut nav = ShipNav {
+            route: vec![
+                RouteStop::OrbitStar { star_id: 0, radius, direction: 1 },
+                RouteStop::Waypoint { x: 700.0, y: 50.0 },
+            ],
+            ..ShipNav::default()
+        };
+        nav.enter_autopilot();
+        let out = step_ship_physics(
+            &mut ship, &mut nav, 120.0, 1.0, 1.0, &galaxy, 0.0, SIM_DT, None, &[],
+        );
+        assert!(out.advance_stop);
+        assert!(nav.lock.is_none());
     }
 
     #[test]

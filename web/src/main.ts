@@ -31,6 +31,7 @@ import type {
   Command,
   MatchConfig,
   PlayerView,
+  RouteStop,
   StaticCatalog,
   Vec2,
 } from './protocol.ts';
@@ -54,6 +55,7 @@ import {
   type WindowId,
 } from './ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from './ui/resourceCharts.ts';
+import { createSpecialProjectPopup } from './ui/specialProjectPopup.ts';
 import {
   formatDurationYears,
   formatSignedPerYear,
@@ -86,6 +88,7 @@ const abilityBar = $<HTMLElement>('ability-bar');
 const abilityTargetBanner = $<HTMLElement>('ability-target-banner');
 const vectorLegend = $<HTMLElement>('vector-legend');
 const endOverlay = $<HTMLElement>('end-overlay');
+const spRewardPopupEl = $<HTMLElement>('sp-reward-popup');
 const guideModal = $<HTMLElement>('guide-modal');
 const sessionModal = $<HTMLDialogElement>('session-modal');
 const frontTitle = $('front-title');
@@ -696,8 +699,20 @@ const alertTray = createAlertTray(alertTrayEl, (action: AlertAction) => {
       }
       break;
     }
+    case 'open-special-project-reward': {
+      if (catalog) spPopup.show(action.event, catalog);
+      break;
+    }
   }
   forceRefreshPanels();
+});
+
+const spPopup = createSpecialProjectPopup(spRewardPopupEl, {
+  onOpenWindow(id) {
+    setPanelsHidden(false);
+    winMgr.open(id);
+    forceRefreshPanels();
+  },
 });
 
 const winMgr = createWindowManager({
@@ -1136,6 +1151,7 @@ function clearSession(): void {
   selection = { kind: 'none' };
   briefingOpen = true;
   alertTray.resetDismissed();
+  spPopup.reset();
   chart.resetFog();
   activePanelPointer = false;
   refreshOnNextSnapshot = false;
@@ -1196,6 +1212,7 @@ function publishView(view: PlayerView): void {
   displayedShipId = view.self_ship.id;
   if (perspectiveChanged) {
     displayedTarget = target;
+    spPopup.dismissAll();
     if (target !== null) setAbilityTargetMode('none');
     document.body.classList.toggle('is-inspecting', target !== null);
     selection = hoverSelection = { kind: 'none' };
@@ -1225,6 +1242,13 @@ function publishView(view: PlayerView): void {
     else chart.syncTrace(view, revealMap);
   } else if (!replay || replay.seeking === null) {
     chart.syncTrace(view, revealMap);
+  }
+  if (catalog) {
+    const canPopup = target === null && !replay && !finished && view.self_ship.alive && !view.self_ship.extracted;
+    spPopup.syncView(view, catalog, canPopup);
+    if (!canPopup && (finished || !view.self_ship.alive || view.self_ship.extracted)) {
+      spPopup.dismissAll();
+    }
   }
   if (refreshOnNextSnapshot && !activePanelPointer) {
     refreshOnNextSnapshot = false;
@@ -1418,6 +1442,7 @@ $('locale-btn').addEventListener('click', () => {
 });
 onLocaleChange(() => {
   applyStaticTranslations();
+  spPopup.refreshLocale();
   if (clientScreen.phase === 'title' || clientScreen.phase === 'menu' || clientScreen.phase === 'leave') {
     syncClientScreen();
   }
@@ -1700,11 +1725,7 @@ const chartGestures = bindChartPointerGestures(canvas, {
       executeTargetedAbility(chart.screenToWorld(x, y));
       return;
     }
-    const worldPt = chart.screenToWorld(x, y);
-    sendCommand({
-      type: 'push_route_stop',
-      stop: { kind: 'waypoint', x: worldPt.x, y: worldPt.y },
-    });
+    issueChartOrder(x, y, true);
   },
   onSelectTap: (x, y) => {
     if (!latestView) return;
@@ -1742,54 +1763,53 @@ const chartGestures = bindChartPointerGestures(canvas, {
   },
 });
 
-// Right-click on star chart: cancel ability targeting, or immediate RTS order
-canvas.addEventListener('contextmenu', (e) => {
-  e.preventDefault();
-  if (!latestView) return;
+// A touch hold also generates contextmenu on mobile. Dispatch orders only
+// from pointer events so that a single gesture never replaces its own queue.
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.pointerType !== 'mouse' || e.button !== 2 || e.shiftKey) return;
   if (abilityTargetMode !== 'none') {
     setAbilityTargetMode('none');
     return;
   }
-  const hit = chart.hitTest(e.clientX, e.clientY, latestView);
-  briefingOpen = false;
-  selection = hit;
-  chartDirty = true;
-  refreshInspector(latestView);
-  if (kernel?.inspectTarget !== null) return;
-  if (hit.kind === 'star') {
-    const st = latestView.stars.find((item) => item.id === hit.starId);
-    if (st) {
-      sendCommand({
-        type: 'set_route',
-        stops: [{ kind: 'orbit_star', star_id: st.id, radius: Math.round(st.radius + 115), direction: 1 }],
-      });
-    }
-  } else if (hit.kind === 'planet') {
-    const p = latestView.planets.find((item) => item.id === hit.planetId);
-    if (p) {
-      sendCommand({
-        type: 'set_route',
-        stops: [{ kind: 'orbit_planet', planet_id: p.id, radius: Math.round(Math.max(46, p.radius * 2.1 + 26)), direction: 1 }],
-      });
-    }
-  } else if (hit.kind === 'gate') {
-    sendCommand({ type: 'set_route', stops: [{ kind: 'dock_gate', gate_id: hit.gateId }] });
-  } else if (hit.kind === 'contact') {
-    sendCommand({ type: 'set_target_ship', target_id: hit.shipId });
-    sendCommand({
-      type: 'set_route',
-      stops: [{ kind: 'follow_ship', target_id: hit.shipId, stand_off: 360 }],
-    });
-  } else if (hit.kind === 'debris') {
-    sendCommand({ type: 'set_route', stops: [{ kind: 'loot_debris', debris_id: hit.debrisId }] });
-  } else {
-    const worldPt = chart.screenToWorld(e.clientX, e.clientY);
-    sendCommand({
-      type: 'set_route',
-      stops: [{ kind: 'waypoint', x: worldPt.x, y: worldPt.y }],
-    });
-  }
+  issueChartOrder(e.clientX, e.clientY, false);
 });
+
+function issueChartOrder(x: number, y: number, append: boolean): void {
+  if (!latestView) return;
+  const hit = chart.hitTest(x, y, latestView);
+  if (!append) {
+    briefingOpen = false;
+    selection = hit;
+    chartDirty = true;
+    refreshInspector(latestView);
+  }
+  if (kernel?.inspectTarget !== null) return;
+  let stop: RouteStop;
+  if (hit.kind === 'star') {
+    const star = latestView.stars.find((item) => item.id === hit.starId);
+    if (!star) return;
+    stop = { kind: 'orbit_star', star_id: star.id, radius: Math.round(star.radius + 115), direction: 1 };
+  } else if (hit.kind === 'planet') {
+    const planet = latestView.planets.find((item) => item.id === hit.planetId);
+    if (!planet) return;
+    stop = {
+      kind: 'orbit_planet', planet_id: planet.id,
+      radius: Math.round(Math.max(46, planet.radius * 2.1 + 26)), direction: 1,
+    };
+  } else if (!append && hit.kind === 'gate') {
+    stop = { kind: 'dock_gate', gate_id: hit.gateId };
+  } else if (!append && hit.kind === 'contact') {
+    sendCommand({ type: 'set_target_ship', target_id: hit.shipId });
+    stop = { kind: 'follow_ship', target_id: hit.shipId, stand_off: 360 };
+  } else if (!append && hit.kind === 'debris') {
+    stop = { kind: 'loot_debris', debris_id: hit.debrisId };
+  } else {
+    const point = chart.screenToWorld(x, y);
+    stop = { kind: 'waypoint', x: point.x, y: point.y };
+  }
+  sendCommand(append ? { type: 'push_route_stop', stop } : { type: 'set_route', stops: [stop] });
+}
 
 canvas.addEventListener(
   'wheel',
@@ -1925,6 +1945,10 @@ window.addEventListener('keydown', (e) => {
     }
     if (clientScreen.phase === 'help') {
       dismissHelpModal();
+      return;
+    }
+    if (spPopup.isOpen()) {
+      spPopup.dismiss();
       return;
     }
     if (windowLayer.hidden) {

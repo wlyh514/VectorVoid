@@ -362,6 +362,7 @@ fn valid_command(world: &GameWorld, command: &Command) -> bool {
         | Command::EquipModule { .. }
         | Command::UnequipSlot { .. }
         | Command::ToggleSlot { .. }
+        | Command::SetAutoEquip { .. }
         | Command::QueueFactory { .. }
         | Command::CancelFactoryQueue { .. }
         | Command::SetAutoEngage { .. }
