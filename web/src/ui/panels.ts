@@ -199,6 +199,7 @@ export const FACILITY_ACCENTS: Record<FacilityKind, string> = {
 };
 
 export const TECH_CAT_ACCENTS: Record<TechCategory, string> = {
+  theoretical_physics: '#80baff',
   extraction: '#e6b85c',
   surveillance: '#4fd1c5',
   efficiency: '#5ce0a0',
@@ -709,31 +710,36 @@ function buildFactoryMarkup(
 }
 
 // Compact 3-column tech graph (320px wide — fits horizontally even on small mobile screens).
-// Coordinates are icon-box centers (cx, row) with a clean channel at row ~2.66
-// for the direct Ion Injectors → Warp Gate Activation connection.
+// Coordinates are icon-box centers. Leave wiring lanes beside the 90px labels.
 const TECH_NODE_BOX = 44;
 const TECH_NODE_W = 90;
 const TECH_ROW_PITCH = 86;
-const TECH_TOP_PAD = 34;
+const TECH_TOP_PAD = 36;
 const TECH_CANVAS_W = 320;
 
 const TECH_MAP: Record<TechId, [number, number, TablerIconName]> = {
-  wideband_sensors: [50, 1, 'radar'],
-  swarm_guidance: [160, 0, 'direction-arrows'],
-  deep_scan_array: [160, 1, 'eye'],
-  quantum_optics: [270, 1, 'aperture'],
-  ancient_cipher: [160, 2, 'message-language'],
-  warp_gate_activation: [270, 2, 'diamond'],
-  phase_folding: [160, 3, 'sparkles'],
-  singularity_forge: [270, 3, 'atom-2'],
-  ion_injectors: [50, 3.5, 'engine'],
-  solar_collectors: [160, 4, 'sun'],
-  rail_ballistics: [160, 5, 'target'],
-  closed_loop_bio: [50, 5, 'leaf'],
-  core_drills: [50, 7, 'tool'],
-  rapid_fab: [160, 6, 'server'],
-  composite_hull: [160, 7, 'shield-half'],
-  proximity_mines: [160, 8, 'bomb'],
+  ancient_cipher: [164, 0, 'message-language'],
+  warp_gate_activation: [266, 0, 'diamond'],
+
+  classical_mechanics: [62, 1.25, 'compass'],
+  ion_injectors: [164, 1.25, 'engine'],
+  rail_ballistics: [266, 1.25, 'target'],
+  phase_folding: [164, 2.25, 'sparkles'],
+  singularity_forge: [266, 2.25, 'atom-2'],
+  field_theory: [62, 3.25, 'bolt'],
+  wideband_sensors: [164, 3.25, 'radar'],
+  swarm_guidance: [266, 3.25, 'direction-arrows'],
+  deep_scan_array: [164, 4.25, 'eye'],
+  quantum_theory: [62, 5.25, 'atom-2'],
+  quantum_optics: [266, 5.25, 'aperture'],
+
+  statistical_mechanics: [62, 6.75, 'chart-pie'],
+  solar_collectors: [164, 6.25, 'sun'],
+  closed_loop_bio: [164, 7.25, 'leaf'],
+  core_drills: [62, 9.25, 'tool'],
+  rapid_fab: [164, 8.25, 'server'],
+  composite_hull: [164, 9.25, 'shield-half'],
+  proximity_mines: [164, 10.25, 'bomb'],
 };
 
 function positionTechPopover(tree: HTMLElement): void {
@@ -1280,7 +1286,7 @@ export function renderDrawerPanel(
     const activeCount = reserved ? 1 : ship.active_projects.length;
     const ratePerProject = ship.rates.research_rate;
 
-    const gatePath = gatePrerequisites(catalog);
+    const gatePath = gateResearchPath(catalog);
     const techBadges = (spec: TechSpec): string[] => techEffectBadges(spec, catalog);
 
     const completedTechs = catalog.techs.filter((spec) =>
@@ -1333,13 +1339,14 @@ export function renderDrawerPanel(
           parents.push(`${met ? '✓' : '○'} ${tTech(parent)}`);
           const [px, pr] = TECH_MAP[parent];
           const py = centerY(pr);
-          const startX = px + halfBox;
-          const endX = cx - halfBox;
-          const endY = cy + (spec.prereq_b ? (parent === 'ion_injectors' ? 8 : -8) : 0);
-          const path = parent === 'ion_injectors' && id === 'warp_gate_activation'
-            ? `H105 V${Math.round(centerY(2.66))} H215 V${endY} H${endX}`
-            : `C${startX + 28} ${py} ${endX - 28} ${endY} ${endX} ${endY}`;
-          edges += `<path data-from="${parent}" data-to="${id}" class="${met ? 'is-met' : 'is-pending'}" d="M${startX} ${py} ${path}"/>`;
+          // The outer rail distributes gravity to its branches. Shorter links
+          // stay on the inside so they never run through a node's label.
+          const lane = px !== cx ? (px + cx) / 2
+            : parent === 'classical_mechanics' ? 8 : px - 49;
+          const startX = px + Math.sign(lane - px) * halfBox;
+          const endX = cx + Math.sign(lane - cx) * halfBox;
+          const offset = Math.sign(cy - py) * 9;
+          edges += `<path data-from="${parent}" data-to="${id}" class="${met ? 'is-met' : 'is-pending'}" d="M${startX} ${py + offset} H${lane} V${cy - offset} H${endX}"/>`;
         }
         const accent = TECH_CAT_ACCENTS[spec.category];
         const name = esc(tTech(id));
@@ -1398,16 +1405,18 @@ export function renderDrawerPanel(
           }
           ${!done && !available && reqsPlain ? `<div class="tech-parents">${esc(reqsPlain)}</div>` : ''}
           <div class="tech-badges">${benefitHtml.map((b) => `<span>${b}</span>`).join('')}</div>
+          ${theoryOutlookHtml(spec, catalog)}
           ${actionBtnHtml ? `<div class="tech-detail-actions">${actionBtnHtml}</div>` : ''}
         </div>`;
       }
-      const canvasHeight = centerY(8) + halfBox + 38;
+      const canvasHeight = centerY(TECH_MAP.proximity_mines[1]) + halfBox + 38;
       patchHtml(container, `<div class="tech-panel-layout has-tree" data-key="tech-layout">
         ${subTabBarHtml}
         <section class="tech-tree" data-key="tech-tree" data-open-tech="${esc(openTech)}" data-open-mode="${esc(openMode)}" aria-label="${esc(t('tech.subtab_tree'))}">
           <div class="tech-viewport" tabindex="0" role="region" aria-label="${esc(t('tech.subtab_tree'))}">
             <div class="tech-canvas" style="width:${TECH_CANVAS_W}px;height:${canvasHeight}px">
               <svg aria-hidden="true" width="100%" height="100%">${edges}</svg>
+              <div class="tech-gate-band">${esc(t('tech.extraction_path'))}</div>
               ${nodes}
             </div>
           </div>
@@ -1427,8 +1436,8 @@ export function renderDrawerPanel(
           !ship.active_projects.includes(spec.id),
       )
       .sort((a, b) => {
-        const gateA = a.unlocks_gate_activation || gatePath.has(a.id);
-        const gateB = b.unlocks_gate_activation || gatePath.has(b.id);
+        const gateA = gatePath.includes(a.id);
+        const gateB = gatePath.includes(b.id);
         if (gateA !== gateB) return gateA ? -1 : 1;
         const progA = ship.tech_progress[catalog.techs.indexOf(a)] ?? 0;
         const progB = ship.tech_progress[catalog.techs.indexOf(b)] ?? 0;
@@ -1503,6 +1512,7 @@ export function renderDrawerPanel(
             <span class="mono-val">${pct}% <span class="muted-tiny">· ${esc(eta)}</span></span>
           </div>
           <div class="queue-progress-track"><span style="width:${pct}%;background:${accent}"></span></div>
+          ${spec ? theoryOutlookHtml(spec, catalog) : ''}
         </div>
       </button>`;
     })();
@@ -1541,6 +1551,7 @@ export function renderDrawerPanel(
                     <span class="muted-tiny tech-card-cost">${Math.round(prog)}/${spec.cost}${eta ? ` · ${esc(eta)}` : ''}</span>
                   </div>
                   <div class="tech-badges">${badgesHtml}</div>
+                  ${theoryOutlookHtml(spec, catalog)}
                   ${prog > 0 ? `<div class="mini-bar" data-key="tech-bar-${spec.id}"><span style="width:${pct}%;background:${accent}"></span></div>` : ''}
                 </div>
               </button>`;
@@ -1548,14 +1559,8 @@ export function renderDrawerPanel(
             .join('');
 
     // Extraction Tech Roadmap (guides players directly toward Warp Gate Activation win condition)
-    const extractionChain: readonly TechId[] = [
-      'wideband_sensors',
-      'ion_injectors',
-      'ancient_cipher',
-      'warp_gate_activation',
-    ];
     const gateUnlocked = hasTech(ship.completed_tech_mask, 'warp_gate_activation', catalog);
-    const roadmapStepsHtml = extractionChain
+    const roadmapStepsHtml = gatePath
       .map((tid) => {
         const done = hasTech(ship.completed_tech_mask, tid, catalog);
         const active = ship.active_projects.includes(tid);
@@ -1875,11 +1880,20 @@ export function renderDrawerPanel(
   }
 }
 
+export function theoryOutlookHtml(spec: TechSpec, catalog: StaticCatalog): string {
+  if (spec.category !== 'theoretical_physics') return '';
+  const next = catalog.techs
+    .filter((tech) => tech.prereq_a === spec.id || tech.prereq_b === spec.id)
+    .sort((a, b) => a.tier - b.tier || a.cost - b.cost)
+    .map((tech) => tTech(tech.id));
+  return `<div class="muted-tiny">${esc(t('tech.leads_to', { techs: next.join(' · ') }))}</div>`;
+}
+
 export function techEffectBadges(spec: TechSpec, catalog: StaticCatalog): string[] {
-  const gatePath = gatePrerequisites(catalog);
+  const gatePath = gateResearchPath(catalog);
   const badges: string[] = [];
   if (spec.unlocks_gate_activation) badges.push(t('tech.gate_badge'));
-  else if (gatePath.has(spec.id)) badges.push(t('tech.gate_path'));
+  else if (gatePath.includes(spec.id)) badges.push(t('tech.gate_path'));
   if (spec.unlocks_blueprint) badges.push(t('tech.bp_badge', { bp: tBlueprint(spec.unlocks_blueprint) }));
   if (spec.sensor_bonus > 0) badges.push(t('tech.sensor_gain', { value: spec.sensor_bonus }));
   if (spec.fuel_efficiency_bonus > 0) badges.push(t('tech.fuel_gain', { pct: Math.round(spec.fuel_efficiency_bonus * 100) }));
@@ -1895,21 +1909,23 @@ export function techEffectBadgesHtml(spec: TechSpec, catalog: StaticCatalog): st
   return techEffectBadges(spec, catalog).map((b) => renderResourceTextHtml(b, 12));
 }
 
-const gatePaths = new WeakMap<StaticCatalog, Set<TechId>>();
+const gatePaths = new WeakMap<StaticCatalog, readonly TechId[]>();
 
-function gatePrerequisites(catalog: StaticCatalog): ReadonlySet<TechId> {
+export function gateResearchPath(catalog: StaticCatalog): readonly TechId[] {
   const cached = gatePaths.get(catalog);
   if (cached) return cached;
-  const path = new Set<TechId>();
+  const required = new Set<TechSpec>();
   function visit(spec: TechSpec): void {
+    if (required.has(spec)) return;
+    required.add(spec);
     for (const id of [spec.prereq_a, spec.prereq_b]) {
-      if (!id || path.has(id)) continue;
-      path.add(id);
+      if (!id) continue;
       const parent = catalog.techs.find((tech) => tech.id === id);
       if (parent) visit(parent);
     }
   }
   for (const spec of catalog.techs) if (spec.unlocks_gate_activation) visit(spec);
+  const path = [...required].sort((a, b) => a.tier - b.tier).map((spec) => spec.id);
   gatePaths.set(catalog, path);
   return path;
 }

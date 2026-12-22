@@ -298,6 +298,8 @@ export function routeStopIconName(kind: RouteStop['kind']): TablerIconName {
 
 export function techCategoryIconName(cat: TechCategory): TablerIconName {
   switch (cat) {
+    case 'theoretical_physics':
+      return 'atom-2';
     case 'surveillance':
       return 'radar';
     case 'efficiency':

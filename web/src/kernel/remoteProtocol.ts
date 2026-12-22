@@ -54,6 +54,10 @@ const tech = enumCodec<Domain.TechId, Wire.TechId>({
   warp_gate_activation: Wire.TechId.WARP_GATE_ACTIVATION,
   phase_folding: Wire.TechId.PHASE_FOLDING,
   singularity_forge: Wire.TechId.SINGULARITY_FORGE,
+  classical_mechanics: Wire.TechId.CLASSICAL_MECHANICS,
+  field_theory: Wire.TechId.FIELD_THEORY,
+  statistical_mechanics: Wire.TechId.STATISTICAL_MECHANICS,
+  quantum_theory: Wire.TechId.QUANTUM_THEORY,
 });
 const facilityKind = enumCodec<Domain.FacilityKind, Wire.FacilityKind>({
   residential: Wire.FacilityKind.RESIDENTIAL,
@@ -83,6 +87,7 @@ const techCategory = enumCodec<Domain.TechCategory, Wire.TechCategory>({
   efficiency: Wire.TechCategory.EFFICIENCY,
   blueprints: Wire.TechCategory.BLUEPRINTS,
   extraction: Wire.TechCategory.EXTRACTION,
+  theoretical_physics: Wire.TechCategory.THEORETICAL_PHYSICS,
 });
 const starStyle = enumCodec<Domain.StarStyle, Wire.StarStyle>({
   ember: Wire.StarStyle.EMBER,

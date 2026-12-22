@@ -45,6 +45,7 @@ import { createInspectionControls } from './ui/inspectionControls.ts';
 import { createLobbyPanel } from './ui/lobbyPanel.ts';
 import {
   bindPanelActions,
+  gateResearchPath,
   renderContextInspector,
   renderGuideResourcesHtml,
   renderMissionBriefing,
@@ -986,9 +987,10 @@ function updateHud(view: PlayerView): void {
       objectivePill.title = t('objective.dock_gate');
       setIconSlot($('objective-icon'), 'aperture', 14, '#4fd1c5');
     } else {
-      const chain = ['wideband_sensors', 'ion_injectors', 'ancient_cipher', 'warp_gate_activation'];
-      const done = chain.filter(hasTechBit).length;
-      setText($('objective-text'), t('objective.research_gate', { done }));
+      const chain = gateResearchPath(catalog);
+      let done = 0;
+      for (const id of chain) if (hasTechBit(id)) done++;
+      setText($('objective-text'), t('objective.research_gate', { done, total: chain.length }));
       objectivePill.dataset['state'] = 'tech';
       objectivePill.title = t('objective.research_gate_hint');
       setIconSlot($('objective-icon'), 'aperture', 14, '#e6b85c');

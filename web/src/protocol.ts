@@ -57,9 +57,13 @@ export type TechId =
   | 'ancient_cipher'
   | 'warp_gate_activation'
   | 'phase_folding'
-  | 'singularity_forge';
+  | 'singularity_forge'
+  | 'classical_mechanics'
+  | 'field_theory'
+  | 'statistical_mechanics'
+  | 'quantum_theory';
 
-export type TechCategory = 'surveillance' | 'efficiency' | 'blueprints' | 'extraction';
+export type TechCategory = 'surveillance' | 'efficiency' | 'blueprints' | 'extraction' | 'theoretical_physics';
 
 export interface WeaponStats {
   readonly range: number;

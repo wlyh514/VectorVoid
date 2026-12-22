@@ -1,7 +1,7 @@
 use crate::ai::{decide_ai_commands, AiContext};
 use crate::catalog::{
     BlueprintId, FacilityKind, ResourceKind, ResourcePool, SpecialProjectQueue, SpecialRewardKind,
-    StaticCatalog, TechId, ALL_TECHS, BLUEPRINTS, SPECIAL_PROJECTS, TECHS, TECH_COUNT,
+    StaticCatalog, TechCategory, TechId, ALL_TECHS, BLUEPRINTS, SPECIAL_PROJECTS, TECHS, TECH_COUNT,
 };
 use crate::combat::{
     CombatTracer, DebrisField, Mine, MiniBlackhole, ProjectileKind, DEBRIS_LOOT_RADIUS,
@@ -292,12 +292,12 @@ impl GameWorld {
         };
 
         let mut tech = ShipTech::default();
-        // Grant every starting civilization 3 sequentially available techs at startup.
+        // Opening grants must not bypass the extraction race.
         for _ in 0..3 {
             let mut available = [TechId::WidebandSensors; TECH_COUNT];
             let mut count = 0usize;
             for &tid in &ALL_TECHS {
-                if tech.can_research(tid) {
+                if tid.spec().category != TechCategory::Extraction && tech.can_research(tid) {
                     available[count] = tid;
                     count += 1;
                 }
@@ -2691,7 +2691,10 @@ mod tests {
         let mut w = GameWorld::new(MatchConfig::default());
         w.galaxy.planets.clear();
         w.economies[0].population = 72.0;
-        w.techs[0].completed_mask |= TechId::CoreDrills.bit();
+        w.techs[0] = ShipTech {
+            completed_mask: TechId::ClassicalMechanics.bit() | TechId::CoreDrills.bit(),
+            ..ShipTech::default()
+        };
 
         w.apply_command(0, Command::SetAutoEquip { enabled: false });
         let blueprint = BlueprintId::RepairBay;
@@ -2864,6 +2867,7 @@ mod tests {
             enabled: true,
         };
         w.techs[0] = ShipTech::default();
+        w.techs[0].completed_mask = TechId::ClassicalMechanics.bit();
         let select = || Command::SetResearchProjects {
             projects: vec![TechId::QuantumOptics, TechId::CoreDrills, TechId::IonInjectors],
         };
@@ -3683,6 +3687,8 @@ mod tests {
                 3,
                 "civ {i} must start with exactly 3 completed techs"
             );
+            assert!(tech.can_research(TechId::AncientCipher));
+            assert!(!tech.has(TechId::WarpGateActivation));
             for &tid in &ALL_TECHS {
                 if tech.has(tid) {
                     if let Some(a) = tid.spec().prereq_a {

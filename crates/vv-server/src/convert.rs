@@ -56,12 +56,13 @@ wire_enum!(TechId {
     WidebandSensors, DeepScanArray, QuantumOptics, IonInjectors, SolarCollectors, ClosedLoopBio,
     CoreDrills, CompositeHull, RapidFab, RailBallistics, SwarmGuidance, ProximityMines, AncientCipher,
     WarpGateActivation, PhaseFolding, SingularityForge,
+    ClassicalMechanics, FieldTheory, StatisticalMechanics, QuantumTheory,
 }, decode);
 wire_enum!(FacilityKind {
     Residential, Research, Artillery, Drones, MineLauncher, Storage, Factory, Repair,
     Teleporter, BlackholeGenerator,
 });
-wire_enum!(TechCategory { Surveillance, Efficiency, Blueprints, Extraction });
+wire_enum!(TechCategory { Surveillance, Efficiency, Blueprints, Extraction, TheoreticalPhysics });
 wire_enum!(StarStyle { Ember, Gold, Blue, Pulsar });
 wire_enum!(PlanetKind { Habitable, Rocky, Ringed });
 wire_enum!(DeathReason { HullDestroyed, StarImpact, DeathWall });

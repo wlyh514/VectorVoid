@@ -17,6 +17,7 @@ import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
 interface WindowStoryArgs {
   windowId: WindowId;
   techSubTab: TechSubTab;
+  openingResearch?: boolean;
   specialResearch: boolean;
   resourceFocus: ResourceFocus;
   resourceHorizon: ProjectionHorizon;
@@ -145,6 +146,20 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
       route_preview: {
         ...preview,
         samples: preview.samples.map(s => s.stop === 1 ? { ...s, elapsed: 13 + (s.elapsed - 9) / 4 } : s),
+      },
+    };
+  }
+  if (args.openingResearch) {
+    const completed: Record<string, true> = { classical_mechanics: true, ion_injectors: true, field_theory: true };
+    state = {
+      ...state,
+      self_ship: {
+        ...state.self_ship,
+        completed_tech_mask: MOCK_CATALOG.techs.reduce(
+          (mask, tech, i) => completed[tech.id] ? mask | (1 << i) : mask, 0,
+        ),
+        tech_progress: MOCK_CATALOG.techs.map(() => 0),
+        active_projects: ['quantum_theory'],
       },
     };
   }
@@ -318,12 +333,18 @@ export const FactoryMobilePanel: Story = {
   globals: { viewport: { value: 'mobile1', isRotated: false } },
 };
 export const ShipBiomassDepleted: Story = { args: { windowId: 'ship', biomassDepleted: true } };
+export const TechOpeningResearch: Story = {
+  args: { windowId: 'tech', openingResearch: true, pulsarBoost: false },
+};
 export const TechWindow: Story = { args: { windowId: 'tech', techSubTab: 'research', pulsarBoost: true } };
 export const TechSpecialResearch: Story = { args: { windowId: 'tech', specialResearch: true } };
 export const TechAcceleratedResearch: Story = {
   args: { windowId: 'tech', techSubTab: 'research', researchProgressMultiplier: 2, pulsarBoost: false },
 };
 export const TechTree: Story = { args: { windowId: 'tech', techSubTab: 'tree', pulsarBoost: false } };
+export const TechTreeOpening: Story = {
+  args: { windowId: 'tech', techSubTab: 'tree', openingResearch: true },
+};
 export const TechTreeMobile: Story = {
   args: { windowId: 'tech', techSubTab: 'tree', pulsarBoost: false },
   globals: { viewport: { value: 'mobile1', isRotated: false } },

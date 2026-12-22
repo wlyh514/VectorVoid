@@ -25,6 +25,7 @@ import {
   FACILITY_ACCENTS,
   TECH_CAT_ACCENTS,
   techEffectBadgesHtml,
+  theoryOutlookHtml,
   type WindowId,
 } from './panels.ts';
 import { renderResourceTextHtml } from './resourceIcons.ts';
@@ -169,6 +170,7 @@ function renderRewardBody(reward: SpecialRewardKind, catalog: StaticCatalog): st
           </div>
           <span class="sp-reward-feature-sub">${esc(tTechCategory(spec.category))} · ${esc(t('sp.popup_tech_unlocked'))}</span>
           ${badges ? `<div class="tech-badges">${badges}</div>` : ''}
+          ${theoryOutlookHtml(spec, catalog)}
         </div>
       </div>`;
     }

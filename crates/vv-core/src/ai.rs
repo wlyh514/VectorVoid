@@ -35,12 +35,18 @@ pub struct AiContext<'a> {
     pub visible_blackholes: &'a [MiniBlackhole],
 }
 
-const GATE_RESEARCH: [TechId; 4] = [
-    TechId::WarpGateActivation,
-    TechId::AncientCipher,
-    TechId::WidebandSensors,
-    TechId::IonInjectors,
-];
+fn next_research(tech: &ShipTech, goal: TechId) -> Option<TechId> {
+    if tech.has(goal) {
+        return None;
+    }
+    let spec = goal.spec();
+    for parent in [spec.prereq_a, spec.prereq_b].into_iter().flatten() {
+        if let Some(project) = next_research(tech, parent) {
+            return Some(project);
+        }
+    }
+    Some(goal)
+}
 
 fn tech_priority(personality: AiPersonality) -> &'static [TechId] {
     match personality {
@@ -1132,12 +1138,12 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
 
     // 6. Research project planning (respects personality openings + extraction chain).
     if active_sp_queue != Some(SpecialProjectQueue::Research) {
-        let opening = tech_priority(ctx.personality)
+        let priority = tech_priority(ctx.personality)
             .iter()
             .take(2)
             .copied()
-            .find(|&t| tech.can_research(t));
-        let priority = opening.or_else(|| GATE_RESEARCH.into_iter().find(|&t| tech.can_research(t)));
+            .chain([TechId::WarpGateActivation])
+            .find_map(|goal| next_research(tech, goal));
         let next = priority.or_else(|| {
             if !tech.active_projects.is_empty() {
                 return None;

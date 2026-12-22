@@ -29,7 +29,7 @@ Auto-equip is on by default. When a module finishes in the factory queue, it sta
 
 - Residential District: Increase the population on the ship by people working on such facilities * some factor
 - Research Station: Each lab supports up to seven researchers. Add labs to use a larger crew, or upgrade a lab to increase output per researcher.
-- Repair Bay: Research Core Drills → Composite Hull to unlock. Each enabled, powered bay draws 0.12 fuel per year and restores 0.1 hull HP per worker per year, up to five workers. Repairs stop at maximum HP.
+- Repair Bay: Research Gravitic Theory → Core Drills → Composite Hull to unlock. Each enabled, powered bay draws 0.12 fuel per year and restores 0.1 hull HP per worker per year, up to five workers. Repairs stop at maximum HP.
 - Weapon: see the combat section
 - Storage: extends resource storage cap
 - Factory: creates facility modules
@@ -39,13 +39,16 @@ Ratio of active / non-active population can be adjusted with a slider. All activ
 
 ## Tech Tree
 
-The match's research progress multiplier scales base lab output (default 1×, range 0.1×–10×). The pulsar bonus applies separately. All labs pool their output into one project at a time. Switching technologies preserves progress. A research special project occupies that same slot until paused or completed. The Tech tree shows every technology, its prerequisites and progress. Projects fall into overlapping categories:
+The match's research progress multiplier scales base lab output (default 1×, range 0.1×–10×). The pulsar bonus applies separately. All labs pool their output into one project at a time. Switching technologies preserves progress. A research special project occupies that same slot until paused or completed.
 
-- Projects that unlocks other projects
-- Unlocks facility module blueprints
-- Improves efficiency of certain systems, takes effect immediately
-- Survaliance, allow civ to see further, takes effect immediately,
-- Special project that unlocks warp gate activation technique
+Theoretical Physics forms the inner tree. Each theory adds 1% to research output. Applied branches provide the larger bonuses, facility blueprints and extraction capability.
+
+- Gravitic Theory opens Ion Injectors and Core Drills. These lead to propulsion, weapon, hull and fabrication upgrades.
+- Entropy Control builds on Gravitic Theory and opens Solar Collectors and Closed-Loop Biosphere.
+- Field Manipulation also builds on Gravitic Theory. Wideband Sensors lead to Swarm Guidance and Deep Scan Array. Combine the sensors with Ion Injectors for Phase Folding, then Singularity Forge.
+- Quantum Superposition follows Field Manipulation. Combine it with Deep Scan Array for Quantum Optics.
+
+Extraction has its own tree: Elder Cipher → Warp Gate Activation. Neither technology is granted at startup. Elder Cipher is available immediately, without physics or engineering prerequisites.
 
 All civilizations share the same technology graph. Drag to pan between branches. Hover or focus a technology to inspect its requirements, progress and benefits, or click or tap to select it.
 
