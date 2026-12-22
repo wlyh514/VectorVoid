@@ -40,6 +40,11 @@ import {
   type ProjectionHorizon,
   type ResourceFocus,
 } from './resourceCharts.ts';
+import {
+  formatResourceTextPlain,
+  renderResourceAmount,
+  renderResourceTextHtml,
+} from './resourceIcons.ts';
 import { formatDurationYears, formatSignedPerYear, ratePerYear } from './timeFormat.ts';
 import { routePlan, type RoutePlan } from './routePlan.ts';
 
@@ -255,8 +260,8 @@ function blueprintMatchesFilter(bp: BlueprintSpec, filter: BlueprintFilter): boo
 
 export function blueprintStatChips(bp: BlueprintSpec): string[] {
   const stats: string[] = [];
-  if (bp.pop_cap_bonus > 0) stats.push(`+${bp.pop_cap_bonus} Pop`);
-  if (bp.research_per_worker > 0) stats.push(`${bp.research_per_worker.toFixed(2)} Sci/w`);
+  if (bp.pop_cap_bonus > 0) stats.push(`+${bp.pop_cap_bonus} ${t('telemetry.pop')}`);
+  if (bp.research_per_worker > 0) stats.push(`${bp.research_per_worker.toFixed(2)} ${t('tab.tech')}/w`);
   if (bp.factory_work_per_worker > 0) stats.push(`${bp.factory_work_per_worker.toFixed(2)} Fab/w`);
   if (bp.hull_repair) {
     const { hp_per_worker, workstations } = bp.hull_repair;
@@ -265,14 +270,14 @@ export function blueprintStatChips(bp: BlueprintSpec): string[] {
       crew: workstations,
     }));
   }
-  if (bp.storage_bonus.fuel > 0) {
-    stats.push(`+${bp.storage_bonus.fuel}/${bp.storage_bonus.biomass}/${bp.storage_bonus.mineral} Cap`);
+  if (bp.storage_bonus.fuel > 0 || bp.storage_bonus.biomass > 0 || bp.storage_bonus.mineral > 0) {
+    stats.push(`+${bp.storage_bonus.fuel}/${bp.storage_bonus.biomass}/${bp.storage_bonus.mineral}`);
   }
   if (bp.weapon) {
     stats.push(`${Math.round(bp.weapon.range)}km · ${Math.round(bp.weapon.damage)} dmg`);
   }
   if (bp.ability) {
-    const base = `${Math.round(bp.ability.range)}km · ${Math.round(bp.ability.fuel_cost)}F · ${formatDurationYears(bp.ability.cooldown)}`;
+    const base = `${Math.round(bp.ability.range)}km · ${Math.round(bp.ability.fuel_cost)} ${t('telemetry.fuel')} · ${formatDurationYears(bp.ability.cooldown)}`;
     stats.push(
       bp.ability.duration > 0
         ? `${base} · ${t('ability.duration', { dur: formatDurationYears(bp.ability.duration) })}`
@@ -280,7 +285,50 @@ export function blueprintStatChips(bp: BlueprintSpec): string[] {
     );
   }
   if (bp.fuel_upkeep > 0) {
-    stats.push(`-${ratePerYear(bp.fuel_upkeep).toFixed(2)} F${t('time.per_year')}`);
+    stats.push(`-${ratePerYear(bp.fuel_upkeep).toFixed(2)} ${t('telemetry.fuel')}${t('time.per_year')}`);
+  }
+  return stats;
+}
+
+export function blueprintStatChipsHtml(bp: BlueprintSpec): string[] {
+  const stats: string[] = [];
+  if (bp.pop_cap_bonus > 0) {
+    stats.push(renderResourceAmount('pop', `+${bp.pop_cap_bonus}`, 11));
+  }
+  if (bp.research_per_worker > 0) {
+    stats.push(renderResourceAmount('research', `${bp.research_per_worker.toFixed(2)}/w`, 11));
+  }
+  if (bp.factory_work_per_worker > 0) {
+    stats.push(`<span class="res-inline-val">${ti('tool', { size: 11, color: '#df9b74' })}${bp.factory_work_per_worker.toFixed(2)}/w</span>`);
+  }
+  if (bp.hull_repair) {
+    const { hp_per_worker, workstations } = bp.hull_repair;
+    stats.push(esc(t('ship.repair_rate', {
+      rate: ratePerYear(hp_per_worker * workstations).toFixed(2),
+      crew: workstations,
+    })));
+  }
+  if (bp.storage_bonus.fuel > 0 || bp.storage_bonus.biomass > 0 || bp.storage_bonus.mineral > 0) {
+    const capParts: string[] = [];
+    if (bp.storage_bonus.fuel > 0) capParts.push(renderResourceAmount('fuel', `+${bp.storage_bonus.fuel}`, 11));
+    if (bp.storage_bonus.biomass > 0) capParts.push(renderResourceAmount('biomass', `+${bp.storage_bonus.biomass}`, 11));
+    if (bp.storage_bonus.mineral > 0) capParts.push(renderResourceAmount('mineral', `+${bp.storage_bonus.mineral}`, 11));
+    stats.push(`<span class="res-cap-group">${capParts.join('')}</span>`);
+  }
+  if (bp.weapon) {
+    stats.push(esc(`${Math.round(bp.weapon.range)}km · ${Math.round(bp.weapon.damage)} dmg`));
+  }
+  if (bp.ability) {
+    const fuelPart = renderResourceAmount('fuel', String(Math.round(bp.ability.fuel_cost)), 11);
+    const base = `${Math.round(bp.ability.range)}km · ${fuelPart} · ${esc(formatDurationYears(bp.ability.cooldown))}`;
+    stats.push(
+      bp.ability.duration > 0
+        ? `${base} · ${esc(t('ability.duration', { dur: formatDurationYears(bp.ability.duration) }))}`
+        : base,
+    );
+  }
+  if (bp.fuel_upkeep > 0) {
+    stats.push(renderResourceAmount('fuel', `-${ratePerYear(bp.fuel_upkeep).toFixed(2)}${t('time.per_year')}`, 11));
   }
   return stats;
 }
@@ -430,7 +478,7 @@ function routeFuelCurve(view: PlayerView, plan: RoutePlan): string {
   const legend = (['accelerate', 'cruise', 'turn', 'decelerate'] as const).map(kind => totals[kind] > 0
     ? `<span data-phase="${kind}">${esc(t(`nav.${kind}`))} <b>${esc(routeTime(totals[kind]))}</b></span>` : '').join('');
   return `<div class="route-fuel${runs_out_of_fuel ? ' is-warn' : ''}" data-key="route-fuel">
-    <div class="route-fuel-head"><span>${esc(label)}</span><strong>${start.toFixed(1)} → ${fuel_after.toFixed(1)}</strong></div>
+    <div class="route-fuel-head"><span>${renderResourceTextHtml(label, 12)}</span><strong>${start.toFixed(1)} → ${fuel_after.toFixed(1)}</strong></div>
     <div class="route-plot" style="--lanes:${arrivals.length ? maxLane + 1 : 0}">
       ${[0, 1, 2, 3, 4].map(i => `<span class="route-level" style="bottom:${25 * i}%"><span>${step * i}</span></span>`).join('')}
       <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${paths}</svg>
@@ -467,13 +515,7 @@ function formatRouteStop(stop: RouteStop, view: PlayerView, intermediate: boolea
 }
 
 export function renderGuideResourcesHtml(): string {
-  let html = esc(t('guide.resources_body'));
-  for (const [key, info] of Object.entries(resourceIcons)) {
-    const label = t(info.labelKey);
-    const chip = `<span class="guide-res-icon" title="${esc(label)}" aria-label="${esc(label)}">${ti(info.icon, { size: 14 })}</span>`;
-    html = html.replaceAll(`{${key}}`, chip);
-  }
-  return html;
+  return renderResourceTextHtml(t('guide.resources_body'), 14);
 }
 
 function computeFactoryWorkRate(ship: PlayerView['self_ship'], catalog: StaticCatalog): number {
@@ -570,7 +612,7 @@ function buildFactoryMarkup(
               </div>
               <div class="queue-active-meta">
                 <span class="mono-val">${activeBuildPct}%</span>
-                <span class="muted-tiny">${esc(etaText)}</span>
+                <span class="muted-tiny">${renderResourceTextHtml(etaText, 11)}</span>
               </div>
               <div class="queue-progress-track">
                 <span style="width:${activeBuildPct}%;background:${accent}"></span>
@@ -636,9 +678,9 @@ function buildFactoryMarkup(
           `<span class="cost-chip">${ti('clock', { size: 11 })}${esc(formatDurationYears(buildSec))}</span>`,
         );
 
-        const statsHtml = blueprintStatChips(bp)
+        const statsHtml = blueprintStatChipsHtml(bp)
           .slice(0, 2)
-          .map((st) => `<span class="stat-pill">${esc(st)}</span>`)
+          .map((st) => `<span class="stat-pill">${st}</span>`)
           .join('');
 
         return `<button type="button" class="bp-card is-selectable" style="--slot-accent:${accent}" data-key="${keyPrefix}-${bp.id}" data-action="queue-bp" data-bp="${bp.id}" ${!affordable || queueFull ? 'disabled' : ''} title="${esc(t('ship.click_to_build'))}">
@@ -666,46 +708,200 @@ function buildFactoryMarkup(
   };
 }
 
-// Keep the gate route close to the origin and leave a channel between rows
-// 2 and 3 for the direct Ion Injectors → Warp Gate connection.
+// Compact 3-column tech graph (320px wide — fits horizontally even on small mobile screens).
+// Coordinates are icon-box centers (cx, row) with a clean channel at row ~2.66
+// for the direct Ion Injectors → Warp Gate Activation connection.
+const TECH_NODE_BOX = 44;
+const TECH_NODE_W = 90;
+const TECH_ROW_PITCH = 86;
+const TECH_TOP_PAD = 34;
+const TECH_CANVAS_W = 320;
+
 const TECH_MAP: Record<TechId, [number, number, TablerIconName]> = {
-  wideband_sensors: [18, 1, 'radar'],
-  swarm_guidance: [220, 0, 'direction-arrows'],
-  deep_scan_array: [220, 1, 'eye'],
-  quantum_optics: [508, 1, 'aperture'],
-  ancient_cipher: [220, 2, 'message-language'],
-  warp_gate_activation: [426, 2, 'diamond'],
-  phase_folding: [220, 3, 'sparkles'],
-  singularity_forge: [508, 3, 'atom-2'],
-  ion_injectors: [18, 3.5, 'engine'],
-  solar_collectors: [220, 4, 'sun'],
-  rail_ballistics: [220, 5, 'target'],
-  closed_loop_bio: [18, 5, 'leaf'],
-  core_drills: [18, 7, 'tool'],
-  rapid_fab: [220, 6, 'server'],
-  composite_hull: [220, 7, 'shield-half'],
-  proximity_mines: [220, 8, 'bomb'],
+  wideband_sensors: [50, 1, 'radar'],
+  swarm_guidance: [160, 0, 'direction-arrows'],
+  deep_scan_array: [160, 1, 'eye'],
+  quantum_optics: [270, 1, 'aperture'],
+  ancient_cipher: [160, 2, 'message-language'],
+  warp_gate_activation: [270, 2, 'diamond'],
+  phase_folding: [160, 3, 'sparkles'],
+  singularity_forge: [270, 3, 'atom-2'],
+  ion_injectors: [50, 3.5, 'engine'],
+  solar_collectors: [160, 4, 'sun'],
+  rail_ballistics: [160, 5, 'target'],
+  closed_loop_bio: [50, 5, 'leaf'],
+  core_drills: [50, 7, 'tool'],
+  rapid_fab: [160, 6, 'server'],
+  composite_hull: [160, 7, 'shield-half'],
+  proximity_mines: [160, 8, 'bomb'],
 };
+
+function positionTechPopover(tree: HTMLElement): void {
+  const popover = tree.querySelector<HTMLElement>('.tech-popover');
+  const openTech = tree.dataset['openTech'];
+  if (!popover || !openTech) {
+    if (popover) popover.hidden = true;
+    return;
+  }
+  const box = tree.querySelector<HTMLElement>(`.tech-node[data-tech="${openTech}"] .tech-node-box`);
+  if (!box) {
+    popover.hidden = true;
+    return;
+  }
+  const treeRect = tree.getBoundingClientRect();
+  const boxRect = box.getBoundingClientRect();
+  if (treeRect.width <= 0 || treeRect.height <= 0) return;
+
+  // Hide floating popover if its anchor node scrolled completely outside the viewport.
+  if (
+    boxRect.bottom < treeRect.top - 4 ||
+    boxRect.top > treeRect.bottom + 4 ||
+    boxRect.right < treeRect.left - 4 ||
+    boxRect.left > treeRect.right + 4
+  ) {
+    popover.hidden = true;
+    return;
+  }
+
+  popover.hidden = false;
+  const pad = 8;
+  const gap = 10;
+  const popW = Math.min(232, Math.max(196, treeRect.width - pad * 2));
+  popover.style.width = `${popW}px`;
+  const popH = popover.offsetHeight || 132;
+
+  const relLeft = boxRect.left - treeRect.left;
+  const relRight = boxRect.right - treeRect.left;
+  const relTop = boxRect.top - treeRect.top;
+  const relBottom = boxRect.bottom - treeRect.top;
+  const relCenterX = (relLeft + relRight) * 0.5;
+  const relCenterY = (relTop + relBottom) * 0.5;
+
+  let left = pad;
+  let top = pad;
+
+  const placeAboveOrBelow = () => {
+    left = Math.max(pad, Math.min(treeRect.width - popW - pad, relCenterX - popW * 0.5));
+    const belowTop = relBottom + 28;
+    const aboveTop = relTop - popH - gap;
+    const spaceBelow = treeRect.height - belowTop - pad;
+    const spaceAbove = relTop - gap - pad;
+    if (spaceBelow >= popH || spaceBelow >= spaceAbove) {
+      top = Math.max(relBottom + 8, Math.min(treeRect.height - popH - pad, belowTop));
+    } else {
+      top = Math.max(pad, aboveTop);
+    }
+  };
+
+  if (treeRect.width >= 440) {
+    if (relRight + gap + popW <= treeRect.width - pad) {
+      left = relRight + gap;
+      top = Math.max(pad, Math.min(treeRect.height - popH - pad, relCenterY - popH * 0.5));
+    } else if (relLeft - gap - popW >= pad) {
+      left = relLeft - gap - popW;
+      top = Math.max(pad, Math.min(treeRect.height - popH - pad, relCenterY - popH * 0.5));
+    } else {
+      placeAboveOrBelow();
+    }
+  } else {
+    placeAboveOrBelow();
+  }
+
+  popover.style.left = `${Math.round(left)}px`;
+  popover.style.top = `${Math.round(top)}px`;
+}
 
 function bindTechMap(tree: HTMLElement): void {
   const viewport = tree.querySelector<HTMLElement>('.tech-viewport')!;
-  const inspect = (event: Event) => {
-    const node = event.target instanceof Element && event.target.closest<HTMLButtonElement>('.tech-node');
-    if (!node || node.ariaPressed === 'true') return;
-    tree.querySelector('.tech-node[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
-    node.ariaPressed = 'true';
-    tree.querySelector<HTMLElement>('.tech-detail:not([hidden])')!.hidden = true;
-    tree.querySelector<HTMLElement>(`[data-detail="${node.dataset['tech']}"]`)!.hidden = false;
+  let hoverCloseTimer: number | null = null;
+  let dragMoved = false;
+
+  const cancelHoverClose = () => {
+    if (hoverCloseTimer !== null) {
+      window.clearTimeout(hoverCloseTimer);
+      hoverCloseTimer = null;
+    }
   };
-  viewport.addEventListener('focusin', inspect);
-  viewport.addEventListener('click', inspect);
+
+  const setOpenTech = (techId: string | null, mode: 'hover' | 'pin' | '') => {
+    cancelHoverClose();
+    const prev = tree.dataset['openTech'] ?? '';
+    if (techId) {
+      tree.dataset['openTech'] = techId;
+      tree.dataset['openMode'] = mode;
+    } else {
+      delete tree.dataset['openTech'];
+      delete tree.dataset['openMode'];
+    }
+    if (prev !== (techId ?? '')) {
+      tree.querySelector('.tech-node[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
+      if (techId) {
+        tree.querySelector(`.tech-node[data-tech="${techId}"]`)?.setAttribute('aria-pressed', 'true');
+      }
+      tree.querySelectorAll<HTMLElement>('.tech-detail').forEach((el) => {
+        el.hidden = el.dataset['detail'] !== techId;
+      });
+    }
+    positionTechPopover(tree);
+  };
+
+  const scheduleHoverClose = () => {
+    cancelHoverClose();
+    if (tree.dataset['openMode'] !== 'hover') return;
+    hoverCloseTimer = window.setTimeout(() => {
+      hoverCloseTimer = null;
+      if (tree.dataset['openMode'] === 'hover') {
+        setOpenTech(null, '');
+      }
+    }, 150);
+  };
+
   viewport.addEventListener('pointerover', (event) => {
-    if (!event.buttons && event.pointerType !== 'touch') inspect(event);
+    if (event.buttons || event.pointerType === 'touch') return;
+    const node = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('.tech-node') : null;
+    if (!node) return;
+    cancelHoverClose();
+    const techId = node.dataset['tech'] ?? null;
+    if (!techId) return;
+    if (tree.dataset['openMode'] === 'pin' && tree.dataset['openTech'] !== techId) {
+      setOpenTech(techId, 'hover');
+    } else if (tree.dataset['openTech'] !== techId) {
+      setOpenTech(techId, 'hover');
+    }
   });
 
-  // Native scrolling handles touch, wheel and keyboard. Capture the mouse
-  // only after a drag starts, so a normal press still clicks the button.
+  viewport.addEventListener('pointerout', (event) => {
+    if (event.pointerType === 'touch') return;
+    const node = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('.tech-node') : null;
+    if (!node) return;
+    const next = event.relatedTarget instanceof Element ? event.relatedTarget : null;
+    if (next && (node.contains(next) || next.closest('.tech-popover'))) return;
+    scheduleHoverClose();
+  });
+
+  tree.addEventListener('pointerenter', (event) => {
+    if (event.target instanceof Element && event.target.closest('.tech-popover')) {
+      cancelHoverClose();
+    }
+  }, true);
+
+  tree.addEventListener('pointerleave', (event) => {
+    if (event.target instanceof Element && event.target.closest('.tech-popover')) {
+      scheduleHoverClose();
+    }
+  }, true);
+
+  viewport.addEventListener('focusin', (event) => {
+    const node = event.target instanceof Element ? event.target.closest<HTMLButtonElement>('.tech-node') : null;
+    if (!node || !node.matches(':focus-visible')) return;
+    const techId = node.dataset['tech'];
+    if (techId) setOpenTech(techId, 'pin');
+  });
+
+  let lastPointerType = 'mouse';
   viewport.addEventListener('pointerdown', (down) => {
+    lastPointerType = down.pointerType;
+    dragMoved = false;
     if (down.pointerType !== 'mouse' || down.button !== 0) return;
     const left = viewport.scrollLeft;
     const top = viewport.scrollTop;
@@ -715,6 +911,7 @@ function bindTechMap(tree: HTMLElement): void {
       const dy = event.clientY - down.clientY;
       if (!viewport.hasPointerCapture(event.pointerId)) {
         if (Math.abs(dx) + Math.abs(dy) < 5) return;
+        dragMoved = true;
         viewport.setPointerCapture(event.pointerId);
       }
       viewport.scrollTo(left - dx, top - dy);
@@ -729,6 +926,63 @@ function bindTechMap(tree: HTMLElement): void {
     window.addEventListener('pointerup', end);
     window.addEventListener('pointercancel', end);
   });
+
+  tree.addEventListener('click', (event) => {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    if (target.closest('[data-tree-close]')) {
+      event.stopPropagation();
+      setOpenTech(null, '');
+      return;
+    }
+    if (target.closest('.tech-popover')) return;
+    const node = target.closest<HTMLButtonElement>('.tech-node');
+    if (!node) {
+      setOpenTech(null, '');
+      return;
+    }
+    if (dragMoved) {
+      dragMoved = false;
+      return;
+    }
+    const techId = node.dataset['tech'] ?? null;
+    if (!techId) return;
+
+    // On desktop mouse, clicking an actionable node directly toggles research
+    // (hover already showed its floating description). On touch, tapping opens/pins
+    // the floating description card so the user can inspect and tap Research.
+    const canToggleDirect =
+      lastPointerType === 'mouse' &&
+      !tree.closest(`.${READONLY_CLASS}`) &&
+      (node.classList.contains('is-ready') || node.classList.contains('is-active'));
+
+    if (canToggleDirect) {
+      setOpenTech(techId, 'hover');
+      const actionBtn = tree.querySelector<HTMLButtonElement>(
+        `.tech-detail[data-detail="${techId}"] button[data-action="toggle-tech"]`,
+      );
+      if (actionBtn && !actionBtn.disabled) {
+        actionBtn.click();
+      }
+      return;
+    }
+
+    if (tree.dataset['openTech'] === techId && tree.dataset['openMode'] === 'pin') {
+      setOpenTech(null, '');
+    } else {
+      setOpenTech(techId, 'pin');
+    }
+  });
+
+  viewport.addEventListener('scroll', () => {
+    if (tree.dataset['openTech']) positionTechPopover(tree);
+  }, { passive: true });
+
+  // Scroll active tech into view only if it falls below the initial fold.
+  const activeNode = viewport.querySelector<HTMLElement>('.tech-node.is-active');
+  if (activeNode && viewport.clientHeight > 0 && activeNode.offsetTop + 80 > viewport.clientHeight) {
+    viewport.scrollTop = Math.max(0, activeNode.offsetTop - viewport.clientHeight * 0.4);
+  }
 }
 
 export function renderDrawerPanel(
@@ -854,6 +1108,7 @@ export function renderDrawerPanel(
           }
 
           const statLine = spec ? blueprintStatChips(spec).slice(0, 2).join(' · ') : '';
+          const statLineHtml = spec ? blueprintStatChipsHtml(spec).slice(0, 2).join('<span class="stat-sep">·</span>') : '';
           const clickHint = slot.enabled ? t('ship.click_to_disable') : t('ship.click_to_enable');
           const tooltip = statLine ? `${clickHint} · ${statLine}` : clickHint;
           const crewGaugeHtml = renderSlotCrewGauge(
@@ -871,7 +1126,7 @@ export function renderDrawerPanel(
                 ${spec ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
                 <span class="slot-power-dot ${slot.enabled ? 'is-on' : 'is-off'}" aria-hidden="true"></span>
               </div>
-              ${statLine ? `<div class="slot-stat-line">${esc(statLine)}</div>` : ''}
+              ${statLineHtml ? `<div class="slot-stat-line">${statLineHtml}</div>` : ''}
               ${crewGaugeHtml}
             </button>
             ${unequipColHtml}
@@ -921,7 +1176,7 @@ export function renderDrawerPanel(
             .map((item) => {
               const spec = blueprintSpec(catalog, item.blueprint);
               const kind = spec?.kind ?? 'storage';
-              const statSummary = spec ? blueprintStatChips(spec)[0] ?? '' : '';
+              const statSummaryHtml = spec ? blueprintStatChipsHtml(spec)[0] ?? '' : '';
               const equipTitle = freeSlots > 0 ? t('ship.equip_prompt') : t('ship.slots_full');
               return `<div class="item-row" style="--slot-accent:${FACILITY_ACCENTS[kind]}" data-key="item-${item.item_id}">
                 <div class="item-row-info">
@@ -930,7 +1185,7 @@ export function renderDrawerPanel(
                     <strong>${esc(tBlueprint(item.blueprint))}</strong>
                     ${spec ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
                   </div>
-                  ${statSummary ? `<span class="muted-tiny">${esc(statSummary)}</span>` : ''}
+                  ${statSummaryHtml ? `<span class="muted-tiny">${statSummaryHtml}</span>` : ''}
                 </div>
                 <button type="button" class="btn-sm primary icon-inline-btn" data-action="equip-item" data-item="${item.item_id}" ${freeSlots === 0 ? 'disabled' : ''} title="${esc(equipTitle)}">
                   ${ti('circle-plus', { size: 13, color: '#4fd1c5' })}
@@ -983,7 +1238,7 @@ export function renderDrawerPanel(
             <span class="mono-val">${popPct}%</span>
           </div>
           <input class="range-input" type="range" min="0" max="100" step="5" value="${popPct}" data-range="pop-ratio" />
-          ${ship.biomass_depleted ? `<div class="alert-banner danger row-title-with-icon" data-key="biomass-alert">${ti('alert-triangle', { size: 15 })}${esc(t('ship.biomass_depleted'))}</div>` : ''}
+          ${ship.biomass_depleted ? `<div class="alert-banner danger row-title-with-icon" data-key="biomass-alert">${ti('alert-triangle', { size: 15 })}${renderResourceTextHtml(t('ship.biomass_depleted'), 13)}</div>` : ''}
         </section>
 
         <div class="ship-columns" data-key="ship-columns">
@@ -1048,19 +1303,18 @@ export function renderDrawerPanel(
 
     if (techSubTab === 'tree') {
       const previous = container.querySelector<HTMLElement>('.tech-tree');
-      const selected = previous?.querySelector<HTMLElement>('[aria-pressed="true"]')?.dataset['tech']
-        ?? ship.active_projects[0] ?? 'wideband_sensors';
-      const width = 116;
-      const height = 100;
-      const pitch = 120;
-      const center = (row: number) => 16 + height / 2 + pitch * row;
+      const openTech = previous?.dataset['openTech'] ?? '';
+      const openMode = previous?.dataset['openMode'] ?? '';
+      const halfBox = TECH_NODE_BOX / 2;
+      const halfW = TECH_NODE_W / 2;
+      const centerY = (row: number) => TECH_TOP_PAD + TECH_ROW_PITCH * row;
       let edges = '';
       let nodes = '';
       let details = '';
       for (const [index, spec] of catalog.techs.entries()) {
         const id = spec.id;
-        const [x, row, icon] = TECH_MAP[id];
-        const y = center(row);
+        const [cx, row, icon] = TECH_MAP[id];
+        const cy = centerY(row);
         const done = completedTechs.includes(spec);
         const active = ship.active_projects.includes(id);
         const available = canResearch(ship.completed_tech_mask, spec, catalog);
@@ -1068,55 +1322,101 @@ export function renderDrawerPanel(
           : available ? t('tech.ready') : t('tech.blocked');
         const progress = done ? spec.cost : ship.tech_progress[index] ?? 0;
         const pct = done ? 100 : Math.min(99, Math.floor(progress * 100 / spec.cost));
+        const rem = Math.max(0, spec.cost - progress);
+        const eta = !done && ratePerProject > 0
+          ? t('tech.eta', { dur: formatDurationYears(rem / ratePerProject) })
+          : null;
         const parents: string[] = [];
         for (const parent of [spec.prereq_a, spec.prereq_b]) {
           if (!parent) continue;
           const met = hasTech(ship.completed_tech_mask, parent, catalog);
           parents.push(`${met ? '✓' : '○'} ${tTech(parent)}`);
           const [px, pr] = TECH_MAP[parent];
-          const start = px + width;
-          const end = y + (spec.prereq_b ? parent === 'ion_injectors' ? 14 : -14 : 0);
+          const py = centerY(pr);
+          const startX = px + halfBox;
+          const endX = cx - halfBox;
+          const endY = cy + (spec.prereq_b ? (parent === 'ion_injectors' ? 8 : -8) : 0);
           const path = parent === 'ion_injectors' && id === 'warp_gate_activation'
-            ? `H192 V${center(2.5)} H382 V${end} H${x}`
-            : `C${start + 50} ${center(pr)} ${x - 50} ${end} ${x} ${end}`;
-          edges += `<path data-from="${parent}" data-to="${id}" class="${met ? 'is-met' : 'is-pending'}" d="M${start} ${center(pr)} ${path}"/>`;
+            ? `H105 V${Math.round(centerY(2.66))} H215 V${endY} H${endX}`
+            : `C${startX + 28} ${py} ${endX - 28} ${endY} ${endX} ${endY}`;
+          edges += `<path data-from="${parent}" data-to="${id}" class="${met ? 'is-met' : 'is-pending'}" d="M${startX} ${py} ${path}"/>`;
         }
         const accent = TECH_CAT_ACCENTS[spec.category];
         const name = esc(tTech(id));
-        const reqs = parents.length ? esc(t('tech.locked', { reqs: parents.join(' + ') })) : '';
-        const benefits = techBadges(spec).map(esc);
-        nodes += `<button type="button" data-key="node-${id}" data-tech="${id}" aria-pressed="${id === selected}"
-          aria-label="${name}, ${esc(status)}, ${pct}%. ${reqs} ${benefits.join(', ')}"
+        const reqsPlain = parents.length ? t('tech.locked', { reqs: parents.join(' · ') }) : '';
+        const benefitPlain = techBadges(spec).map(formatResourceTextPlain);
+        const benefitHtml = techEffectBadgesHtml(spec, catalog);
+        const iconColor = done ? '#5ce0a0' : active ? '#4fd1c5' : available ? accent : '#6f87a3';
+        const stateBadge = done
+          ? `<span class="tech-node-badge is-done">${ti('circle-check', { size: 11, color: '#5ce0a0' })}</span>`
+          : active
+            ? `<span class="tech-node-badge is-active">${ti('microscope', { size: 10, color: '#4fd1c5' })}</span>`
+            : '';
+
+        nodes += `<button type="button" data-key="node-${id}" data-tech="${id}" aria-pressed="${id === openTech}"
+          aria-label="${name}, ${esc(status)}, ${pct}%. ${esc(reqsPlain)} ${esc(benefitPlain.join(', '))}"
           class="tech-node ${done ? 'is-done' : active ? 'is-active' : available ? 'is-ready' : 'is-locked'}"
-          style="left:${x}px;top:${y - height / 2}px;width:${width}px;height:${height}px;--slot-accent:${accent}">
-          ${ti(icon, { size: 24, color: accent })}
-          <strong>${name}</strong>
-          <span class="tech-node-status">${esc(status)}${!done && progress > 0 ? ` · ${pct}%` : ''}</span>
-          <span class="queue-progress-track"><span style="width:${pct}%"></span></span>
+          style="left:${cx - halfW}px;top:${cy - halfBox}px;width:${TECH_NODE_W}px;--slot-accent:${accent}">
+          <span class="tech-node-box">
+            ${ti(icon, { size: 20, color: iconColor })}
+            ${stateBadge}
+            ${!done && progress > 0 ? `<span class="tech-node-bar"><span style="width:${pct}%"></span></span>` : ''}
+          </span>
+          <span class="tech-node-name">${name}</span>
         </button>`;
-        details += `<div class="tech-detail" data-key="detail-${id}" data-detail="${id}" ${id === selected ? '' : 'hidden'}>
-          <div class="tech-card-head">${ti(icon, { size: 16, color: accent })}<strong>${name}</strong>
-            <span class="tier-tag">T${spec.tier}</span>${esc(tTechCategory(spec.category))}
+
+        const actionBtnHtml = active
+          ? `<button type="button" class="btn-sm danger icon-inline-btn" data-action="toggle-tech" data-tech="${id}">
+              ${ti('player-stop', { size: 12 })}
+              <span>${esc(t('tech.stop'))}</span>
+            </button>`
+          : available
+            ? `<button type="button" class="btn-sm primary icon-inline-btn" data-action="toggle-tech" data-tech="${id}" ${reserved ? 'disabled' : ''}>
+                ${ti('microscope', { size: 12 })}
+                <span>${esc(t('tech.select'))}</span>
+              </button>`
+            : '';
+
+        details += `<div class="tech-detail" data-key="detail-${id}" data-detail="${id}" ${id === openTech ? '' : 'hidden'}>
+          <div class="tech-detail-head">
+            <div class="tech-card-head">
+              ${ti(icon, { size: 15, color: accent })}
+              <strong>${name}</strong>
+              <span class="tier-tag">T${spec.tier}</span>
+            </div>
+            <button type="button" class="close-x tech-detail-close" data-tree-close="1" aria-label="${esc(t('window.close'))}">
+              ${ti('circle-x', { size: 14, color: '#9ab0c9' })}
+            </button>
           </div>
-          <div class="tech-node-progress"><span>${esc(status)}</span><span>${Math.floor(progress)}/${spec.cost} · ${pct}%</span></div>
-          ${reqs ? `<div class="tech-parents">${reqs}</div>` : ''}
-          <div class="tech-badges">${benefits.map((b) => `<span>${b}</span>`).join('')}</div>
+          ${done
+            ? `<div class="tech-detail-status is-done">${ti('circle-check', { size: 12, color: '#5ce0a0' })}<span>${esc(t('tech.completed'))}</span></div>`
+            : `<div class="tech-node-progress">
+                <span>${Math.floor(progress)}/${spec.cost}${eta ? ` · ${esc(eta)}` : ''}</span>
+                <span>${pct}%</span>
+              </div>
+              <div class="queue-progress-track"><span style="width:${pct}%;background:${active ? '#4fd1c5' : accent}"></span></div>`
+          }
+          ${!done && !available && reqsPlain ? `<div class="tech-parents">${esc(reqsPlain)}</div>` : ''}
+          <div class="tech-badges">${benefitHtml.map((b) => `<span>${b}</span>`).join('')}</div>
+          ${actionBtnHtml ? `<div class="tech-detail-actions">${actionBtnHtml}</div>` : ''}
         </div>`;
       }
+      const canvasHeight = centerY(8) + halfBox + 38;
       patchHtml(container, `<div class="tech-panel-layout has-tree" data-key="tech-layout">
         ${subTabBarHtml}
-        <section class="tech-tree" data-key="tech-tree" aria-label="${esc(t('tech.subtab_tree'))}">
-          <div class="tech-viewport" tabindex="0" role="region" aria-label="${esc(t('tech.map_hint'))}">
-            <div class="tech-canvas" style="width:${508 + width + 18}px;height:${center(8) + height / 2 + 16}px">
+        <section class="tech-tree" data-key="tech-tree" data-open-tech="${esc(openTech)}" data-open-mode="${esc(openMode)}" aria-label="${esc(t('tech.subtab_tree'))}">
+          <div class="tech-viewport" tabindex="0" role="region" aria-label="${esc(t('tech.subtab_tree'))}">
+            <div class="tech-canvas" style="width:${TECH_CANVAS_W}px;height:${canvasHeight}px">
               <svg aria-hidden="true" width="100%" height="100%">${edges}</svg>
               ${nodes}
             </div>
           </div>
-          <div class="tech-map-hint">${esc(t('tech.map_hint'))}</div>
-          <div class="tech-inspector">${details}</div>
+          <div class="tech-popover" data-key="tech-popover" role="dialog" ${openTech ? '' : 'hidden'}>${details}</div>
         </section>
       </div>`);
-      if (!previous) bindTechMap(container.querySelector<HTMLElement>('.tech-tree')!);
+      const treeEl = container.querySelector<HTMLElement>('.tech-tree')!;
+      if (!previous) bindTechMap(treeEl);
+      if (openTech) positionTechPopover(treeEl);
       return;
     }
 
@@ -1226,8 +1526,8 @@ export function renderDrawerPanel(
                   : null;
               const accent = TECH_CAT_ACCENTS[spec.category];
               const catLabel = tTechCategory(spec.category);
-              const badgesHtml = techBadges(spec)
-                .map((b) => `<span>${esc(b)}</span>`)
+              const badgesHtml = techEffectBadgesHtml(spec, catalog)
+                .map((b) => `<span>${b}</span>`)
                 .join('');
 
               return `<button type="button" class="tech-option-card is-selectable ${spec.unlocks_gate_activation ? 'is-special' : ''}" style="--slot-accent:${accent}" data-key="tech-${spec.id}" data-action="toggle-tech" data-tech="${spec.id}" ${reserved ? 'disabled' : ''} title="${esc(t(reserved ? 'tech.reserved' : 'tech.click_to_select'))}">
@@ -1401,7 +1701,7 @@ export function renderDrawerPanel(
         <div class="nav-metrics-grid">
           <div class="metric-card ${preview.runs_out_of_fuel ? 'is-warn' : ''}">
             <span class="metric-card-lbl">${ti('flame', { size: 12 })}${esc(t('nav.fuel_est'))}</span>
-            <strong>${esc(
+            <strong>${renderResourceTextHtml(
               preview.runs_out_of_fuel
                 ? t('nav.fuel_warn', {
                     cost: preview.estimated_fuel_cost.toFixed(1),
@@ -1411,10 +1711,11 @@ export function renderDrawerPanel(
                     cost: preview.estimated_fuel_cost.toFixed(1),
                     eta: previewEta,
                   }),
+              12,
             )}</strong>
           </div>
           <div class="metric-card ${preview.fuel_after < ship.caps.fuel * 0.18 ? 'is-warn' : ''}">
-            <span class="metric-card-lbl">${ti('gauge', { size: 12 })}${esc(t('nav.fuel_after'))}</span>
+            <span class="metric-card-lbl">${renderResourceTextHtml(t('nav.fuel_after'), 12)}</span>
             <strong>${preview.fuel_after.toFixed(1)} <span class="tel-sub">/${Math.round(ship.caps.fuel)}</span></strong>
           </div>
         </div>
@@ -1590,6 +1891,10 @@ export function techEffectBadges(spec: TechSpec, catalog: StaticCatalog): string
   return badges;
 }
 
+export function techEffectBadgesHtml(spec: TechSpec, catalog: StaticCatalog): string[] {
+  return techEffectBadges(spec, catalog).map((b) => renderResourceTextHtml(b, 12));
+}
+
 const gatePaths = new WeakMap<StaticCatalog, Set<TechId>>();
 
 function gatePrerequisites(catalog: StaticCatalog): ReadonlySet<TechId> {
@@ -1631,7 +1936,7 @@ export function renderMissionBriefing(el: HTMLElement, view: PlayerView): void {
   patchHtml(el, `
     <button type="button" class="close-x briefing-close" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 16 })}</button>
     ${missionObjective()}
-    <p class="inspect-desc">${esc(t('mission.supply'))}</p>
+    <p class="inspect-desc">${renderResourceTextHtml(t('mission.supply'), 13)}</p>
     ${target ? `<button type="button" class="btn-sm primary supply-target" data-inspect-planet="${target.id}">
       ${ti('leaf', { size: 15 })}${esc(t('mission.inspect', { name: target.name }))}</button>` : ''}
   `);
@@ -1645,9 +1950,9 @@ function flightFeedback(view: PlayerView): string {
     : ship.nav_mode === 'autopilot' ? t('nav.mode_autopilot') : t('nav.mode_manual');
   return `<div class="flight-feedback${hazard ? ' is-risk' : ''}" data-key="flight-feedback">
     <strong>${esc(status)}</strong>
-    <span>${esc(t('nav.fuel_after'))}: ${preview.fuel_after.toFixed(1)} · ${esc(formatDurationYears(preview.estimated_time))}</span>
+    <span>${renderResourceTextHtml(t('nav.fuel_after'), 12)}: ${preview.fuel_after.toFixed(1)} · ${esc(formatDurationYears(preview.estimated_time))}</span>
     ${preview.impact_hazard ? `<strong>${esc(t('nav.hazard_warn'))}</strong>` : ''}
-    ${preview.runs_out_of_fuel ? `<strong>${esc(t('mission.dry'))}</strong>` : ''}
+    ${preview.runs_out_of_fuel ? `<strong>${renderResourceTextHtml(t('mission.dry'), 12)}</strong>` : ''}
   </div>`;
 }
 
@@ -1685,7 +1990,7 @@ export function renderContextInspector(
         <span class="mono-val">${Math.round(dist)} km</span>
         <button type="button" class="close-x" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 15, color: '#9ab0c9' })}</button>
       </div>
-      <p class="inspect-desc" data-key="inspect-desc">${esc(s.is_pulsar ? t('inspect.star_pulsar') : t('inspect.star_normal'))}</p>
+      <p class="inspect-desc" data-key="inspect-desc">${renderResourceTextHtml(s.is_pulsar ? t('inspect.star_pulsar') : t('inspect.star_normal'), 13)}</p>
       ${sp ? renderSpecialProjectCard(sp, catalog) : ''}
       ${next?.kind === 'orbit_star' && next.star_id === s.id ? flightFeedback(view) : ''}
       <div class="inspect-actions" data-key="inspect-actions-star">
@@ -1717,8 +2022,8 @@ export function renderContextInspector(
         <span class="mono-val">${Math.round(dist)} km</span>
         <button type="button" class="close-x" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 15, color: '#9ab0c9' })}</button>
       </div>
-      <p class="inspect-desc" data-key="inspect-desc">${esc(tPlanetKind(p.kind))}</p>
-      ${p.kind === 'habitable' ? `<p class="inspect-desc">${esc(t('mission.net', { rate: formatSignedPerYear(ship.rates.biomass_net) }))}${esc(t('time.per_year'))}</p>` : ''}
+      <p class="inspect-desc" data-key="inspect-desc">${renderResourceTextHtml(tPlanetKind(p.kind), 13)}</p>
+      ${p.kind === 'habitable' ? `<p class="inspect-desc">${renderResourceTextHtml(t('mission.net', { rate: formatSignedPerYear(ship.rates.biomass_net) }), 13)}${esc(t('time.per_year'))}</p>` : ''}
       ${sp ? renderSpecialProjectCard(sp, catalog) : ''}
       ${next?.kind === 'orbit_planet' && next.planet_id === p.id ? flightFeedback(view) : ''}
       <div class="inspect-actions" data-key="inspect-actions-planet">
@@ -1778,7 +2083,7 @@ export function renderContextInspector(
       </div>
       <p class="inspect-desc" data-key="inspect-desc">${esc(desc)}</p>
       ${progress}
-      ${guidance ? `<p class="inspect-desc" data-key="gate-guidance">${esc(guidance)}</p>` : ''}
+      ${guidance ? `<p class="inspect-desc" data-key="gate-guidance">${renderResourceTextHtml(guidance, 13)}</p>` : ''}
       ${next?.kind === 'dock_gate' && next.gate_id === g.id ? flightFeedback(view) : ''}
       <div class="inspect-actions" data-key="inspect-actions-gate">
         <button type="button" class="btn-sm primary icon-inline-btn" data-action="order-dock-gate" data-id="${g.id}"><span>${esc(t(status?.state === 'active' ? 'inspect.gate_extract' : 'inspect.dock_gate'))}</span><kbd>O</kbd></button>

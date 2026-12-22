@@ -21,12 +21,13 @@ import {
   type TablerIconName,
 } from './icons.ts';
 import {
-  blueprintStatChips,
+  blueprintStatChipsHtml,
   FACILITY_ACCENTS,
   TECH_CAT_ACCENTS,
-  techEffectBadges,
+  techEffectBadgesHtml,
   type WindowId,
 } from './panels.ts';
+import { renderResourceTextHtml } from './resourceIcons.ts';
 import {
   SpecialProjectRewardQueue,
   type SpecialProjectCompletedEvent,
@@ -62,12 +63,9 @@ function renderRewardTiles(tiles: readonly RewardTileSpec[]): string {
   const colsClass = tiles.length === 1 ? ' is-single' : '';
   const items = tiles
     .map(
-      (tile) => `<div class="sp-reward-tile" style="--tile-accent:${tile.color}">
-        <div class="sp-reward-tile-icon">${ti(tile.icon, { size: 17, color: tile.color })}</div>
-        <div class="sp-reward-tile-meta">
-          <span class="sp-reward-tile-label">${esc(tile.label)}</span>
-          <strong class="sp-reward-tile-val">${esc(tile.value)}</strong>
-        </div>
+      (tile) => `<div class="sp-reward-tile" style="--tile-accent:${tile.color}" title="${esc(tile.label)}" aria-label="${esc(`${tile.label} ${tile.value}`)}">
+        <div class="sp-reward-tile-icon">${ti(tile.icon, { size: 18, color: tile.color })}</div>
+        <strong class="sp-reward-tile-val">${esc(tile.value)}</strong>
       </div>`,
     )
     .join('');
@@ -128,7 +126,7 @@ function renderRewardBody(reward: SpecialRewardKind, catalog: StaticCatalog): st
         },
       ];
       return `${renderRewardTiles(tiles)}
-        <p class="sp-reward-footnote">${esc(t('sp.popup_research_burst'))}</p>`;
+        <p class="sp-reward-footnote">${renderResourceTextHtml(t('sp.popup_research_burst'), 12)}</p>`;
     }
 
     case 'combo_resources_and_research': {
@@ -142,7 +140,7 @@ function renderRewardBody(reward: SpecialRewardKind, catalog: StaticCatalog): st
         });
       }
       return `${renderRewardTiles(tiles)}
-        ${reward.research > 0 ? `<p class="sp-reward-footnote">${esc(t('sp.popup_research_burst'))}</p>` : ''}`;
+        ${reward.research > 0 ? `<p class="sp-reward-footnote">${renderResourceTextHtml(t('sp.popup_research_burst'), 12)}</p>` : ''}`;
     }
 
     case 'complete_tech': {
@@ -158,8 +156,8 @@ function renderRewardBody(reward: SpecialRewardKind, catalog: StaticCatalog): st
         </div>`;
       }
       const accent = TECH_CAT_ACCENTS[spec.category];
-      const badges = techEffectBadges(spec, catalog)
-        .map((badge) => `<span>${esc(badge)}</span>`)
+      const badges = techEffectBadgesHtml(spec, catalog)
+        .map((badge) => `<span>${badge}</span>`)
         .join('');
       return `<div class="sp-reward-feature" style="--feature-accent:${accent}">
         <div class="sp-reward-feature-icon">${ti(techCategoryIconName(spec.category), { size: 22, color: accent })}</div>
@@ -180,8 +178,8 @@ function renderRewardBody(reward: SpecialRewardKind, catalog: StaticCatalog): st
       const accent = bp ? FACILITY_ACCENTS[bp.kind] : '#4fd1c5';
       const icon: TablerIconName = bp ? facilityIconName(bp.kind) : 'package';
       const stats = bp
-        ? blueprintStatChips(bp)
-            .map((chip) => `<span>${esc(chip)}</span>`)
+        ? blueprintStatChipsHtml(bp)
+            .map((chip) => `<span>${chip}</span>`)
             .join('')
         : '';
       return `<div class="sp-reward-feature" style="--feature-accent:${accent}">

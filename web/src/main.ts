@@ -55,6 +55,7 @@ import {
   type WindowId,
 } from './ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from './ui/resourceCharts.ts';
+import { renderResourceAmount, renderResourceTextHtml } from './ui/resourceIcons.ts';
 import { createSpecialProjectPopup } from './ui/specialProjectPopup.ts';
 import {
   formatDurationYears,
@@ -352,10 +353,10 @@ function renderAbilityBar(view: PlayerView, cat: StaticCatalog): void {
           : ab.status === 'cooldown'
             ? `<span>${esc(formatDurationYears(ab.cooldownRemaining))}</span>`
             : ab.status === 'no_fuel'
-              ? `<span class="is-warn">${esc(t('ability.no_fuel', { fuel: Math.round(ab.fuelCost) }))}</span>`
+              ? `<span class="is-warn">${renderResourceTextHtml(t('ability.no_fuel', { amount: Math.round(ab.fuelCost) }), 11)}</span>`
               : `<span>${esc(t('ship.slot_off'))}</span>`;
       const rangePart = ab.range > 0 ? `<span>${Math.round(ab.range)}km</span>` : '';
-      const costPart = ab.fuelCost > 0 ? `<span>${Math.round(ab.fuelCost)}F</span>` : '';
+      const costPart = ab.fuelCost > 0 ? renderResourceAmount('fuel', String(Math.round(ab.fuelCost)), 11) : '';
 
       return `<button
         type="button"
