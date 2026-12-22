@@ -2320,8 +2320,14 @@ button.tech-option-card.is-selectable:hover {
 }
 
 .cmd-window-tech:has(.has-tree) {
-  height: 640px;
+  height: 620px;
   max-height: calc(100% - 102px);
+}
+
+.cmd-window-tech:has(.has-tree) .win-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .tech-panel-layout.has-tree {
@@ -2330,22 +2336,26 @@ button.tech-option-card.is-selectable:hover {
 }
 
 .tech-tree {
+  position: relative;
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-rows: minmax(125px, 1fr) auto 108px;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 6px;
+  display: flex;
+  flex-direction: column;
 }
 
 .tech-viewport {
+  flex: 1;
+  min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
   user-select: none;
   cursor: grab;
   scrollbar-width: thin;
   scrollbar-color: #365473 var(--bay);
   border: 1px solid var(--line);
+  border-radius: 4px;
   background: #08111e;
 }
 
@@ -2360,6 +2370,7 @@ button.tech-option-card.is-selectable:hover {
 
 .tech-canvas {
   position: relative;
+  margin: 0 auto;
   background: radial-gradient(#243852 0.9px, transparent 1px) 0 0 / 20px 20px;
 }
 
@@ -2367,7 +2378,7 @@ button.tech-option-card.is-selectable:hover {
   display: block;
   pointer-events: none;
   fill: none;
-  stroke-width: 2;
+  stroke-width: 1.8;
   stroke-linejoin: round;
 }
 
@@ -2376,83 +2387,187 @@ button.tech-option-card.is-selectable:hover {
 }
 
 .tech-canvas .is-pending {
-  stroke: #7088a5;
+  stroke: #5b7391;
   stroke-dasharray: 4 4;
 }
 
 .tech-node {
-  display: grid;
   position: absolute;
-  grid-template-rows: 24px 1fr 15px 4px;
-  justify-items: center;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  padding: 8px 4px 5px;
-  color: #ecf5ff;
+  gap: 4px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #e6f2ff;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tech-node-box {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 9px;
+  border: 1.5px solid var(--line-strong);
   background: #102238;
-  border: 1px solid var(--line-strong);
-  border-radius: 5px;
-  font-size: 12px;
-  line-height: 1.2;
+  box-shadow: 0 4px 12px rgba(2, 6, 14, 0.55);
+  transition: border-color 110ms ease, background 110ms ease, box-shadow 110ms ease, transform 110ms ease;
+  overflow: hidden;
 }
 
-.tech-node-status,
-.tech-map-hint {
-  color: #b7cae0;
-  font-size: 11px;
+.tech-node:hover .tech-node-box {
+  border-color: var(--slot-accent);
+  background: color-mix(in srgb, var(--slot-accent) 16%, #102238);
 }
 
-.tech-node .queue-progress-track {
-  width: 100%;
+.tech-node-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 100%;
+  padding: 0 2px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.16;
+  text-align: center;
+  color: #dceafb;
+  text-shadow:
+    0 1px 4px rgba(5, 10, 18, 0.95),
+    0 0 8px rgba(5, 10, 18, 0.9);
+}
+
+.tech-node-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: rgba(8, 17, 30, 0.92);
+}
+
+.tech-node-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
   height: 3px;
+  background: rgba(5, 11, 20, 0.8);
 }
 
-.tech-node.is-locked {
-  color: #b7cae0;
-  background: #0b1625;
+.tech-node-bar > span {
+  display: block;
+  height: 100%;
+  background: var(--slot-accent, var(--cyan));
+}
+
+.tech-node.is-locked .tech-node-box {
+  background: #0a1524;
   border-style: dashed;
+  border-color: #2b425d;
+  box-shadow: none;
 }
 
-.tech-node.is-locked > svg {
-  opacity: 0.65;
+.tech-node.is-locked .tech-node-name {
+  color: #7e96b2;
+  font-weight: 500;
 }
 
-.tech-node.is-active {
+.tech-node.is-ready .tech-node-box {
+  border-color: color-mix(in srgb, var(--slot-accent) 68%, var(--line-strong));
+  background: color-mix(in srgb, var(--slot-accent) 11%, #102238);
+}
+
+.tech-node.is-active .tech-node-box {
   border-color: var(--cyan);
+  background: color-mix(in srgb, var(--cyan) 18%, #102238);
+  box-shadow:
+    0 0 0 2px rgba(79, 209, 197, 0.28),
+    0 4px 16px rgba(79, 209, 197, 0.2);
 }
 
-.tech-node.is-active .tech-node-status {
-  color: var(--cyan);
+.tech-node.is-active .tech-node-bar > span {
+  background: var(--cyan);
 }
 
-.tech-node.is-done .tech-node-status {
-  color: var(--bio);
+.tech-node.is-active .tech-node-name {
+  color: #9bf5ec;
 }
 
-.tech-node.is-done .queue-progress-track span {
-  background: var(--bio);
+.tech-node.is-done .tech-node-box {
+  border-color: color-mix(in srgb, var(--bio) 70%, var(--line-strong));
+  background: color-mix(in srgb, var(--bio) 13%, #0e2032);
 }
 
-.tech-node[aria-pressed='true'] {
-  border: 1px solid var(--slot-accent);
-  background: color-mix(in srgb, var(--slot-accent) 13%, var(--bay));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--slot-accent) 36%, transparent);
+.tech-node.is-done .tech-node-name {
+  color: #a4efc8;
 }
 
-.tech-inspector {
-  border-top: 1px solid var(--line);
-  padding-top: 7px;
-  overflow-y: auto;
-  scrollbar-width: thin;
+.tech-node[aria-pressed='true'] .tech-node-box {
+  border-style: solid;
+  border-color: var(--slot-accent);
+  background: color-mix(in srgb, var(--slot-accent) 22%, var(--bay));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--slot-accent) 44%, transparent);
+}
+
+.tech-popover {
+  position: absolute;
+  z-index: 6;
+  max-width: calc(100% - 16px);
+  padding: 10px 11px;
+  border: 1px solid var(--line-strong);
+  border-top: 2px solid var(--cyan);
+  border-radius: 5px;
+  background: rgba(10, 20, 35, 0.97);
+  box-shadow:
+    0 14px 36px rgba(2, 5, 12, 0.86),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  pointer-events: auto;
 }
 
 .tech-detail {
   display: grid;
-  gap: 5px;
+  gap: 6px;
   font-size: 12px;
+}
+
+.tech-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
 }
 
 .tech-detail .tech-card-head {
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.tech-detail-close {
+  flex: none;
+  padding: 0;
+}
+
+.tech-detail-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--bio);
+}
+
+.tech-detail-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 2px;
 }
 
 .tech-node-progress {
@@ -2460,17 +2575,65 @@ button.tech-option-card.is-selectable:hover {
   justify-content: space-between;
   gap: 4px;
   font: 11px var(--mono);
+  color: #b7cae0;
 }
 
 .tech-parents {
-  color: #b7cae0;
-  line-height: 1.4;
+  color: #9cb3cc;
+  line-height: 1.35;
   font-size: 11px;
 }
 
 button.tech-option-card.is-selectable:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+
+/* Inline resource icons used across all UI panels */
+.res-inline-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: -2px;
+  margin: 0 1px;
+}
+
+.res-inline-val {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.res-cap-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.stat-sep {
+  margin: 0 4px;
+  opacity: 0.55;
+}
+
+.res-filter-btn.is-icon-only {
+  padding: 0 10px;
+  min-width: 34px;
+  justify-content: center;
+}
+
+.tech-badges > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.slot-stat-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
 }
 
 .tech-empty-note {
@@ -3625,13 +3788,20 @@ body[data-screen='game'] > #front-shell {
     border-radius: 8px 8px 0 0;
   }
 
-  .cmd-window-tech,
-  .cmd-window-tech:has(.has-tree) {
-    max-height: 74%;
+  .cmd-window-tech {
+    max-height: 76%;
   }
 
-  .tech-tree {
-    grid-template-rows: minmax(120px, 1fr) auto 128px;
+  .cmd-window-tech:has(.has-tree) {
+    height: 76dvh;
+    max-height: 80%;
+  }
+
+  .cmd-window-tech:has(.has-tree) .win-body {
+    padding: 8px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
   }
 
   .dock-btn[data-window='factory'] {

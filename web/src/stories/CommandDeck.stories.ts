@@ -324,6 +324,10 @@ export const TechAcceleratedResearch: Story = {
   args: { windowId: 'tech', techSubTab: 'research', researchProgressMultiplier: 2, pulsarBoost: false },
 };
 export const TechTree: Story = { args: { windowId: 'tech', techSubTab: 'tree', pulsarBoost: false } };
+export const TechTreeMobile: Story = {
+  args: { windowId: 'tech', techSubTab: 'tree', pulsarBoost: false },
+  globals: { viewport: { value: 'mobile1', isRotated: false } },
+};
 export const TechTreePaused: Story = { args: { windowId: 'tech', techSubTab: 'tree', specialResearch: true } };
 export const NavWindow: Story = { args: { windowId: 'nav' } };
 export const NavRouteMobile: Story = {

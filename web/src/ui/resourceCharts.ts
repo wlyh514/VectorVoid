@@ -1,6 +1,7 @@
 import { t } from '../i18n/index.ts';
 import type { BlueprintSpec, FacilityKind, PlayerView, StaticCatalog } from '../protocol.ts';
 import { ti, type TablerIconName } from './icons.ts';
+import { renderResourceTextHtml } from './resourceIcons.ts';
 import { formatDurationYears, formatSignedPerYear, ratePerYear } from './timeFormat.ts';
 
 export type ResourceFocus = 'all' | 'fuel' | 'biomass' | 'mineral' | 'population';
@@ -722,9 +723,9 @@ export function renderResourcesPanelHtml(
 
   const filtersHtml = filterTabs
     .map(
-      (f) => `<button type="button" class="res-filter-btn ${focus === f.id ? 'is-active' : ''}" data-key="res-f-${f.id}" data-action="set-res-focus" data-focus="${f.id}" title="${esc(f.label)}">
-        ${ti(RESOURCE_ICONS[f.id], { size: 13, color: f.color })}
-        <span>${esc(f.label)}</span>
+      (f) => `<button type="button" class="res-filter-btn ${focus === f.id ? 'is-active' : ''}${f.id === 'all' ? '' : ' is-icon-only'}" data-key="res-f-${f.id}" data-action="set-res-focus" data-focus="${f.id}" title="${esc(f.label)}" aria-label="${esc(f.label)}">
+        ${ti(RESOURCE_ICONS[f.id], { size: 14, color: f.color })}
+        ${f.id === 'all' ? `<span>${esc(f.label)}</span>` : ''}
       </button>`,
     )
     .join('');
@@ -774,14 +775,14 @@ export function renderResourcesPanelHtml(
     })
     .join('');
 
-  const focusName =
+  const focusToken =
     focus === 'fuel'
-      ? t('telemetry.fuel')
+      ? '{fuel}'
       : focus === 'biomass'
-        ? t('telemetry.biomass')
+        ? '{biomass}'
         : focus === 'mineral'
-          ? t('telemetry.mineral')
-          : t('telemetry.pop');
+          ? '{mineral}'
+          : '{pop}';
   const focusCap =
     focus === 'fuel'
       ? Math.round(ship.caps.fuel)
@@ -792,10 +793,13 @@ export function renderResourcesPanelHtml(
           : Math.round(ship.max_population);
 
   const horizonLabel = formatDurationYears(horizon);
-  const projSub =
+  const projSubHtml =
     focus === 'all'
-      ? t('res.projection_sub_all', { dur: horizonLabel })
-      : t('res.projection_sub_single', { name: focusName, dur: horizonLabel, cap: focusCap });
+      ? esc(t('res.projection_sub_all', { dur: horizonLabel }))
+      : renderResourceTextHtml(
+          t('res.projection_sub_single', { name: focusToken, dur: horizonLabel, cap: focusCap }),
+          12,
+        );
 
   const incomeTotalYr = ratePerYear(breakdown.incomeTotal);
   const expenseTotalYr = ratePerYear(breakdown.expenseTotal);
@@ -812,7 +816,7 @@ export function renderResourcesPanelHtml(
       .map(
         (sl) => `<div class="pie-legend-row" data-key="leg-${sign}-${sl.id}">
           ${ti(sl.icon, { size: 12, color: sl.color })}
-          <span class="pie-leg-name">${esc(sl.label)}</span>
+          <span class="pie-leg-name">${renderResourceTextHtml(sl.label, 12)}</span>
           <span class="mono-val">${sign}${ratePerYear(sl.value).toFixed(2)}${esc(perYear)}</span>
           <span class="pie-leg-pct">${Math.round(sl.share * 100)}%</span>
         </div>`,
@@ -829,7 +833,7 @@ export function renderResourcesPanelHtml(
       <div class="block-head">
         <div>
           <h3>${esc(t('res.projection_title'))}</h3>
-          <p class="block-sub">${esc(projSub)}</p>
+          <p class="block-sub">${projSubHtml}</p>
         </div>
         <div class="horizon-group" data-key="res-horizons">${horizonBtnsHtml}</div>
       </div>

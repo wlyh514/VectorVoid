@@ -5,6 +5,7 @@ import { patchHtml } from './domPatch.ts';
 import { ti, type TablerIconName } from './icons.ts';
 import type { WindowId } from './panels.ts';
 import type { ResourceFocus } from './resourceCharts.ts';
+import { formatResourceTextPlain, renderResourceTextHtml } from './resourceIcons.ts';
 import type { SpecialProjectCompletedEvent } from './specialProjectQueue.ts';
 
 export type AlertTone = 'danger' | 'warn' | 'info' | 'pulsar' | 'good';
@@ -180,7 +181,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       badge: '!',
       title: t('alert.fuel_title'),
       desc: t('alert.fuel_desc', {
-        fuel: Math.round(s.resources.fuel),
+        cur: Math.round(s.resources.fuel),
         cap: Math.round(s.caps.fuel),
       }),
       action: { kind: 'open-resources', focus: 'fuel' },
@@ -374,6 +375,22 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
     .reverse()
     .find((ev) => ev.kind === 'special_project_completed' && view.time - ev.time <= 16);
   if (recentSp && recentSp.kind === 'special_project_completed') {
+    const rewardSummary = (() => {
+      const r = recentSp.reward;
+      const parts: string[] = [];
+      if (r.kind === 'resources' || r.kind === 'combo_resources_and_research') {
+        if (r.fuel > 0) parts.push(`{fuel}+${Math.round(r.fuel)}`);
+        if (r.biomass > 0) parts.push(`{biomass}+${Math.round(r.biomass)}`);
+        if (r.mineral > 0) parts.push(`{mineral}+${Math.round(r.mineral)}`);
+        if (r.kind === 'resources' && r.pop > 0) parts.push(`{pop}+${Math.round(r.pop)}`);
+        if (r.kind === 'combo_resources_and_research' && r.research > 0) {
+          parts.push(`{research}+${Math.round(r.research)}`);
+        }
+        return parts.join(' ');
+      }
+      if (r.kind === 'research_progress') return `{research}+${Math.round(r.amount)}`;
+      return formatSpecialReward(r);
+    })();
     alerts.push({
       id: `sp-done-${recentSp.project_kind}-${Math.floor(recentSp.time)}`,
       tone: 'pulsar',
@@ -381,7 +398,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       iconColor: '#c084fc',
       badge: null,
       title: t('alert.sp_done_title'),
-      desc: `${tSpecialProject(recentSp.project_kind)} · ${formatSpecialReward(recentSp.reward)}`,
+      desc: `${tSpecialProject(recentSp.project_kind)} · ${rewardSummary}`,
       action: { kind: 'open-special-project-reward', event: recentSp },
       urgent: false,
     });
@@ -418,7 +435,7 @@ export function createAlertTray(
             type="button"
             class="alert-bubble tone-${al.tone} ${al.urgent ? 'is-urgent' : ''}${al.caption ? ' has-caption' : ''}"
             data-alert-id="${al.id}"
-            aria-label="${esc(al.title)}: ${esc(al.desc)}"
+            aria-label="${esc(formatResourceTextPlain(al.title))}: ${esc(formatResourceTextPlain(al.desc))}"
           >
             ${ti(al.icon, { size: 17, color: al.iconColor })}
             ${al.caption ? `<span class="alert-caption">${esc(al.caption)}</span>` : ''}
@@ -427,9 +444,9 @@ export function createAlertTray(
           <div class="alert-popover" role="tooltip">
             <div class="alert-pop-head">
               ${ti(al.icon, { size: 14, color: al.iconColor })}
-              <strong>${esc(al.title)}</strong>
+              <strong>${renderResourceTextHtml(al.title, 13)}</strong>
             </div>
-            <p class="alert-pop-desc">${esc(al.desc)}</p>
+            <p class="alert-pop-desc">${renderResourceTextHtml(al.desc, 12)}</p>
             <span class="alert-pop-hint">${esc(t('alert.dismiss_hint'))}</span>
           </div>
         </div>`,

@@ -15,6 +15,7 @@ import {
   type WindowId,
 } from '../ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
+import { renderResourceAmount, renderResourceTextHtml } from '../ui/resourceIcons.ts';
 import { createSpecialProjectPopup } from '../ui/specialProjectPopup.ts';
 import { createWindowManager } from '../ui/windowManager.ts';
 import { createMockPlayerView, DUST_FOCUS, MAP_ZOOMS, MOCK_CATALOG, PANEL_WORKSPACE } from './fixtures.ts';
@@ -338,11 +339,11 @@ const meta: Meta<ConsoleStoryArgs> = {
               ? `<span class="is-ready">${t('ability.ready')}</span>`
               : ab.status === 'cooldown'
                 ? `<span>${formatDurationYears(ab.cooldownRemaining)}</span>`
-                : `<span class="is-warn">${t('ability.no_fuel', { fuel: Math.round(ab.fuelCost) })}</span>`;
+                : `<span class="is-warn">${renderResourceTextHtml(t('ability.no_fuel', { amount: Math.round(ab.fuelCost) }), 11)}</span>`;
           return `<button type="button" class="ability-btn" style="--ab-accent:${accent}" ${ab.status === 'ready' ? '' : 'disabled'}>
             <span class="ability-btn-icon">${ti(icon, { size: 17, color: ab.status === 'ready' ? accent : '#68809b' })}</span>
             <span class="ability-btn-head"><span class="ability-btn-name">${label}</span><kbd>${ab.hotkey}</kbd></span>
-            <span class="ability-btn-meta">${statusHtml}<span>${Math.round(ab.fuelCost)}F</span>${ab.range > 0 ? `<span>${Math.round(ab.range)}km</span>` : ''}</span>
+            <span class="ability-btn-meta">${statusHtml}${renderResourceAmount('fuel', String(Math.round(ab.fuelCost)), 11)}${ab.range > 0 ? `<span>${Math.round(ab.range)}km</span>` : ''}</span>
             <span class="ability-btn-cd"><span style="width:${ab.status === 'ready' ? 100 : 35}%"></span></span>
           </button>`;
         })
