@@ -2416,12 +2416,11 @@ button.tech-option-card.is-selectable:hover {
   background: #102238;
   box-shadow: 0 4px 12px rgba(2, 6, 14, 0.55);
   transition: border-color 110ms ease, background 110ms ease, box-shadow 110ms ease, transform 110ms ease;
-  overflow: hidden;
 }
 
 .tech-node:hover .tech-node-box {
   border-color: var(--slot-accent);
-  background: color-mix(in srgb, var(--slot-accent) 16%, #102238);
+  background: color-mix(in srgb, var(--slot-accent) 18%, #102238);
 }
 
 .tech-node-name {
@@ -2443,22 +2442,29 @@ button.tech-option-card.is-selectable:hover {
 
 .tech-node-badge {
   position: absolute;
-  top: 2px;
-  right: 2px;
+  top: -5px;
+  right: -5px;
   display: grid;
   place-items: center;
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
-  background: rgba(8, 17, 30, 0.92);
+  background: #08111e;
+  box-shadow: 0 0 0 1.5px #08111e;
+}
+
+.tech-node-badge.is-active {
+  border: 1.5px solid var(--cyan);
 }
 
 .tech-node-bar {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
+  left: 4px;
+  right: 4px;
+  bottom: 3px;
   height: 3px;
+  border-radius: 999px;
+  overflow: hidden;
   background: rgba(5, 11, 20, 0.8);
 }
 
@@ -2481,33 +2487,52 @@ button.tech-option-card.is-selectable:hover {
 }
 
 .tech-node.is-ready .tech-node-box {
-  border-color: color-mix(in srgb, var(--slot-accent) 68%, var(--line-strong));
-  background: color-mix(in srgb, var(--slot-accent) 11%, #102238);
+  border-color: color-mix(in srgb, var(--slot-accent) 34%, transparent);
+  background: transparent;
+  box-shadow: none;
+}
+
+.tech-node.is-ready:hover .tech-node-box {
+  border-color: color-mix(in srgb, var(--slot-accent) 72%, transparent);
+  background: color-mix(in srgb, var(--slot-accent) 12%, transparent);
+}
+
+.tech-node.is-ready .tech-node-name {
+  color: #cdddf0;
+  font-weight: 500;
 }
 
 .tech-node.is-active .tech-node-box {
-  border-color: var(--cyan);
-  background: color-mix(in srgb, var(--cyan) 18%, #102238);
+  border-color: var(--slot-accent);
+  background: color-mix(in srgb, var(--slot-accent) 20%, #102238);
   box-shadow:
-    0 0 0 2px rgba(79, 209, 197, 0.28),
-    0 4px 16px rgba(79, 209, 197, 0.2);
+    0 0 0 2px color-mix(in srgb, var(--slot-accent) 32%, transparent),
+    0 4px 16px color-mix(in srgb, var(--slot-accent) 24%, transparent);
 }
 
 .tech-node.is-active .tech-node-bar > span {
-  background: var(--cyan);
+  background: var(--slot-accent);
 }
 
 .tech-node.is-active .tech-node-name {
-  color: #9bf5ec;
+  color: color-mix(in srgb, var(--slot-accent) 45%, #f2f8ff);
 }
 
 .tech-node.is-done .tech-node-box {
-  border-color: color-mix(in srgb, var(--bio) 70%, var(--line-strong));
-  background: color-mix(in srgb, var(--bio) 13%, #0e2032);
+  border-color: var(--slot-accent);
+  background: color-mix(in srgb, var(--slot-accent) 28%, #0e2034);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--slot-accent) 34%, transparent),
+    0 4px 14px color-mix(in srgb, var(--slot-accent) 22%, rgba(2, 6, 14, 0.55));
+}
+
+.tech-node.is-done:hover .tech-node-box {
+  border-color: color-mix(in srgb, var(--slot-accent) 85%, #ffffff);
+  background: color-mix(in srgb, var(--slot-accent) 34%, #0e2034);
 }
 
 .tech-node.is-done .tech-node-name {
-  color: #a4efc8;
+  color: color-mix(in srgb, var(--slot-accent) 36%, #f2f8ff);
 }
 
 .tech-node[aria-pressed='true'] .tech-node-box {

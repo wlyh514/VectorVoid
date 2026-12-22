@@ -1346,9 +1346,9 @@ export function renderDrawerPanel(
         const reqsPlain = parents.length ? t('tech.locked', { reqs: parents.join(' · ') }) : '';
         const benefitPlain = techBadges(spec).map(formatResourceTextPlain);
         const benefitHtml = techEffectBadgesHtml(spec, catalog);
-        const iconColor = done ? '#5ce0a0' : active ? '#4fd1c5' : available ? accent : '#6f87a3';
+        const iconColor = done || active || available ? accent : '#6f87a3';
         const stateBadge = done
-          ? `<span class="tech-node-badge is-done">${ti('circle-check', { size: 11, color: '#5ce0a0' })}</span>`
+          ? `<span class="tech-node-badge is-done">${ti('circle-check', { size: 13, color: '#5ce0a0' })}</span>`
           : active
             ? `<span class="tech-node-badge is-active">${ti('microscope', { size: 10, color: '#4fd1c5' })}</span>`
             : '';
