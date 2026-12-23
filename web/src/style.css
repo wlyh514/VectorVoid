@@ -2400,12 +2400,6 @@ button.bp-card.is-selectable:disabled {
   justify-content: center;
 }
 
-.tech-badges > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-}
-
 .slot-stat-line {
   display: flex;
   flex-wrap: wrap;
@@ -2844,7 +2838,10 @@ button.bp-card.is-selectable:disabled {
   gap: 4px;
 }
 
-.tech-badges span {
+.tech-badges > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   padding: 2px 6px;
   border-radius: 2px;
   background: #0a1422;
