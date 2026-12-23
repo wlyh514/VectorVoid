@@ -3,7 +3,8 @@ use crate::combat::{DebrisField, MiniBlackhole};
 use crate::engine::BIOMASS_PER_ACTIVE_POP_SEC;
 use crate::math::{Rng, Vec2};
 use crate::physics::{
-    default_planet_orbit, default_star_orbit, DynamicTargets, SafetyForecast, SHIP_RADIUS, SIM_DT,
+    default_planet_orbit, default_star_orbit, shortest_path_with_wormholes, DynamicTargets,
+    SafetyForecast, SHIP_RADIUS, SIM_DT,
 };
 use crate::protocol::Command;
 use crate::ship::{
@@ -54,14 +55,15 @@ fn tech_priority(personality: AiPersonality) -> &'static [TechId] {
             TechId::IonInjectors,
             TechId::RailBallistics,
             TechId::PhaseFolding,
+            TechId::WormholeStabilization,
             TechId::SingularityForge,
             TechId::SwarmGuidance,
             TechId::CompositeHull,
             TechId::SolarCollectors,
         ],
         AiPersonality::Archivist => &[
-            TechId::WidebandSensors,
             TechId::DeepScanArray,
+            TechId::WormholeStabilization,
             TechId::QuantumOptics,
             TechId::AncientCipher,
             TechId::WarpGateActivation,
@@ -70,6 +72,7 @@ fn tech_priority(personality: AiPersonality) -> &'static [TechId] {
         ],
         AiPersonality::Nomad => &[
             TechId::ClosedLoopBio,
+            TechId::WormholeStabilization,
             TechId::WidebandSensors,
             TechId::IonInjectors,
             TechId::PhaseFolding,
@@ -97,6 +100,8 @@ fn tech_priority(personality: AiPersonality) -> &'static [TechId] {
         ],
         AiPersonality::Opportunist => &[
             TechId::WidebandSensors,
+            TechId::WormholeStabilization,
+            TechId::DeepScanArray,
             TechId::IonInjectors,
             TechId::AncientCipher,
             TechId::WarpGateActivation,
@@ -273,6 +278,165 @@ fn estimate_wall_damage(
     dmg
 }
 
+/// Estimate total wall DPS damage along a direct or wormhole-routed path from `ship_pos`
+/// to `target`, plus remaining at `target` for `hold_time`.
+fn estimate_wall_damage_routed(
+    ctx: &AiContext<'_>,
+    ship_pos: Vec2,
+    target: Vec2,
+    cruise: f64,
+    hold_time: f64,
+    wh_travel: bool,
+) -> f64 {
+    let eff_speed = (cruise * 0.82).max(20.0);
+    if wh_travel {
+        if let (_, Some(entry_id)) = shortest_path_with_wormholes(ship_pos, target, ctx.galaxy, true) {
+            if let Some(entry) = ctx.galaxy.wormholes.get(entry_id as usize) {
+                if let Some(exit) = ctx.galaxy.wormholes.get(entry.partner_id as usize) {
+                    let leg1_t = ship_pos.dist(entry.pos) / eff_speed + 2.0;
+                    let leg2_t = exit.pos.dist(target) / eff_speed + 2.0;
+                    let sample_leg = |from: Vec2, to: Vec2, t_start: f64, dur: f64| -> f64 {
+                        let samples = 4usize;
+                        let dt = dur.max(0.1) / samples as f64;
+                        let mut d = 0.0;
+                        for s in 1..=samples {
+                            let frac = s as f64 / samples as f64;
+                            let p = from + (to - from) * frac;
+                            if arrival_clearance(ctx, p, t_start + s as f64 * dt) < 0.0 {
+                                d += WALL_DPS * dt;
+                            }
+                        }
+                        d
+                    };
+                    let mut dmg = sample_leg(ship_pos, entry.pos, 0.0, leg1_t)
+                        + sample_leg(exit.pos, target, leg1_t, leg2_t);
+                    if hold_time > 0.05 {
+                        dmg += sample_leg(target, target, leg1_t + leg2_t, hold_time);
+                    }
+                    return dmg;
+                }
+            }
+        }
+    }
+    let travel_time = ship_pos.dist(target) / eff_speed + 4.0;
+    estimate_wall_damage(ctx, ship_pos, target, travel_time, hold_time)
+}
+
+/// Find a nearby wormhole that provides a clean tactical escape from Death Walls or a pursuer.
+fn pick_escape_wormhole(
+    ctx: &AiContext<'_>,
+    cruise: f64,
+    threat_pos: Option<Vec2>,
+    max_entry_dist: f64,
+) -> Option<RouteStop> {
+    let i = ctx.ship_id as usize;
+    if !ctx.techs[i].has_wormhole_travel() || ctx.galaxy.wormholes.is_empty() {
+        return None;
+    }
+    let ship = ctx.physics[i];
+    let cur_clearance = arrival_clearance(ctx, ship.pos, 4.0);
+    let mut best: Option<(f64, u16)> = None;
+
+    for wh in &ctx.galaxy.wormholes {
+        let Some(exit) = ctx.galaxy.wormholes.get(wh.partner_id as usize) else {
+            continue;
+        };
+        let entry_dist = ship.pos.dist(wh.pos);
+        if entry_dist > max_entry_dist {
+            continue;
+        }
+        let entry_eta = entry_dist / (cruise * 0.85).max(20.0) + 2.0;
+        let exit_clearance = arrival_clearance(ctx, exit.pos, entry_eta + 12.0);
+        if exit_clearance < 260.0 {
+            continue;
+        }
+        if let Some(threat) = threat_pos {
+            // Combat escape: exit must put plenty of distance between us and the pursuer,
+            // and we must reach the entrance before the pursuer cuts us off.
+            if exit.pos.dist(threat) < 1300.0 {
+                continue;
+            }
+            if threat.dist(wh.pos) < entry_dist * 0.85 {
+                continue;
+            }
+        } else {
+            // Wall emergency escape: exit must be much deeper inside safe space than current pos.
+            if exit_clearance < cur_clearance + 450.0 {
+                continue;
+            }
+        }
+        let score = entry_dist - exit_clearance * 0.15;
+        if best.is_none_or(|(b, _)| score < b) {
+            best = Some((score, wh.id));
+        }
+    }
+    best.map(|(_, wormhole_id)| RouteStop::EnterWormhole { wormhole_id })
+}
+
+/// For AIs with Wormhole Stabilization + Deep Scan Array, pick a safe vantage near a wormhole
+/// entrance to scan unknown Warp Gates or unsurveyed systems on the paired side at 50% range.
+fn pick_wormhole_recon_stop(
+    ctx: &AiContext<'_>,
+    cruise: f64,
+    upkeep: f64,
+) -> Option<RouteStop> {
+    let i = ctx.ship_id as usize;
+    if !ctx.techs[i].has_wormhole_vision() || ctx.galaxy.wormholes.is_empty() {
+        return None;
+    }
+    let ship = ctx.physics[i];
+    let econ = &ctx.economies[i];
+    let intel = &ctx.intels[i];
+    let lv1_cross_max = intel.sensor_range * 0.42;
+    let lv2_cross_max = intel.sensor_range_lv2 * 0.42;
+
+    let mut best: Option<(f64, Vec2)> = None;
+    for entry in &ctx.galaxy.wormholes {
+        let Some(exit) = ctx.galaxy.wormholes.get(entry.partner_id as usize) else {
+            continue;
+        };
+        let dist = ship.pos.dist(entry.pos);
+        // Only detour to a reasonably nearby entrance that we aren't already scanning through.
+        if dist < 260.0 || dist > 2200.0 {
+            continue;
+        }
+        let travel = dist / (cruise * 0.82) + 4.0;
+        if arrival_clearance(ctx, entry.pos, travel + 14.0) < 340.0 {
+            continue;
+        }
+        if econ.resources.fuel < 26.0 + upkeep * travel {
+            continue;
+        }
+
+        // Check if peeking through `entry -> exit` would reveal an unseen Warp Gate or unsurveyed star.
+        let reveals_gate = ctx.galaxy.gates.iter().any(|g| {
+            !is_lv1_visible(ctx, ship.pos, g.pos)
+                && exit.pos.dist_sq(g.pos) <= lv1_cross_max * lv1_cross_max
+        });
+        let reveals_star = ctx.galaxy.stars.iter().any(|s| {
+            !s.is_pulsar
+                && !intel.discovered_stars.get(s.id as usize).copied().unwrap_or(false)
+                && exit.pos.dist_sq(s.pos) <= lv2_cross_max * lv2_cross_max
+        });
+        if !reveals_gate && !reveals_star {
+            continue;
+        }
+        let priority_bias = if reveals_gate { 0.6 } else { 1.0 };
+        let score = dist * priority_bias;
+        if best.is_none_or(|(b, _)| score < b) {
+            // Stop slightly outside the wormhole rim so we scan across without accidentally jumping.
+            let standoff_dir = (ship.pos - entry.pos).normalized_or_zero();
+            let standoff = if standoff_dir.len_sq() < 0.1 {
+                Vec2::new(1.0, 0.0)
+            } else {
+                standoff_dir
+            };
+            best = Some((score, entry.pos + standoff * (entry.radius + 140.0)));
+        }
+    }
+    best.map(|(_, pt)| RouteStop::Waypoint { x: pt.x, y: pt.y })
+}
+
 fn same_destination(a: RouteStop, b: RouteStop) -> bool {
     match (a, b) {
         (
@@ -287,6 +451,10 @@ fn same_destination(a: RouteStop, b: RouteStop) -> bool {
             a == b
         }
         (RouteStop::LootDebris { debris_id: a }, RouteStop::LootDebris { debris_id: b }) => a == b,
+        (
+            RouteStop::EnterWormhole { wormhole_id: a },
+            RouteStop::EnterWormhole { wormhole_id: b },
+        ) => a == b,
         (RouteStop::Waypoint { x: ax, y: ay }, RouteStop::Waypoint { x: bx, y: by }) => {
             crate::math::hypot(ax - bx, ay - by) < 280.0
         }
@@ -295,8 +463,11 @@ fn same_destination(a: RouteStop, b: RouteStop) -> bool {
 }
 
 fn is_lv1_visible(ctx: &AiContext<'_>, ship_pos: Vec2, target: Vec2) -> bool {
-    let sensor = ctx.intels[ctx.ship_id as usize].sensor_range;
-    ctx.galaxy.can_see_lv1(ship_pos, target, sensor) || ctx.galaxy.is_pulsar_exposed(target)
+    let idx = ctx.ship_id as usize;
+    let sensor = ctx.intels[idx].sensor_range;
+    let wh_vis = ctx.techs[idx].has_wormhole_vision();
+    ctx.galaxy.can_see_lv1_ex(ship_pos, target, sensor, wh_vis)
+        || ctx.galaxy.is_pulsar_exposed(target)
 }
 
 fn is_orbiting_host(ctx: &AiContext<'_>, host: ProjectHost) -> bool {
@@ -375,6 +546,7 @@ fn pick_best_special_project(
     let ship = ctx.physics[i];
     let econ = &ctx.economies[i];
     let intel = &ctx.intels[i];
+    let wh_travel = ctx.techs[i].has_wormhole_travel();
     let has_labs = econ.research_station_count() > 0;
     let has_factory = econ.slots.iter().any(|s| match s {
         FacilitySlot::Active { module, .. } => module.blueprint.spec().kind == FacilityKind::Factory,
@@ -412,7 +584,7 @@ fn pick_best_special_project(
             continue;
         }
         let host_pos = ctx.galaxy.project_host_position(sp.host, ctx.time);
-        let dist = ship.pos.dist(host_pos);
+        let (dist, _) = shortest_path_with_wormholes(ship.pos, host_pos, ctx.galaxy, wh_travel);
         if dist > desire_range && econ.active_special_project != Some(sp.id) {
             continue;
         }
@@ -487,6 +659,7 @@ fn pick_best_debris(
     let ship = ctx.physics[i];
     let econ = &ctx.economies[i];
     let hull = &ctx.hulls[i];
+    let wh_travel = ctx.techs[i].has_wormhole_travel();
     let max_dist = match ctx.personality {
         AiPersonality::Nomad | AiPersonality::Warlord | AiPersonality::Fabricator => 1850.0,
         _ => 1350.0,
@@ -497,12 +670,11 @@ fn pick_best_debris(
         if !is_lv1_visible(ctx, ship.pos, d.pos) {
             continue;
         }
-        let dist = ship.pos.dist(d.pos);
+        let (dist, _) = shortest_path_with_wormholes(ship.pos, d.pos, ctx.galaxy, wh_travel);
         if dist > max_dist {
             continue;
         }
-        let travel = dist / (cruise * 0.85) + 3.0;
-        let wall_dmg = estimate_wall_damage(ctx, ship.pos, d.pos, travel, 4.0);
+        let wall_dmg = estimate_wall_damage_routed(ctx, ship.pos, d.pos, cruise, 4.0, wh_travel);
         if wall_dmg > (hull.hp - 45.0).max(0.0) {
             continue;
         }
@@ -527,7 +699,7 @@ fn pick_best_debris(
 
 fn plan_navigation(
     ctx: &AiContext<'_>,
-    nearest_enemy: Option<(ShipId, f64, Vec2)>,
+    nearest_enemy: Option<(ShipId, f64, f64, Vec2)>,
     bio_frac: f64,
     out: &mut Vec<Command>,
 ) {
@@ -547,7 +719,11 @@ fn plan_navigation(
         AiPersonality::Sentinel => 96.0,
         _ => 90.0,
     };
-    let eta = |pos: Vec2| ship.pos.dist(pos) / (cruise * 0.82) + 4.0;
+    let wh_travel = tech.has_wormhole_travel();
+    let eta = |pos: Vec2| {
+        let (dist, _) = shortest_path_with_wormholes(ship.pos, pos, ctx.galaxy, wh_travel);
+        dist / (cruise * 0.82) + 4.0
+    };
     let waypoint = |pos: Vec2| {
         let walls = ctx.galaxy.walls;
         RouteStop::Waypoint {
@@ -574,7 +750,7 @@ fn plan_navigation(
                     {
                         0.0
                     } else {
-                        ship.pos.dist_sq(s.pos)
+                        shortest_path_with_wormholes(ship.pos, s.pos, ctx.galaxy, wh_travel).0
                     }
                 };
                 cost(a).total_cmp(&cost(b))
@@ -671,7 +847,8 @@ fn plan_navigation(
             if needs_crew && econ.resources.biomass < 0.75 + 0.08 * (travel + wait) {
                 continue;
             }
-            let wall_dmg = estimate_wall_damage(ctx, ship.pos, g.pos, travel, wait);
+            let wall_dmg =
+                estimate_wall_damage_routed(ctx, ship.pos, g.pos, cruise, wait, wh_travel);
             if allow_wall_dive && (is_active_now || wait < 6.0) {
                 // Dive through the wall to extract if our hull will survive!
                 if wall_dmg >= (hull.hp - 12.0).max(0.0) {
@@ -720,13 +897,15 @@ fn plan_navigation(
     let desired = (if let Some(extract_stop) = urgent_gate_extract {
         Some(extract_stop)
     } else if wall_emergency {
-        // Check if we can survive activating a nearby gate even while near/outside wall;
+        // Check if we can survive activating a nearby gate even while near/outside wall,
+        // or escape instantly through a nearby stabilized wormhole into safe space;
         // otherwise burn inward toward safety!
         if can_activate {
             gate(false, true)
         } else {
             None
         }
+        .or_else(|| pick_escape_wormhole(ctx, cruise, None, 1350.0))
         .or_else(|| {
             let inward = -ship.pos.normalized_or_zero();
             Some(waypoint(ship.pos + inward * 1250.0))
@@ -773,8 +952,10 @@ fn plan_navigation(
             .or_else(|| if can_activate { star_orbit(false, true, false) } else { None })
             .or_else(|| match ctx.personality {
                 AiPersonality::Warlord => nearest_enemy
-                    .and_then(|(target_id, dist, _)| {
-                        (dist < intel.sensor_range * 1.1 && fuel > 48.0 && hull.hp > hull.max_hp * 0.42)
+                    .and_then(|(target_id, _phys_dist, travel_dist, _)| {
+                        (travel_dist < intel.sensor_range * 1.15
+                            && fuel > 48.0
+                            && hull.hp > hull.max_hp * 0.42)
                             .then_some(RouteStop::FollowShip {
                                 target_id,
                                 stand_off: 320.0,
@@ -783,15 +964,19 @@ fn plan_navigation(
                     .or_else(|| active_sp.as_ref().map(|(_, _, stop)| *stop))
                     .or_else(|| star_orbit(false, false, true)),
                 AiPersonality::Nomad => {
-                    if let Some((_, dist, pos)) = nearest_enemy.filter(|(_, dist, _)| *dist < 780.0)
+                    if let Some((_, phys_dist, _, pos)) =
+                        nearest_enemy.filter(|(_, phys_dist, _, _)| *phys_dist < 780.0)
                     {
-                        return Some(waypoint(
-                            ship.pos + (ship.pos - pos).normalized_or_zero() * (1750.0 - dist),
-                        ));
+                        return pick_escape_wormhole(ctx, cruise, Some(pos), 950.0).or_else(|| {
+                            Some(waypoint(
+                                ship.pos + (ship.pos - pos).normalized_or_zero() * (1750.0 - phys_dist),
+                            ))
+                        });
                     }
                     (econ.resources.mineral < 60.0)
                         .then(|| planet_orbit(PlanetKind::Rocky))
                         .flatten()
+                        .or_else(|| pick_wormhole_recon_stop(ctx, cruise, upkeep))
                         .or_else(|| star_orbit(false, false, true))
                 }
                 AiPersonality::Archivist => star_orbit(true, false, false)
@@ -802,6 +987,7 @@ fn plan_navigation(
                         }
                         _ => false,
                     })
+                    .or_else(|| pick_wormhole_recon_stop(ctx, cruise, upkeep))
                     .or_else(|| star_orbit(false, false, true)),
                 AiPersonality::Fabricator => (econ.resources.mineral < 82.0)
                     .then(|| planet_orbit(PlanetKind::Rocky))
@@ -818,7 +1004,14 @@ fn plan_navigation(
                                 .iter()
                                 .filter(|g| arrival_clearance(ctx, g.pos, eta(g.pos) + 20.0) > 200.0)
                                 .min_by(|a, b| {
-                                    ship.pos.dist_sq(a.pos).total_cmp(&ship.pos.dist_sq(b.pos))
+                                    shortest_path_with_wormholes(ship.pos, a.pos, ctx.galaxy, wh_travel)
+                                        .0
+                                        .total_cmp(
+                                            &shortest_path_with_wormholes(
+                                                ship.pos, b.pos, ctx.galaxy, wh_travel,
+                                            )
+                                            .0,
+                                        )
                                 })
                                 .map(|g| RouteStop::DockGate { gate_id: g.id })
                         } else {
@@ -828,6 +1021,7 @@ fn plan_navigation(
                 AiPersonality::Opportunist => active_sp
                     .as_ref()
                     .map(|(_, _, stop)| *stop)
+                    .or_else(|| pick_wormhole_recon_stop(ctx, cruise, upkeep))
                     .or_else(|| star_orbit(true, false, false))
                     .or_else(|| star_orbit(false, false, true)),
             })
@@ -862,6 +1056,7 @@ fn plan_navigation(
         fuel_cap: econ.caps.fuel,
         fuel_eff_mult: tech.fuel_efficiency_mult(),
         solar_refuel_mult: tech.solar_refuel_mult(),
+        wormhole_stabilized: tech.has_wormhole_travel(),
         facility_upkeep: upkeep,
     };
     let mut trial = ShipNav {
@@ -1013,16 +1208,20 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
     let tech = &ctx.techs[idx];
     let combat = &ctx.combats[idx];
 
-    // 1. Scan Lv1-visible enemies (respecting cosmic dust + pulsar exposure).
-    let mut nearest_enemy: Option<(ShipId, f64, Vec2)> = None;
+    // 1. Scan Lv1-visible enemies (respecting cosmic dust, cross-wormhole vision, + pulsar exposure).
+    // Track both physical distance (weapons/abilities) and wormhole-routed travel distance (pursuit).
+    let wh_travel = tech.has_wormhole_travel();
+    let mut nearest_enemy: Option<(ShipId, f64, f64, Vec2)> = None;
     for (other_idx, other_phys) in ctx.physics.iter().enumerate() {
         if other_idx == idx || !other_phys.alive || other_phys.extracted {
             continue;
         }
         if is_lv1_visible(ctx, phys.pos, other_phys.pos) {
-            let d = phys.pos.dist(other_phys.pos);
-            if nearest_enemy.map(|(_, best, _)| d < best).unwrap_or(true) {
-                nearest_enemy = Some((other_idx as ShipId, d, other_phys.pos));
+            let phys_d = phys.pos.dist(other_phys.pos);
+            let (travel_d, _) =
+                shortest_path_with_wormholes(phys.pos, other_phys.pos, ctx.galaxy, wh_travel);
+            if nearest_enemy.map(|(_, _, best_t, _)| travel_d < best_t).unwrap_or(true) {
+                nearest_enemy = Some((other_idx as ShipId, phys_d, travel_d, other_phys.pos));
             }
         }
     }
@@ -1136,12 +1335,24 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
         }
     }
 
-    // 6. Research project planning (respects personality openings + extraction chain).
+    // 6. Research project planning (respects personality openings + wormhole strategy + extraction chain).
     if active_sp_queue != Some(SpecialProjectQueue::Research) {
-        let priority = tech_priority(ctx.personality)
-            .iter()
-            .take(2)
-            .copied()
+        // If a wormhole sits near us and cuts significant distance to a Warp Gate, prioritize
+        // Wormhole Stabilization early even for combat/builder personalities.
+        let near_useful_wormhole = !ctx.galaxy.wormholes.is_empty()
+            && !tech.has_wormhole_travel()
+            && ctx.galaxy.wormholes.iter().any(|wh| {
+                let Some(exit) = ctx.galaxy.wormholes.get(wh.partner_id as usize) else {
+                    return false;
+                };
+                phys.pos.dist(wh.pos) < 1600.0
+                    && ctx.galaxy.gates.iter().any(|g| {
+                        exit.pos.dist(g.pos) + phys.pos.dist(wh.pos) + 500.0 < phys.pos.dist(g.pos)
+                    })
+            });
+        let opening_goals = tech_priority(ctx.personality).iter().take(2).copied();
+        let priority = opening_goals
+            .chain(near_useful_wormhole.then_some(TechId::WormholeStabilization))
             .chain([TechId::WarpGateActivation])
             .find_map(|goal| next_research(tech, goal));
         let next = priority.or_else(|| {
@@ -1218,7 +1429,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                 }
                 // Priority 2: trap / disrupt nearest enemy in combat or cover retreat!
                 if bh_target.is_none() {
-                    if let Some((_, dist, epos)) = nearest_enemy {
+                    if let Some((_, dist, _, epos)) = nearest_enemy {
                         if dist <= ab.range + 120.0 && dist >= 160.0 {
                             let retreating = hull.hp < hull.max_hp * 0.45
                                 || ctx.personality == AiPersonality::Nomad;
@@ -1253,7 +1464,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
     }
 
     // 7d. Combat targeting, battle teleportation, and mine deployment.
-    if let Some((eid, dist, epos)) = nearest_enemy {
+    if let Some((eid, dist, _, epos)) = nearest_enemy {
         if combat.target_ship != Some(eid) {
             if aggressive || dist < 1050.0 {
                 out.push(Command::SetTargetShip {
@@ -1314,8 +1525,8 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
         || active_sp_queue == Some(SpecialProjectQueue::Manufacture);
     let repair_needed = hull.hp < hull.max_hp - 1.0 && econ.resources.fuel > 16.0;
     let res_needed = econ.population < econ.max_population * 0.97 && bio_frac > 0.22;
-    let combat_near = nearest_enemy.is_some_and(|(_, d, _)| d < 1250.0);
-    let drones_near = nearest_enemy.is_some_and(|(_, d, _)| d < 1150.0);
+    let combat_near = nearest_enemy.is_some_and(|(_, d, _, _)| d < 1250.0);
+    let drones_near = nearest_enemy.is_some_and(|(_, d, _, _)| d < 1150.0);
 
     for (s_idx, slot) in econ.slots.iter().enumerate() {
         if let FacilitySlot::Active { module, enabled } = slot {

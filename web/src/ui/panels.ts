@@ -73,6 +73,7 @@ export interface PanelCallbacks {
   send(cmd: Command): void;
   clearSelection(): void;
   focusWorldPoint?: (x: number, y: number) => void;
+  selectWormhole?: (wormholeId: number) => void;
   setResourceFocus?: (focus: ResourceFocus) => void;
   setResourceHorizon?: (horizon: ProjectionHorizon) => void;
   setBlueprintFilter?: (filter: BlueprintFilter) => void;
@@ -108,6 +109,8 @@ export const GAMEPLAY_ACTIONS: Record<string, true> = {
   'queue-orbit-planet': true,
   'order-dock-gate': true,
   'queue-dock-gate': true,
+  'order-wormhole': true,
+  'queue-wormhole': true,
   'order-loot': true,
   'start-special-project': true,
   'cancel-special-project': true,
@@ -507,6 +510,10 @@ function formatRouteStop(stop: RouteStop, view: PlayerView, intermediate: boolea
     }
     case 'loot_debris':
       return t('nav.stop_loot');
+    case 'enter_wormhole': {
+      const w = (view.wormholes ?? []).find((wh) => wh.id === stop.wormhole_id);
+      return t('nav.stop_wormhole', { name: w?.name ?? `#${stop.wormhole_id}` });
+    }
   }
 }
 
@@ -727,14 +734,15 @@ const TECH_MAP: Record<TechId, [number, number, TablerIconName]> = {
   deep_scan_array: [164, 4.25, 'eye'],
   quantum_theory: [62, 5.25, 'atom-2'],
   quantum_optics: [266, 5.25, 'aperture'],
+  wormhole_stabilization: [164, 6.25, 'sparkles'],
 
-  statistical_mechanics: [62, 6.75, 'chart-pie'],
-  solar_collectors: [164, 6.25, 'sun'],
-  closed_loop_bio: [164, 7.25, 'leaf'],
-  core_drills: [62, 9.25, 'tool'],
-  rapid_fab: [164, 8.25, 'server'],
-  composite_hull: [164, 9.25, 'shield-half'],
-  proximity_mines: [164, 10.25, 'bomb'],
+  statistical_mechanics: [62, 7.75, 'chart-pie'],
+  solar_collectors: [164, 7.25, 'sun'],
+  closed_loop_bio: [164, 8.25, 'leaf'],
+  core_drills: [62, 10.25, 'tool'],
+  rapid_fab: [164, 9.25, 'server'],
+  composite_hull: [164, 10.25, 'shield-half'],
+  proximity_mines: [164, 11.25, 'bomb'],
 };
 
 function positionTechPopover(tree: HTMLElement): void {
@@ -1678,6 +1686,7 @@ export function techEffectBadges(spec: TechSpec, catalog: StaticCatalog): string
   const badges: string[] = [];
   if (spec.unlocks_gate_activation) badges.push(t('tech.gate_badge'));
   else if (gatePath.includes(spec.id)) badges.push(t('tech.gate_path'));
+  if (spec.unlocks_wormhole_travel) badges.push(t('tech.wormhole_badge'));
   if (spec.unlocks_blueprint) badges.push(t('tech.bp_badge', { bp: tBlueprint(spec.unlocks_blueprint) }));
   if (spec.sensor_bonus > 0) badges.push(t('tech.sensor_gain', { value: spec.sensor_bonus }));
   if (spec.fuel_efficiency_bonus > 0) badges.push(t('tech.fuel_gain', { pct: Math.round(spec.fuel_efficiency_bonus * 100) }));
@@ -1947,6 +1956,55 @@ export function renderContextInspector(
       </div>
     `,
     );
+    return;
+  }
+
+  if (selection.kind === 'wormhole') {
+    const wormholes = view.wormholes ?? [];
+    const w = wormholes.find((wh) => wh.id === selection.wormholeId);
+    if (!w) {
+      el.hidden = true;
+      return;
+    }
+    const partner = wormholes.find((wh) => wh.id === w.partner_id);
+    const dist = Math.hypot(w.pos.x - ship.pos.x, w.pos.y - ship.pos.y);
+    const pairDist = partner ? Math.hypot(partner.pos.x - w.pos.x, partner.pos.y - w.pos.y) : 0;
+    const stabilized = hasTech(ship.completed_tech_mask, 'wormhole_stabilization', catalog);
+    const hasVision = stabilized && hasTech(ship.completed_tech_mask, 'deep_scan_array', catalog);
+    const partnerName = partner?.name ?? `#${w.partner_id}`;
+    const statusDesc = hasVision
+      ? t('inspect.wormhole_vision_ready')
+      : stabilized
+        ? t('inspect.wormhole_ready', { partner: partnerName })
+        : t('inspect.wormhole_locked');
+
+    patchHtml(
+      el,
+      `
+      <div class="inspect-head" data-key="inspect-head">
+        ${ti('sparkles', { size: 16, color: stabilized ? '#9d96ff' : '#8094b4' })}
+        <strong>${esc(w.name)}</strong>
+        <span class="mono-val">${Math.round(dist)} km</span>
+        <button type="button" class="close-x" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 15, color: '#9ab0c9' })}</button>
+      </div>
+      <p class="inspect-desc" data-key="inspect-desc">${esc(t('inspect.wormhole_linked', { partner: partnerName, dist: Math.round(pairDist) }))}</p>
+      <p class="inspect-desc" data-key="wormhole-status">${esc(statusDesc)}</p>
+      ${next?.kind === 'enter_wormhole' && next.wormhole_id === w.id ? flightFeedback(view) : ''}
+      <div class="inspect-actions" data-key="inspect-actions-wormhole">
+        ${
+          partner
+            ? `<button type="button" class="btn-sm icon-inline-btn" data-action="jump-wormhole-pair" data-id="${partner.id}" data-x="${Math.round(partner.pos.x)}" data-y="${Math.round(partner.pos.y)}">${ti('eye', { size: 12 })}<span>${esc(t('inspect.wormhole_jump_camera', { partner: partnerName }))}</span></button>`
+            : ''
+        }
+        ${
+          stabilized
+            ? `<button type="button" class="btn-sm primary icon-inline-btn" data-action="order-wormhole" data-id="${w.id}"><span>${esc(t('inspect.wormhole_transit'))}</span><kbd>O</kbd></button>
+               <button type="button" class="btn-sm" data-action="queue-wormhole" data-id="${w.id}">${esc(t('inspect.add_stop'))}</button>`
+            : ''
+        }
+      </div>
+    `,
+    );
   }
 }
 
@@ -2059,6 +2117,18 @@ export function bindPanelActions(
         }
         break;
       }
+      case 'jump-wormhole-pair': {
+        const x = Number(btn.dataset['x']);
+        const y = Number(btn.dataset['y']);
+        const partnerId = Number(btn.dataset['id']);
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          cb.focusWorldPoint?.(x, y);
+        }
+        if (Number.isInteger(partnerId)) {
+          cb.selectWormhole?.(partnerId);
+        }
+        break;
+      }
       case 'deploy-mine': {
         cb.send(deployMine(view.self_ship));
         break;
@@ -2087,6 +2157,13 @@ export function bindPanelActions(
         const id = Number(btn.dataset['id']);
         const stop: RouteStop = { kind: 'dock_gate', gate_id: id };
         cb.send(action === 'order-dock-gate' ? { type: 'set_route', stops: [stop] } : { type: 'push_route_stop', stop });
+        break;
+      }
+      case 'order-wormhole':
+      case 'queue-wormhole': {
+        const id = Number(btn.dataset['id']);
+        const stop: RouteStop = { kind: 'enter_wormhole', wormhole_id: id };
+        cb.send(action === 'order-wormhole' ? { type: 'set_route', stops: [stop] } : { type: 'push_route_stop', stop });
         break;
       }
       case 'order-loot': {

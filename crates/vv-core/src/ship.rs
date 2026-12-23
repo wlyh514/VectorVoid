@@ -61,6 +61,8 @@ pub struct ShipPhysics {
     pub alive: bool,
     pub extracted: bool,
     pub death_reason: Option<DeathReason>,
+    #[serde(default)]
+    pub wormhole_cooldown: f64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -333,6 +335,16 @@ impl ShipTech {
         }
         1.0 + bonus
     }
+
+    #[inline]
+    pub fn has_wormhole_travel(&self) -> bool {
+        self.has(TechId::WormholeStabilization)
+    }
+
+    #[inline]
+    pub fn has_wormhole_vision(&self) -> bool {
+        self.has(TechId::WormholeStabilization) && self.has(TechId::DeepScanArray)
+    }
 }
 
 /// Tagged navigation route stops: supports waypoints, orbiting stars/planets, docking gates, following ships, looting debris.
@@ -362,6 +374,9 @@ pub enum RouteStop {
     },
     LootDebris {
         debris_id: u32,
+    },
+    EnterWormhole {
+        wormhole_id: u16,
     },
 }
 

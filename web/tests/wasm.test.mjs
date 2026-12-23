@@ -40,6 +40,8 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
   assert.equal(catalog.facility_slots, 16);
   assert.ok(catalog.blueprints.length >= 10);
   assert.ok(catalog.techs.length >= 12);
+  const whTech = catalog.techs.find((t) => t.id === 'wormhole_stabilization');
+  assert.ok(whTech && whTech.unlocks_wormhole_travel === true);
 
   const ok = withIn(
     {
@@ -62,6 +64,7 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
   const v0 = view();
   assert.equal(v0.self_ship.slots.length, 16);
   assert.equal(v0.gates.length, 5);
+  assert.ok(v0.wormholes.length >= 4 && v0.wormholes.length <= 6 && v0.wormholes.length % 2 === 0);
   assert.equal(v0.civs.length, 6);
   assert.equal(v0.map_half_size, 7200);
   assert.equal(v0.years_per_second, 2.0);

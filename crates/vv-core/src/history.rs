@@ -2,10 +2,11 @@ use std::collections::VecDeque;
 
 use crate::physics::SIM_DT;
 use crate::protocol::{CivTraceView, FogStampView, TracePointView, TraceSegmentView, ViewHistory};
-use crate::ship::{ShipIntel, ShipPhysics, ShipId};
+use crate::ship::{ShipId, ShipIntel, ShipPhysics, ShipTech, DUST_LV1_VISION_MULT};
 use crate::world::Galaxy;
 
 const MIN_PATH_DIST_SQ: f64 = 14.0 * 14.0;
+const TELEPORT_SPLIT_DIST_SQ: f32 = 240.0 * 240.0;
 const MAX_PATH_SAMPLES: usize = 1800;
 const MIN_FOG_MOVE: f64 = 20.0;
 const FOG_MOVE_FRAC: f64 = 0.04;
@@ -64,10 +65,12 @@ impl WorldHistory {
         galaxy: &Galaxy,
         physics: &[ShipPhysics],
         intels: &[ShipIntel],
+        techs: &[ShipTech],
     ) {
         let n = self.ship_count;
         debug_assert_eq!(physics.len(), n);
         debug_assert_eq!(intels.len(), n);
+        debug_assert_eq!(techs.len(), n);
 
         // 1. Own ship trajectories & sensor fog sweeps.
         for i in 0..n {
@@ -99,6 +102,33 @@ impl WorldHistory {
                             radius: sensor as f32,
                         });
                     }
+                    if techs[i].has_wormhole_vision() && !galaxy.wormholes.is_empty() {
+                        for exit_wh in &galaxy.wormholes {
+                            let exit_r = galaxy.wormhole_vision_radius(
+                                phys.pos,
+                                exit_wh,
+                                sensor,
+                                DUST_LV1_VISION_MULT,
+                            );
+                            if exit_r < 24.0 {
+                                continue;
+                            }
+                            let wx = exit_wh.pos.x as f32;
+                            let wy = exit_wh.pos.y as f32;
+                            let covered = stamps.iter().rev().any(|s| {
+                                (s.x - wx).abs() < 1.0
+                                    && (s.y - wy).abs() < 1.0
+                                    && f64::from(s.radius) + FOG_RADIUS_GROWTH >= exit_r
+                            });
+                            if !covered {
+                                stamps.push(FogStampView {
+                                    x: wx,
+                                    y: wy,
+                                    radius: exit_r as f32,
+                                });
+                            }
+                        }
+                    }
                 }
 
                 // Own trajectory sample (matches MovementTraceMemory MIN_SAMPLE_DIST = 14 km).
@@ -129,10 +159,11 @@ impl WorldHistory {
             self.was_active[i] = active;
         }
 
-        // 2. Per-viewer rival visibility intervals (strictly matches build_view Lv1 predicate + dust).
+        // 2. Per-viewer rival visibility intervals (strictly matches build_view Lv1 predicate + dust + wormhole vision).
         for viewer in 0..n {
             let v_pos = physics[viewer].pos;
             let sensor = intels[viewer].sensor_range;
+            let wh_vis = techs[viewer].has_wormhole_vision();
             let row = viewer * n;
 
             for rival in 0..n {
@@ -143,13 +174,17 @@ impl WorldHistory {
                 let rp = &physics[rival];
                 let visible = rp.alive
                     && !rp.extracted
-                    && (galaxy.can_see_lv1(v_pos, rp.pos, sensor)
+                    && (galaxy.can_see_lv1_ex(v_pos, rp.pos, sensor, wh_vis)
                         || galaxy.is_pulsar_exposed(rp.pos));
 
                 if visible {
                     let rx = rp.pos.x as f32;
                     let ry = rp.pos.y as f32;
-                    if self.currently_visible[pair] {
+                    let jumped = self.currently_visible[pair]
+                        && self.observed_spans[pair]
+                            .last()
+                            .is_some_and(|span| dist_sq_f32(span.end_x, span.end_y, rx, ry) > TELEPORT_SPLIT_DIST_SQ);
+                    if self.currently_visible[pair] && !jumped {
                         if let Some(span) = self.observed_spans[pair].last_mut() {
                             span.end_tick = tick;
                             span.end_x = rx;
@@ -222,18 +257,29 @@ impl WorldHistory {
     fn build_full_trace(&self, ship_idx: usize, is_self: bool) -> Option<CivTraceView> {
         let path = &self.own_paths[ship_idx];
         let last = path.back()?;
-        let points: Vec<TracePointView> = path
-            .iter()
-            .map(|s| TracePointView {
+        let mut segments: Vec<TraceSegmentView> = Vec::new();
+        let mut current: Vec<TracePointView> = Vec::new();
+        for s in path {
+            let pt = TracePointView {
                 x: s.x,
                 y: s.y,
                 time: tick_time(s.tick),
-            })
-            .collect();
+            };
+            if let Some(prev) = current.last() {
+                if dist_sq_f32(prev.x, prev.y, pt.x, pt.y) > TELEPORT_SPLIT_DIST_SQ {
+                    segments.push(TraceSegmentView { points: current });
+                    current = Vec::new();
+                }
+            }
+            current.push(pt);
+        }
+        if !current.is_empty() {
+            segments.push(TraceSegmentView { points: current });
+        }
         Some(CivTraceView {
             id: ship_idx as ShipId,
             is_self,
-            segments: vec![TraceSegmentView { points }],
+            segments,
             last_observed_tick: last.tick,
             last_observed_time: tick_time(last.tick),
         })

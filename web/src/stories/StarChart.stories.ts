@@ -38,11 +38,13 @@ function renderChartStory(args: ChartStoryArgs): HTMLElement {
         ? { kind: 'planet', planetId: 0 }
         : args.selectedKind === 'gate'
           ? { kind: 'gate', gateId: 0 }
-          : args.selectedKind === 'contact'
-            ? { kind: 'contact', shipId: 1 }
-            : args.selectedKind === 'debris'
-              ? { kind: 'debris', debrisId: 300 }
-              : { kind: 'none' };
+          : args.selectedKind === 'wormhole'
+            ? { kind: 'wormhole', wormholeId: 0 }
+            : args.selectedKind === 'contact'
+              ? { kind: 'contact', shipId: 1 }
+              : args.selectedKind === 'debris'
+                ? { kind: 'debris', debrisId: 300 }
+                : { kind: 'none' };
 
   requestAnimationFrame(() => {
     const chart = createStarChart(canvas);
@@ -139,6 +141,16 @@ function renderChartStory(args: ChartStoryArgs): HTMLElement {
       selection = chart.hitTest(e.clientX, e.clientY, view);
       syncInspector();
     });
+    canvas.addEventListener('dblclick', (e) => {
+      const hit = chart.hitTest(e.clientX, e.clientY, view);
+      if (hit.kind !== 'wormhole') return;
+      const wh = view.wormholes.find((item) => item.id === hit.wormholeId);
+      const partner = wh ? view.wormholes.find((item) => item.id === wh.partner_id) : undefined;
+      if (!partner) return;
+      chart.focusWorldPoint(partner.pos.x, partner.pos.y);
+      selection = { kind: 'wormhole', wormholeId: partner.id };
+      syncInspector();
+    });
     canvas.addEventListener(
       'wheel',
       (e) => {
@@ -187,7 +199,7 @@ const meta: Meta<ChartStoryArgs> = {
     showTraces: { control: 'boolean' },
     selectedKind: {
       control: 'select',
-      options: ['none', 'star', 'planet', 'gate', 'contact', 'debris'],
+      options: ['none', 'star', 'planet', 'gate', 'wormhole', 'contact', 'debris'],
     },
   },
   args: {

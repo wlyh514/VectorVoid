@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   circleIntersectsViewport,
+  collectWormholeFovSources,
   computeMaskClipRect,
   computeVisibilityPolygon,
   dustOpticalDistance,
@@ -10,6 +11,7 @@ import {
   isViewportInsideCircle,
   starSystemRevealRadius,
   SYSTEM_REVEAL_GRACE,
+  wormholeVisionRadius,
 } from '../src/render/fogOfWar.ts';
 
 function makeView(overrides = {}) {
@@ -83,6 +85,7 @@ function makeView(overrides = {}) {
     ],
     planets: overrides.planets ?? [],
     gates: [],
+    wormholes: overrides.wormholes ?? [],
     contacts: [],
     mines: [],
     blackholes: [],
@@ -286,4 +289,33 @@ test('Cosmic dust clouds attenuate Lv1 (0.1x) and Lv2 (0.4x) directional vision 
   assert.equal(mem.classifyPoint(1200, 0, v), 'explored');
   assert.equal(mem.classifyPoint(750, 0, v), 'unexplored');
   assert.equal(mem.classifyPoint(1800, 0, v), 'unexplored');
+});
+
+test('cross-wormhole vision projects 50% remaining sensor range out of paired wormhole', () => {
+  const wormholes = [
+    { id: 0, partner_id: 1, name: 'WH-1A', pos: { x: 400, y: 0 }, radius: 56 },
+    { id: 1, partner_id: 0, name: 'WH-1B', pos: { x: 4000, y: 0 }, radius: 56 },
+  ];
+  const v = makeView({
+    pos: { x: 0, y: 0 },
+    sensor_range: 2000,
+    wormholes,
+  });
+
+  // Remaining range at WH-1A is 2000 - 400 = 1600 -> 50% reduction gives 800 km around WH-1B!
+  assert.equal(wormholeVisionRadius(v, wormholes[1], 2000, 0.1), 800);
+  assert.equal(wormholeVisionRadius(v, wormholes[0], 2000, 0.1), 0);
+  assert.equal(collectWormholeFovSources(v, false).length, 0);
+  const sources = collectWormholeFovSources(v, true);
+  assert.equal(sources.length, 1);
+  assert.equal(sources[0].id, 1);
+  assert.equal(sources[0].radius, 800);
+
+  const mem = new FogMemory();
+  mem.sync(v, false);
+  assert.equal(mem.classifyPoint(4700, 0, v, false), 'unexplored');
+
+  mem.sync(v, true);
+  assert.equal(mem.classifyPoint(4700, 0, v, true), 'fov');
+  assert.equal(mem.classifyPoint(4900, 0, v, true), 'unexplored');
 });

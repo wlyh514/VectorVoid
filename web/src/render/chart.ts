@@ -23,6 +23,8 @@ import {
 import {
   circleIntersectsViewport,
   createFogOfWarRenderer,
+  DUST_LV1_MULT,
+  wormholeVisionRadius,
   type FogState,
 } from './fogOfWar.ts';
 import { MovementTraceMemory, paintMovementTraces } from './movementTrace.ts';
@@ -165,6 +167,12 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     [0, 0.72],
     [0.32, 0.42],
     [0.65, 0.16],
+    [1, 0],
+  ]);
+  const wormholeGlow = makeGlow('192,118,255', [
+    [0, 0.62],
+    [0.38, 0.28],
+    [0.72, 0.09],
     [1, 0],
   ]);
   const pulsarBeam = (() => {
@@ -569,6 +577,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     for (const g of view.gates) {
       if (Math.hypot(pt.x - sx(g.pos.x), pt.y - sy(g.pos.y)) <= Math.max(hitR, 34 * zoom + 10)) {
         return { kind: 'gate', gateId: g.id };
+      }
+    }
+    // 3b. Wormholes (always visible to all civs, like stars)
+    for (const w of view.wormholes ?? []) {
+      const wr = Math.max(9, w.radius * zoom);
+      if (Math.hypot(pt.x - sx(w.pos.x), pt.y - sy(w.pos.y)) <= Math.max(hitR, wr + 10)) {
+        return { kind: 'wormhole', wormholeId: w.id };
       }
     }
     // 4. Discovered Planets (generous body + floating resource badge hitbox)
@@ -1113,6 +1128,165 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     }
   }
 
+  function hasCatalogTech(mask: number, techId: string, catalog: StaticCatalog): boolean {
+    const idx = catalog.techs.findIndex((item) => item.id === techId);
+    return idx >= 0 && (mask & (1 << idx)) !== 0;
+  }
+
+  function paintWormholes(
+    view: PlayerView,
+    selection: ChartSelection,
+    hover: ChartSelection | undefined,
+    wormholeStabilized: boolean,
+    wormholeVision: boolean,
+  ): void {
+    const wormholes = view.wormholes;
+    if (!wormholes || wormholes.length === 0) return;
+
+    const findPartner = (partnerId: number) => {
+      const direct = wormholes[partnerId];
+      return direct && direct.id === partnerId
+        ? direct
+        : wormholes.find((item) => item.id === partnerId);
+    };
+
+    const selectedWh = selection.kind === 'wormhole' ? selection.wormholeId : -1;
+    const hoveredWh = hover?.kind === 'wormhole' ? hover.wormholeId : -1;
+
+    // 1. Thin dotted connecting lines between paired wormholes
+    ctx.save();
+    for (const wh of wormholes) {
+      if (wh.id >= wh.partner_id) continue;
+      const partner = findPartner(wh.partner_id);
+      if (!partner) continue;
+
+      const x1 = sx(wh.pos.x);
+      const y1 = sy(wh.pos.y);
+      const x2 = sx(partner.pos.x);
+      const y2 = sy(partner.pos.y);
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const len = Math.hypot(dx, dy);
+      if (len < 2) continue;
+
+      const r = Math.max(9, wh.radius * zoom);
+      const trim = Math.min(r + 5, len * 0.45);
+      const ux = dx / len;
+      const uy = dy / len;
+      const ax = x1 + ux * trim;
+      const ay = y1 + uy * trim;
+      const bx = x2 - ux * trim;
+      const by = y2 - uy * trim;
+
+      const pairHighlight =
+        selectedWh === wh.id ||
+        selectedWh === partner.id ||
+        hoveredWh === wh.id ||
+        hoveredWh === partner.id;
+
+      ctx.strokeStyle = pairHighlight
+        ? 'rgba(232, 198, 255, 0.92)'
+        : wormholeStabilized
+          ? 'rgba(196, 148, 255, 0.68)'
+          : 'rgba(182, 134, 244, 0.48)';
+      ctx.lineWidth = pairHighlight ? 1.5 : 1.05;
+      ctx.setLineDash([2, 5]);
+      routePath.begin(ax, ay, width, height, 8);
+      routePath.lineTo(ctx, bx, by);
+      routePath.stroke(ctx);
+    }
+    ctx.setLineDash([]);
+    ctx.restore();
+
+    // 2. Wormhole portals (always visible to all civs, just like stars)
+    for (const wh of wormholes) {
+      const x = sx(wh.pos.x);
+      const y = sy(wh.pos.y);
+      const r = Math.max(9.5, wh.radius * zoom);
+      const margin = r * 2.6 + 32;
+      if (x < -margin || x > width + margin || y < -margin || y > height + margin) continue;
+
+      const isSelected = selectedWh === wh.id;
+      const isPartnerSelected = selectedWh === wh.partner_id;
+      const isHovered = hoveredWh === wh.id || hoveredWh === wh.partner_id;
+      const visionOut =
+        wormholeVision &&
+        wormholeVisionRadius(view, wh, view.self_ship.sensor_range, DUST_LV1_MULT) > 1;
+      const rimColor = isSelected
+        ? '#ffcc9c'
+        : isPartnerSelected || isHovered
+          ? '#e5c6ff'
+          : wormholeStabilized
+            ? '#c084fc'
+            : '#a77ce0';
+      const innerColor = wormholeStabilized ? '#6ee7f2' : '#c49bff';
+
+      ctx.save();
+      ctx.translate(x, y);
+
+      // Soft violet portal halo
+      const glowR = r * (wormholeStabilized ? 2.25 : 1.85);
+      ctx.globalAlpha = wormholeStabilized ? 0.88 : 0.56;
+      ctx.drawImage(wormholeGlow, -glowR, -glowR, glowR * 2, glowR * 2);
+      ctx.globalAlpha = 1;
+
+      // Deep dark void throat (distinguishes wormholes from bright-core unexplored stars)
+      ctx.fillStyle = '#070414';
+      ctx.beginPath();
+      ctx.arc(0, 0, r * 0.86, 0, TAU);
+      ctx.fill();
+
+      // Counter-rotating spiral vortex arcs
+      const spin = exhaustTime * (wormholeStabilized ? 1.45 : 0.55) + wh.id * 1.1;
+      ctx.strokeStyle = innerColor;
+      ctx.globalAlpha = wormholeStabilized ? 0.85 : 0.62;
+      ctx.lineWidth = Math.max(1.2, Math.min(2.0, r * 0.1));
+      for (let arm = 0; arm < 2; arm++) {
+        const a0 = spin + arm * Math.PI;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.54, a0, a0 + Math.PI * 0.72);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = rimColor;
+      ctx.globalAlpha = wormholeStabilized ? 0.92 : 0.72;
+      for (let arm = 0; arm < 2; arm++) {
+        const a0 = -spin * 0.72 + arm * Math.PI + 0.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, r * 0.82, a0, a0 + Math.PI * 0.65);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+
+      // Crisp solid outer ring (never dashed like unexplored star beacons)
+      ctx.strokeStyle = rimColor;
+      ctx.lineWidth = isSelected ? 2.4 : wormholeStabilized ? 1.8 : 1.35;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, TAU);
+      ctx.stroke();
+
+      // Active cross-wormhole Deep Scan sensor shimmer ring
+      if (visionOut) {
+        const pulse = 0.55 + 0.35 * Math.sin(exhaustTime * 3.8 + wh.id);
+        ctx.strokeStyle = `rgba(116, 226, 242, ${pulse.toFixed(2)})`;
+        ctx.lineWidth = 1.25;
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 4.5, 0, TAU);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+
+      // Label above wormhole (visible even at galaxy overview so wormholes are unmistakable)
+      if (zoom > 0.045 || isSelected || isPartnerSelected || isHovered) {
+        ctx.save();
+        ctx.font = '700 10px "Space Grotesk", sans-serif';
+        ctx.textAlign = 'center';
+        fillTextShadowed(wh.name, x, y - r - 6, rimColor, '#060c18');
+        ctx.restore();
+      }
+    }
+  }
+
   function paintRouteAndPreview(view: PlayerView): void {
     const preview = view.route_preview;
     const pts = preview.points;
@@ -1128,9 +1302,23 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         : preview.runs_out_of_fuel
           ? '#f7be7cbb'
           : '#8ce3f599';
-      routePath.begin(sx(pts[0]!), sy(pts[1]!), width, height, 11);
+      let prevWx = pts[0]!;
+      let prevWy = pts[1]!;
+      routePath.begin(sx(prevWx), sy(prevWy), width, height, 11);
       for (let i = 2; i < pts.length; i += 2) {
-        routePath.lineTo(ctx, sx(pts[i]!), sy(pts[i + 1]!));
+        const wx = pts[i]!;
+        const wy = pts[i + 1]!;
+        const jumpDx = wx - prevWx;
+        const jumpDy = wy - prevWy;
+        // Break trajectory across wormhole / teleport jumps instead of streaking across space.
+        if (jumpDx * jumpDx + jumpDy * jumpDy > 240 * 240) {
+          routePath.stroke(ctx);
+          routePath.begin(sx(wx), sy(wy), width, height, 11);
+        } else {
+          routePath.lineTo(ctx, sx(wx), sy(wy));
+        }
+        prevWx = wx;
+        prevWy = wy;
       }
       routePath.stroke(ctx);
       ctx.setLineDash([]);
@@ -1229,10 +1417,15 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         if (!d) return;
         tx = sx(d.pos.x);
         ty = sy(d.pos.y);
+      } else if (stop.kind === 'enter_wormhole') {
+        const w = (view.wormholes ?? []).find((wh) => wh.id === stop.wormhole_id);
+        if (!w) return;
+        tx = sx(w.pos.x);
+        ty = sy(w.pos.y);
       }
 
       // Route leg line
-      ctx.strokeStyle = '#74e2f244';
+      ctx.strokeStyle = stop.kind === 'enter_wormhole' ? '#b39cff77' : '#74e2f244';
       ctx.lineWidth = 1;
       ctx.setLineDash([3, 5]);
       routePath.begin(prevX, prevY, width, height, 8);
@@ -1257,6 +1450,16 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         ctx.fillStyle = '#d6f4fb';
         ctx.strokeText(String(idx + 1), tx + 8, ty + 3);
         ctx.fillText(String(idx + 1), tx + 8, ty + 3);
+      }
+
+      if (stop.kind === 'enter_wormhole') {
+        const entry = (view.wormholes ?? []).find((wh) => wh.id === stop.wormhole_id);
+        const exit = entry ? (view.wormholes ?? []).find((wh) => wh.id === entry.partner_id) : undefined;
+        if (exit) {
+          prevX = sx(exit.pos.x);
+          prevY = sy(exit.pos.y);
+          return;
+        }
       }
 
       prevX = tx;
@@ -1712,6 +1915,14 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         hr = 16;
         found = true;
       }
+    } else if (hover.kind === 'wormhole') {
+      const w = (view.wormholes ?? []).find((item) => item.id === hover.wormholeId);
+      if (w) {
+        hx = sx(w.pos.x);
+        hy = sy(w.pos.y);
+        hr = Math.max(15, w.radius * zoom + 6);
+        found = true;
+      }
     }
     if (!found) return;
     ctx.save();
@@ -2101,6 +2312,11 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       if (!d) return null;
       return { x: sx(d.pos.x), y: sy(d.pos.y), radius: 14 };
     }
+    if (selection.kind === 'wormhole') {
+      const w = (view.wormholes ?? []).find((wh) => wh.id === selection.wormholeId);
+      if (!w) return null;
+      return { x: sx(w.pos.x), y: sy(w.pos.y), radius: Math.max(14, w.radius * zoom) };
+    }
     return null;
   }
 
@@ -2193,11 +2409,20 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       cameraY = ship.pos.y;
     }
 
+    const wormholeStabilized = hasCatalogTech(
+      ship.completed_tech_mask,
+      'wormhole_stabilization',
+      opts.catalog,
+    );
+    const wormholeVision =
+      wormholeStabilized &&
+      hasCatalogTech(ship.completed_tech_mask, 'deep_scan_array', opts.catalog);
+
     paintBackground();
     paintDustClouds(view, false);
     if (!opts.revealMap) {
-      fog.sync(view);
-      fog.paintFovIllumination(ctx, view, sx, sy, zoom, width, height);
+      fog.sync(view, wormholeVision);
+      fog.paintFovIllumination(ctx, view, sx, sy, zoom, width, height, wormholeVision);
     }
 
     // 1. Stars + orbital rings + coronas (drawn under fog so explored/unexplored dim naturally)
@@ -2208,7 +2433,9 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       const r = Math.max(4.5, star.radius * zoom);
       const margin = r * 4.5 + 40;
       if (x < -margin || x > width + margin || y < -margin || y > height + margin) continue;
-      const state = opts.revealMap ? 'fov' : fog.classifyPoint(star.pos.x, star.pos.y, view);
+      const state = opts.revealMap
+        ? 'fov'
+        : fog.classifyPoint(star.pos.x, star.pos.y, view, wormholeVision);
       starFogStates[i] = state;
 
       // Gravity contour rings when zoomed in (skip for unexplored stars behind shroud)
@@ -2433,9 +2660,9 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
     // 3. RTS Fog of War overlay (unexplored shroud -> explored/Lv2 veil -> clear live Lv1 FOV)
     if (!opts.revealMap) {
-      fog.paintOverlay(ctx, view, cameraX, cameraY, zoom, width, height);
+      fog.paintOverlay(ctx, view, cameraX, cameraY, zoom, width, height, wormholeVision);
       paintDustClouds(view, true);
-      fog.paintPerimeters(ctx, view, sx, sy, zoom, width, height);
+      fog.paintPerimeters(ctx, view, sx, sy, zoom, width, height, wormholeVision);
     } else {
       paintDustClouds(view, true);
     }
@@ -2461,8 +2688,9 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       }
     }
 
-    // 5. Death walls & Warp Gates (strategic overlay stays readable across all fog zones)
+    // 5. Death walls, Wormholes & Warp Gates (strategic overlay stays readable across all fog zones)
     paintDeathWalls(view);
+    paintWormholes(view, selection, opts.hover, wormholeStabilized, wormholeVision);
     paintWarpGates(view, selection, opts.catalog);
 
     // 5b. Historical movement traces (self + observed rival civs) when toggled on

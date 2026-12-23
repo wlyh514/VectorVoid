@@ -196,6 +196,7 @@ export const ContextInspectors: StoryObj = {
       { kind: 'gate', gateId: 1 },
       { kind: 'gate', gateId: 2 },
       { kind: 'gate', gateId: 3 },
+      { kind: 'wormhole', wormholeId: 0 },
       { kind: 'contact', shipId: 1 },
       { kind: 'debris', debrisId: 300 },
     ];

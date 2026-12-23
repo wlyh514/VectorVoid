@@ -72,6 +72,7 @@ pub fn diff(old: &wire::PlayerView, new: &wire::PlayerView) -> wire::ViewPatch {
         blackholes: keyed!(blackholes, BlackholesPatch),
         special_projects: keyed!(special_projects, SpecialProjectsPatch),
         dust_clouds: keyed!(dust_clouds, DustCloudsPatch),
+        wormholes: keyed!(wormholes, WormholesPatch),
     }
 }
 

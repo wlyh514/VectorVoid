@@ -52,6 +52,9 @@ pub const GATE_DOCK_RADIUS: f64 = 135.0;
 pub const GATE_EXTRACT_RADIUS: f64 = 62.0;
 pub const GATE_ACTIVATE_TIME: f64 = 20.0;
 
+pub const WORMHOLE_RADIUS: f64 = 56.0;
+pub const WORMHOLE_VISION_DISTANCE_FACTOR: f64 = 0.5;
+
 pub const PULSAR_EXPOSURE_RADIUS: f64 = 1280.0;
 pub const PULSAR_RESEARCH_FLUX: f64 = 180_000.0;
 pub const PULSAR_BONUS_CAP: f64 = 3.0; // Up to +3.0x (4.0x total research rate)
@@ -179,6 +182,16 @@ pub struct WarpGate {
     pub name: String,
     pub pos: Vec2,
     pub status: GateStatus,
+}
+
+/// Paired spatial rift allowing velocity-preserving travel once Wormhole Stabilization is researched.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Wormhole {
+    pub id: u16,
+    pub partner_id: u16,
+    pub name: String,
+    pub pos: Vec2,
+    pub radius: f64,
 }
 
 /// 4 linear walls closing inward toward (0, 0).
@@ -338,6 +351,7 @@ pub struct Galaxy {
     pub stars: Vec<Star>,
     pub planets: Vec<Planet>,
     pub gates: Vec<WarpGate>,
+    pub wormholes: Vec<Wormhole>,
     pub dust_clouds: Vec<DustCloud>,
     pub special_projects: Vec<SpecialProject>,
     pub walls: DeathWalls,
@@ -998,6 +1012,104 @@ fn generate_special_projects(
     projects
 }
 
+fn generate_wormholes(
+    map_half_size: f64,
+    stars: &[Star],
+    gates: &[WarpGate],
+    rng: &mut Rng,
+) -> Vec<Wormhole> {
+    let target_pairs = if map_half_size < 4600.0 {
+        2
+    } else if map_half_size > 9000.0 {
+        3
+    } else if rng.chance(0.5) {
+        3
+    } else {
+        2
+    };
+    let margin = (map_half_size * 0.14).clamp(580.0, 1400.0);
+    let usable = (map_half_size - margin).max(1000.0);
+    let min_pair_dist = (map_half_size * 0.72).max(2000.0);
+    let min_wh_dist = (map_half_size * 0.28).clamp(1050.0, 3200.0);
+
+    let mut wormholes: Vec<Wormhole> = Vec::with_capacity(target_pairs * 2);
+
+    let is_clear = |p: Vec2, existing: &[Wormhole], min_other: f64, star_pad: f64| -> bool {
+        if stars.iter().any(|s| {
+            let d = s.radius + star_pad;
+            s.pos.dist_sq(p) < d * d
+        }) {
+            return false;
+        }
+        if gates.iter().any(|g| {
+            let d = GATE_DOCK_RADIUS + 320.0;
+            g.pos.dist_sq(p) < d * d
+        }) {
+            return false;
+        }
+        if existing.iter().any(|w| w.pos.dist_sq(p) < min_other * min_other) {
+            return false;
+        }
+        true
+    };
+
+    for pair_idx in 0..target_pairs {
+        let mut chosen_pair: Option<(Vec2, Vec2)> = None;
+        for pass in 0..2 {
+            let other_d = if pass == 0 { min_wh_dist } else { min_wh_dist * 0.72 };
+            let pair_d = if pass == 0 { min_pair_dist } else { min_pair_dist * 0.78 };
+            let star_pad = if pass == 0 { 440.0 } else { 320.0 };
+
+            let mut pos_a: Option<Vec2> = None;
+            for _ in 0..120 {
+                let cand = Vec2::new(rng.range_f64(-usable, usable), rng.range_f64(-usable, usable));
+                if is_clear(cand, &wormholes, other_d, star_pad) {
+                    pos_a = Some(cand);
+                    break;
+                }
+            }
+            let Some(a) = pos_a else { continue };
+
+            let mut pos_b: Option<Vec2> = None;
+            for _ in 0..140 {
+                let cand = Vec2::new(rng.range_f64(-usable, usable), rng.range_f64(-usable, usable));
+                if a.dist_sq(cand) >= pair_d * pair_d
+                    && is_clear(cand, &wormholes, other_d, star_pad)
+                {
+                    pos_b = Some(cand);
+                    break;
+                }
+            }
+            if let Some(b) = pos_b {
+                chosen_pair = Some((a, b));
+                break;
+            }
+        }
+
+        if let Some((a, b)) = chosen_pair {
+            let id_a = wormholes.len() as u16;
+            let id_b = id_a + 1;
+            let label = pair_idx + 1;
+            wormholes.push(Wormhole {
+                id: id_a,
+                partner_id: id_b,
+                name: format!("WH-{label}A"),
+                pos: a,
+                radius: WORMHOLE_RADIUS,
+            });
+            wormholes.push(Wormhole {
+                id: id_b,
+                partner_id: id_a,
+                name: format!("WH-{label}B"),
+                pos: b,
+                radius: WORMHOLE_RADIUS,
+            });
+        }
+    }
+
+    wormholes
+}
+
 /// Ray-circle intersection interval `[t0, t1]` along segment `origin + u * t` (`0 <= t <= len`).
 #[inline]
 fn segment_circle_interval(
@@ -1199,7 +1311,10 @@ impl Galaxy {
         let special_projects =
             generate_special_projects(&stars, &planets, &spawn_star_ids, civ_count, &mut rng);
 
-        // 7. Build static spatial grid over stars for O(local) physics & vision queries.
+        // 7. Place paired wormholes randomly across the galaxy, never too close to each other or stars.
+        let wormholes = generate_wormholes(map_half_size, &stars, &gates, &mut rng);
+
+        // 8. Build static spatial grid over stars for O(local) physics & vision queries.
         let star_grid = StarSpatialGrid::build(&stars, map_half_size);
 
         Self {
@@ -1209,6 +1324,7 @@ impl Galaxy {
             stars,
             planets,
             gates,
+            wormholes,
             dust_clouds,
             special_projects,
             walls: DeathWalls::new(map_half_size, wall_close_speed),
@@ -1333,6 +1449,82 @@ impl Galaxy {
             return false;
         }
         self.dust_optical_distance(origin, target, DUST_LV2_VISION_MULT) <= lv2_range
+    }
+
+    /// Effective sensor reach projected out of `exit_wh` when observing from `origin`
+    /// through `exit_wh`'s partner wormhole (50% distance reduction across the wormhole).
+    #[inline]
+    pub fn wormhole_vision_radius(
+        &self,
+        origin: Vec2,
+        exit_wh: &Wormhole,
+        range: f64,
+        vision_mult: f64,
+    ) -> f64 {
+        if range <= 0.0 {
+            return 0.0;
+        }
+        let Some(entry) = self.wormholes.get(exit_wh.partner_id as usize) else {
+            return 0.0;
+        };
+        if origin.dist_sq(entry.pos) >= range * range {
+            return 0.0;
+        }
+        let d_entry = self.dust_optical_distance(origin, entry.pos, vision_mult);
+        if d_entry >= range {
+            return 0.0;
+        }
+        (range - d_entry) * WORMHOLE_VISION_DISTANCE_FACTOR
+    }
+
+    /// Lv1 vision check including cross-wormhole scanning when `wormhole_vision` is active.
+    #[inline]
+    pub fn can_see_lv1_ex(
+        &self,
+        origin: Vec2,
+        target: Vec2,
+        lv1_range: f64,
+        wormhole_vision: bool,
+    ) -> bool {
+        if self.can_see_lv1(origin, target, lv1_range) {
+            return true;
+        }
+        if !wormhole_vision || self.wormholes.is_empty() {
+            return false;
+        }
+        for exit_wh in &self.wormholes {
+            let exit_r =
+                self.wormhole_vision_radius(origin, exit_wh, lv1_range, DUST_LV1_VISION_MULT);
+            if exit_r > 0.0 && self.can_see_lv1(exit_wh.pos, target, exit_r) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Lv2 vision check including cross-wormhole scanning when `wormhole_vision` is active.
+    #[inline]
+    pub fn can_see_lv2_ex(
+        &self,
+        origin: Vec2,
+        target: Vec2,
+        lv2_range: f64,
+        wormhole_vision: bool,
+    ) -> bool {
+        if self.can_see_lv2(origin, target, lv2_range) {
+            return true;
+        }
+        if !wormhole_vision || self.wormholes.is_empty() {
+            return false;
+        }
+        for exit_wh in &self.wormholes {
+            let exit_r =
+                self.wormhole_vision_radius(origin, exit_wh, lv2_range, DUST_LV2_VISION_MULT);
+            if exit_r > 0.0 && self.can_see_lv2(exit_wh.pos, target, exit_r) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Whether a point lies inside any cosmic dust cloud.

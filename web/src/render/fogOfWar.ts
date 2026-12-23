@@ -1,5 +1,5 @@
 import { makeGlow, TAU } from './art.ts';
-import type { DustCloud, PlanetView, PlayerView, StarView } from '../protocol.ts';
+import type { DustCloud, PlanetView, PlayerView, StarView, WormholeView } from '../protocol.ts';
 
 export type FogState = 'unexplored' | 'explored' | 'fov';
 
@@ -30,7 +30,68 @@ export interface MaskClipRect {
 export const DUST_LV1_MULT = 0.1;
 export const DUST_LV2_MULT = 0.4;
 export const DEFAULT_LV2_MULT = 2.2;
+export const WORMHOLE_VISION_FACTOR = 0.5;
 export const SYSTEM_REVEAL_GRACE = 160;
+
+export interface WormholeFovSource {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly radius: number;
+}
+
+/**
+ * Effective sensor radius projected out of `exitWh` when observing from `view.self_ship.pos`
+ * through `exitWh`'s partner wormhole (50% distance reduction, respecting cosmic dust).
+ */
+export function wormholeVisionRadius(
+  view: PlayerView,
+  exitWh: WormholeView,
+  range: number,
+  visionMult: number,
+): number {
+  const wormholes = view.wormholes;
+  if (range <= 0 || !wormholes || wormholes.length === 0) return 0;
+  const direct = wormholes[exitWh.partner_id];
+  const entry =
+    direct && direct.id === exitWh.partner_id
+      ? direct
+      : wormholes.find((w) => w.id === exitWh.partner_id);
+  if (!entry) return 0;
+  const ship = view.self_ship;
+  const dx = entry.pos.x - ship.pos.x;
+  const dy = entry.pos.y - ship.pos.y;
+  if (dx * dx + dy * dy >= range * range) return 0;
+  const dEntry = dustOpticalDistance(
+    ship.pos.x,
+    ship.pos.y,
+    entry.pos.x,
+    entry.pos.y,
+    visionMult,
+    view.dust_clouds ?? [],
+  );
+  if (dEntry >= range) return 0;
+  return (range - dEntry) * WORMHOLE_VISION_FACTOR;
+}
+
+export function collectWormholeFovSources(
+  view: PlayerView,
+  wormholeVision: boolean,
+): WormholeFovSource[] {
+  const ship = view.self_ship;
+  const wormholes = view.wormholes;
+  if (!wormholeVision || !ship.alive || ship.sensor_range <= 0 || !wormholes || wormholes.length === 0) {
+    return [];
+  }
+  const out: WormholeFovSource[] = [];
+  for (const wh of wormholes) {
+    const radius = wormholeVisionRadius(view, wh, ship.sensor_range, DUST_LV1_MULT);
+    if (radius > 1) {
+      out.push({ id: wh.id, x: wh.pos.x, y: wh.pos.y, radius });
+    }
+  }
+  return out;
+}
 
 const GRID_SIZE = 128;
 const MASK_SIZE = 512;
@@ -291,6 +352,7 @@ export function starSystemRevealRadius(
 export class FogMemory {
   private readonly grid = new Uint8Array(GRID_SIZE * GRID_SIZE);
   private readonly stampedStars = new Map<number, number>();
+  private readonly stampedWormholes = new Map<number, number>();
   private worldExtent = 5600 * WORLD_EXTENT_FACTOR;
   private initialized = false;
   private lastShipId = -1;
@@ -309,6 +371,7 @@ export class FogMemory {
   reset(mapHalf = 5600): void {
     this.grid.fill(0);
     this.stampedStars.clear();
+    this.stampedWormholes.clear();
     this.worldExtent = Math.max(1000, mapHalf * WORLD_EXTENT_FACTOR);
     this.initialized = false;
     this.lastShipId = -1;
@@ -454,7 +517,7 @@ export class FogMemory {
     return { reset: true, stamps: out };
   }
 
-  sync(view: PlayerView): FogSyncResult {
+  sync(view: PlayerView, wormholeVision = false): FogSyncResult {
     const ship = view.self_ship;
     const clouds = view.dust_clouds ?? [];
     const layoutKey = computeLayoutFingerprint(view);
@@ -517,6 +580,16 @@ export class FogMemory {
           this.lastStampRadius = lv1;
         }
       }
+
+      if (wormholeVision) {
+        for (const src of collectWormholeFovSources(view, true)) {
+          const prevR = this.stampedWormholes.get(src.id) ?? 0;
+          if (src.radius > prevR + 12) {
+            this.stampedWormholes.set(src.id, src.radius);
+            this.pushStamp(stamps, src.x, src.y, src.radius, clouds, DUST_LV1_MULT);
+          }
+        }
+      }
     }
 
     // Stamp each star system revealed by Lv2 vision (up to furthest orbiting planet + grace).
@@ -533,7 +606,7 @@ export class FogMemory {
     return this.grid[gy * GRID_SIZE + gx] !== 0;
   }
 
-  classifyPoint(wx: number, wy: number, view: PlayerView): FogState {
+  classifyPoint(wx: number, wy: number, view: PlayerView, wormholeVision = false): FogState {
     const ship = view.self_ship;
     const clouds = view.dust_clouds ?? [];
     if (ship.alive && ship.sensor_range > 0) {
@@ -544,6 +617,18 @@ export class FogMemory {
         dustOpticalDistance(ship.pos.x, ship.pos.y, wx, wy, DUST_LV1_MULT, clouds) <= ship.sensor_range
       ) {
         return 'fov';
+      }
+      if (wormholeVision) {
+        for (const src of collectWormholeFovSources(view, true)) {
+          const wdx = wx - src.x;
+          const wdy = wy - src.y;
+          if (
+            wdx * wdx + wdy * wdy <= src.radius * src.radius &&
+            dustOpticalDistance(src.x, src.y, wx, wy, DUST_LV1_MULT, clouds) <= src.radius
+          ) {
+            return 'fov';
+          }
+        }
       }
     }
     for (const star of view.stars) {
@@ -631,8 +716,8 @@ function createUnexploredHatchPattern(targetCtx: CanvasRenderingContext2D): Canv
 export interface FogOfWarRenderer {
   reset(): void;
   hydrate(view: PlayerView, stamps: readonly FogStamp[]): void;
-  sync(view: PlayerView): void;
-  classifyPoint(wx: number, wy: number, view: PlayerView): FogState;
+  sync(view: PlayerView, wormholeVision?: boolean): void;
+  classifyPoint(wx: number, wy: number, view: PlayerView, wormholeVision?: boolean): FogState;
   paintFovIllumination(
     ctx: CanvasRenderingContext2D,
     view: PlayerView,
@@ -641,6 +726,7 @@ export interface FogOfWarRenderer {
     zoom: number,
     width: number,
     height: number,
+    wormholeVision?: boolean,
   ): void;
   paintOverlay(
     ctx: CanvasRenderingContext2D,
@@ -650,6 +736,7 @@ export interface FogOfWarRenderer {
     zoom: number,
     width: number,
     height: number,
+    wormholeVision?: boolean,
   ): void;
   paintPerimeters(
     ctx: CanvasRenderingContext2D,
@@ -659,6 +746,7 @@ export interface FogOfWarRenderer {
     zoom: number,
     width: number,
     height: number,
+    wormholeVision?: boolean,
   ): void;
 }
 
@@ -698,6 +786,7 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
   let cachedShipX = NaN;
   let cachedShipY = NaN;
   let cachedShipR = NaN;
+  let cachedWormholeVision = false;
 
   // Cached Lv1 dust-attenuated visibility polygon for current ship position.
   let polyShipX = NaN;
@@ -808,9 +897,9 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     polyCloudCount = -1;
   }
 
-  function sync(view: PlayerView): void {
+  function sync(view: PlayerView, wormholeVision = false): void {
     const clouds = view.dust_clouds ?? [];
-    const res = memory.sync(view);
+    const res = memory.sync(view, wormholeVision);
     if (res.reset) {
       explored.ctx.clearRect(0, 0, MASK_SIZE, MASK_SIZE);
     }
@@ -831,8 +920,10 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     zoom: number,
     width: number,
     height: number,
+    wormholeVision = false,
   ): void {
     const ship = view.self_ship;
+    const clouds = view.dust_clouds ?? [];
     if (ship.alive && ship.sensor_range > 0) {
       const x = sx(ship.pos.x);
       const y = sy(ship.pos.y);
@@ -847,6 +938,25 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
           ctx.restore();
         } else {
           ctx.drawImage(shipFovGlow, x - r, y - r, r * 2, r * 2);
+        }
+      }
+
+      if (wormholeVision) {
+        for (const src of collectWormholeFovSources(view, true)) {
+          const wx = sx(src.x);
+          const wy = sy(src.y);
+          const wr = src.radius * zoom;
+          if (wx + wr < 0 || wx - wr > width || wy + wr < 0 || wy - wr > height || wr <= 1) continue;
+          const whPoly = computeVisibilityPolygon(src.x, src.y, src.radius, DUST_LV1_MULT, clouds, 96);
+          if (whPoly) {
+            ctx.save();
+            traceWorldPoly(ctx, whPoly, sx, sy);
+            ctx.clip();
+            ctx.drawImage(shipFovGlow, wx - wr, wy - wr, wr * 2, wr * 2);
+            ctx.restore();
+          } else {
+            ctx.drawImage(shipFovGlow, wx - wr, wy - wr, wr * 2, wr * 2);
+          }
         }
       }
     }
@@ -869,10 +979,12 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     zoom: number,
     width: number,
     height: number,
+    wormholeVision = false,
   ): void {
     const cx = width * 0.5;
     const cy = height * 0.5;
     const ship = view.self_ship;
+    const clouds = view.dust_clouds ?? [];
     const shipAlive = ship.alive && ship.sensor_range > 0;
     const shipSx = shipAlive ? cx + (ship.pos.x - cameraX) * zoom : 0;
     const shipSy = shipAlive ? cy + (ship.pos.y - cameraY) * zoom : 0;
@@ -880,6 +992,7 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     const sensorVisible = shipAlive && shipSx + shipSr >= 0 && shipSx - shipSr <= width &&
       shipSy + shipSr >= 0 && shipSy - shipSr <= height;
     const lv1Poly = sensorVisible ? ensureLv1Poly(view) : null;
+    const whSources = shipAlive && wormholeVision ? collectWormholeFovSources(view, true) : [];
 
     // Fast path: if there's no dust distortion AND entire viewport sits inside live Lv1 circle or pulsar.
     if (
@@ -933,6 +1046,7 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
       cachedCamY !== cameraY ||
       cachedZoom !== zoom ||
       cachedShipAlive !== shipAlive ||
+      cachedWormholeVision !== wormholeVision ||
       (shipAlive &&
         (cachedShipX !== ship.pos.x ||
           cachedShipY !== ship.pos.y ||
@@ -978,7 +1092,7 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
       fctx.fillStyle = 'rgba(5, 11, 22, 0.42)';
       fctx.fillRect(0, 0, width, height);
 
-      // 4. Carve live Lv1 FOV (dust-attenuated) + Rare Pulse Star exposure zones completely clear
+      // 4. Carve live Lv1 FOV (dust-attenuated) + cross-wormhole FOV + Rare Pulse Star exposure zones
       fctx.globalCompositeOperation = 'destination-out';
       if (sensorVisible) {
         if (lv1Poly) {
@@ -987,6 +1101,20 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
           fctx.fill();
         } else {
           carveSoftCircle(fctx, shipSx, shipSy, shipSr, width, height);
+        }
+      }
+      for (const src of whSources) {
+        const wx = sxLocal(src.x);
+        const wy = syLocal(src.y);
+        const wr = src.radius * zoom;
+        if (wx + wr < 0 || wx - wr > width || wy + wr < 0 || wy - wr > height || wr <= 1) continue;
+        const whPoly = computeVisibilityPolygon(src.x, src.y, src.radius, DUST_LV1_MULT, clouds, 96);
+        if (whPoly) {
+          fctx.fillStyle = '#ffffff';
+          traceWorldPoly(fctx, whPoly, sxLocal, syLocal);
+          fctx.fill();
+        } else {
+          carveSoftCircle(fctx, wx, wy, wr, width, height);
         }
       }
       for (const star of view.stars) {
@@ -1010,6 +1138,7 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
       cachedCamY = cameraY;
       cachedZoom = zoom;
       cachedShipAlive = shipAlive;
+      cachedWormholeVision = wormholeVision;
       cachedShipX = ship.pos.x;
       cachedShipY = ship.pos.y;
       cachedShipR = ship.sensor_range;
@@ -1026,8 +1155,10 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     zoom: number,
     width: number,
     height: number,
+    wormholeVision = false,
   ): void {
     const ship = view.self_ship;
+    const clouds = view.dust_clouds ?? [];
     let saved = false;
     const ensureSaved = () => {
       if (!saved) {
@@ -1064,6 +1195,37 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
         ctx.stroke();
         ctx.setLineDash([]);
       }
+
+      if (wormholeVision) {
+        for (const src of collectWormholeFovSources(view, true)) {
+          const wx = sx(src.x);
+          const wy = sy(src.y);
+          const wr = src.radius * zoom;
+          const wReach = wr + 6;
+          const whPoly =
+            wx + wReach >= 0 && wx - wReach <= width && wy + wReach >= 0 && wy - wReach <= height
+              ? computeVisibilityPolygon(src.x, src.y, src.radius, DUST_LV1_MULT, clouds, 96)
+              : null;
+          if (whPoly || circleIntersectsViewport(wx, wy, wr, width, height, 6)) {
+            ensureSaved();
+            ctx.strokeStyle = 'rgba(167, 139, 250, 0.16)';
+            ctx.lineWidth = 3.5;
+            if (whPoly) {
+              traceWorldPoly(ctx, whPoly, sx, sy);
+            } else {
+              ctx.beginPath();
+              ctx.arc(wx, wy, wr, 0, TAU);
+            }
+            ctx.stroke();
+
+            ctx.strokeStyle = 'rgba(134, 212, 250, 0.62)';
+            ctx.lineWidth = 1.25;
+            ctx.setLineDash([5, 5]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+        }
+      }
     }
 
     // Rare Pulse Star exposure perimeters (pierces fog of war & dust)
@@ -1094,7 +1256,8 @@ export function createFogOfWarRenderer(): FogOfWarRenderer {
     reset,
     hydrate,
     sync,
-    classifyPoint: (wx, wy, view) => memory.classifyPoint(wx, wy, view),
+    classifyPoint: (wx, wy, view, wormholeVision = false) =>
+      memory.classifyPoint(wx, wy, view, wormholeVision),
     paintFovIllumination,
     paintOverlay,
     paintPerimeters,

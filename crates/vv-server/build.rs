@@ -15,12 +15,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "tick", "time", "time_years", "years_per_second", "map_half_size", "match_state", "walls",
         "self_ship", "stars", "planets", "gates", "contacts", "mines", "tracers", "debris",
         "route_preview", "events", "civs", "blackholes", "special_projects", "dust_clouds",
+        "wormholes",
     ] {
         config.field_attribute(format!(".vv.ViewPatch.{field}"), skip_none);
     }
     for message in [
         "StarsPatch", "PlanetsPatch", "GatesPatch", "ContactsPatch", "MinesPatch", "TracersPatch",
         "DebrisPatch", "CivsPatch", "BlackholesPatch", "SpecialProjectsPatch", "DustCloudsPatch",
+        "WormholesPatch",
     ] {
         config.field_attribute(format!(".vv.{message}.order"), skip_none);
         for field in ["upserts", "removals"] {

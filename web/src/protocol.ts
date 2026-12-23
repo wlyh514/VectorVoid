@@ -61,7 +61,8 @@ export type TechId =
   | 'classical_mechanics'
   | 'field_theory'
   | 'statistical_mechanics'
-  | 'quantum_theory';
+  | 'quantum_theory'
+  | 'wormhole_stabilization';
 
 export type TechCategory = 'surveillance' | 'efficiency' | 'blueprints' | 'extraction' | 'theoretical_physics';
 
@@ -146,6 +147,7 @@ export interface TechSpec {
   readonly max_hp_bonus: number;
   readonly research_bonus: number;
   readonly unlocks_gate_activation: boolean;
+  readonly unlocks_wormhole_travel: boolean;
   readonly unlocks_blueprint: BlueprintId | null;
 }
 
@@ -192,7 +194,8 @@ export type RouteStop =
   | { readonly kind: 'orbit_planet'; readonly planet_id: number; readonly radius: number; readonly direction: -1 | 1 }
   | { readonly kind: 'dock_gate'; readonly gate_id: number }
   | { readonly kind: 'follow_ship'; readonly target_id: number; readonly stand_off: number }
-  | { readonly kind: 'loot_debris'; readonly debris_id: number };
+  | { readonly kind: 'loot_debris'; readonly debris_id: number }
+  | { readonly kind: 'enter_wormhole'; readonly wormhole_id: number };
 
 export type GateStatus =
   | { readonly state: 'dormant' }
@@ -256,6 +259,14 @@ export interface WarpGateView {
   readonly name: string;
   readonly pos: Vec2;
   readonly status: GateStatus | null;
+}
+
+export interface WormholeView {
+  readonly id: number;
+  readonly partner_id: number;
+  readonly name: string;
+  readonly pos: Vec2;
+  readonly radius: number;
 }
 
 export interface ResourceFlows {
@@ -459,6 +470,7 @@ export interface PlayerView {
   readonly stars: readonly StarView[];
   readonly planets: readonly PlanetView[];
   readonly gates: readonly WarpGateView[];
+  readonly wormholes: readonly WormholeView[];
   readonly contacts: readonly ContactShipView[];
   readonly mines: readonly MineView[];
   readonly blackholes: readonly MiniBlackholeView[];
@@ -548,4 +560,5 @@ export type ChartSelection =
   | { readonly kind: 'planet'; readonly planetId: number }
   | { readonly kind: 'gate'; readonly gateId: number }
   | { readonly kind: 'contact'; readonly shipId: number }
-  | { readonly kind: 'debris'; readonly debrisId: number };
+  | { readonly kind: 'debris'; readonly debrisId: number }
+  | { readonly kind: 'wormhole'; readonly wormholeId: number };

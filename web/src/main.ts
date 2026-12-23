@@ -207,6 +207,8 @@ function sameSelection(a: ChartSelection, b: ChartSelection): boolean {
       return a.shipId === (b as typeof a).shipId;
     case 'debris':
       return a.debrisId === (b as typeof a).debrisId;
+    case 'wormhole':
+      return a.wormholeId === (b as typeof a).wormholeId;
   }
 }
 
@@ -538,6 +540,11 @@ const panelCallbacks = {
   focusWorldPoint(x: number, y: number) {
     chart.focusWorldPoint(x, y);
     updateZoomButtons();
+  },
+  selectWormhole(wormholeId: number) {
+    selection = { kind: 'wormhole', wormholeId };
+    chartDirty = true;
+    if (latestView) refreshInspector(latestView);
   },
   setResourceFocus(focus: ResourceFocus) {
     resourceFocus = focus;
@@ -1761,6 +1768,21 @@ const chartGestures = bindChartPointerGestures(canvas, {
 // A touch hold also generates contextmenu on mobile. Dispatch orders only
 // from pointer events so that a single gesture never replaces its own queue.
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('dblclick', (e) => {
+  if (!latestView || abilityTargetMode !== 'none') return;
+  const hit = chart.hitTest(e.clientX, e.clientY, latestView);
+  if (hit.kind !== 'wormhole') return;
+  const wormholes = latestView.wormholes ?? [];
+  const wh = wormholes.find((item) => item.id === hit.wormholeId);
+  const partner = wh ? wormholes.find((item) => item.id === wh.partner_id) : undefined;
+  if (!partner) return;
+  chart.focusWorldPoint(partner.pos.x, partner.pos.y);
+  updateZoomButtons();
+  selection = { kind: 'wormhole', wormholeId: partner.id };
+  briefingOpen = false;
+  chartDirty = true;
+  refreshInspector(latestView);
+});
 canvas.addEventListener('pointerdown', (e) => {
   if (e.pointerType !== 'mouse' || e.button !== 2 || e.shiftKey) return;
   if (abilityTargetMode !== 'none') {
@@ -1799,6 +1821,15 @@ function issueChartOrder(x: number, y: number, append: boolean): void {
     stop = { kind: 'follow_ship', target_id: hit.shipId, stand_off: 360 };
   } else if (!append && hit.kind === 'debris') {
     stop = { kind: 'loot_debris', debris_id: hit.debrisId };
+  } else if (hit.kind === 'wormhole') {
+    const whIdx = catalog?.techs.findIndex((item) => item.id === 'wormhole_stabilization') ?? -1;
+    const stabilized = whIdx >= 0 && (latestView.self_ship.completed_tech_mask & (1 << whIdx)) !== 0;
+    if (stabilized) {
+      stop = { kind: 'enter_wormhole', wormhole_id: hit.wormholeId };
+    } else {
+      const point = chart.screenToWorld(x, y);
+      stop = { kind: 'waypoint', x: point.x, y: point.y };
+    }
   } else {
     const point = chart.screenToWorld(x, y);
     stop = { kind: 'waypoint', x: point.x, y: point.y };
@@ -1854,6 +1885,14 @@ function executePrimarySelectionOrder(): void {
         stops: [{ kind: 'follow_ship', target_id: sel.shipId, stand_off: 360 }],
       });
       break;
+    case 'wormhole': {
+      const whIdx = catalog?.techs.findIndex((item) => item.id === 'wormhole_stabilization') ?? -1;
+      const stabilized = whIdx >= 0 && (latestView.self_ship.completed_tech_mask & (1 << whIdx)) !== 0;
+      if (stabilized) {
+        sendCommand({ type: 'set_route', stops: [{ kind: 'enter_wormhole', wormhole_id: sel.wormholeId }] });
+      }
+      break;
+    }
   }
 }
 

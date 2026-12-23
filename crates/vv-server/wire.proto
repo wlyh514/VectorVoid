@@ -177,6 +177,7 @@ message PlayerView {
   repeated MiniBlackholeView blackholes = 19;
   repeated SpecialProjectView special_projects = 20;
   repeated DustCloud dust_clouds = 21;
+  repeated WormholeView wormholes = 22;
 }
 
 // Absent fields keep the client's baseline values. Presence can replace a field
@@ -203,6 +204,7 @@ message ViewPatch {
   BlackholesPatch blackholes = 19;
   SpecialProjectsPatch special_projects = 20;
   DustCloudsPatch dust_clouds = 21;
+  WormholesPatch wormholes = 22;
 }
 
 // If order is absent, preserve surviving IDs' order and append new upserts in
@@ -264,6 +266,11 @@ message SpecialProjectsPatch {
 }
 message DustCloudsPatch {
   repeated DustCloud upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+}
+message WormholesPatch {
+  repeated WormholeView upserts = 1;
   repeated uint32 removals = 2;
   Order order = 3;
 }
@@ -470,6 +477,7 @@ message RouteStop {
   message DockGate { uint32 gate_id = 1; }
   message FollowShip { uint32 target_id = 1; double stand_off = 2; }
   message LootDebris { uint32 debris_id = 1; }
+  message EnterWormhole { uint32 wormhole_id = 1; }
 
   oneof kind {
     Vec2 waypoint = 1;
@@ -478,6 +486,7 @@ message RouteStop {
     DockGate dock_gate = 4;
     FollowShip follow_ship = 5;
     LootDebris loot_debris = 6;
+    EnterWormhole enter_wormhole = 7;
   }
 }
 
@@ -523,6 +532,14 @@ message WarpGateView {
   string name = 2;
   Vec2 pos = 3;
   GateStatus status = 4;
+}
+
+message WormholeView {
+  uint32 id = 1;
+  uint32 partner_id = 2;
+  string name = 3;
+  Vec2 pos = 4;
+  double radius = 5;
 }
 
 message GateStatus {
@@ -783,6 +800,7 @@ message TechSpec {
   double research_bonus = 13;
   bool unlocks_gate_activation = 14;
   optional BlueprintId unlocks_blueprint = 15;
+  bool unlocks_wormhole_travel = 16;
 }
 
 enum BlueprintId {
@@ -825,6 +843,7 @@ enum TechId {
   TECH_ID_FIELD_THEORY = 17;
   TECH_ID_STATISTICAL_MECHANICS = 18;
   TECH_ID_QUANTUM_THEORY = 19;
+  TECH_ID_WORMHOLE_STABILIZATION = 20;
 }
 
 enum FacilityKind {

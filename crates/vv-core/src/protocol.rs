@@ -289,6 +289,15 @@ pub struct WarpGateView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WormholeView {
+    pub id: u16,
+    pub partner_id: u16,
+    pub name: String,
+    pub pos: Vec2,
+    pub radius: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OwnShipView {
     pub id: ShipId,
     pub name: String,
@@ -417,6 +426,7 @@ pub struct PlayerView {
     /// Includes all discovered (memoized) planets across the galaxy!
     pub planets: Vec<PlanetView>,
     pub gates: Vec<WarpGateView>,
+    pub wormholes: Vec<WormholeView>,
     pub contacts: Vec<ContactShipView>,
     pub mines: Vec<MineView>,
     pub blackholes: Vec<MiniBlackholeView>,

@@ -21,7 +21,7 @@ pub use math::Vec2;
 pub use physics::{default_planet_orbit, default_star_orbit, RoutePreview, SIM_DT};
 pub use protocol::{
     CivTraceView, Command, FogStampView, GameEvent, MatchConfig, MatchState, MiniBlackholeView,
-    PlayerView, SpecialProjectView, TracePointView, TraceSegmentView, ViewHistory,
+    PlayerView, SpecialProjectView, TracePointView, TraceSegmentView, ViewHistory, WormholeView,
 };
 pub use recording::{Playback, RecordedMatch, RecordingError};
 pub use ship::{
@@ -30,5 +30,5 @@ pub use ship::{
 };
 pub use world::{
     DeathWalls, DustCloud, DustLobe, GalaxyConfig, GateStatus, PlanetKind, ProjectHost,
-    SpecialProject, StarStyle,
+    SpecialProject, StarStyle, Wormhole,
 };

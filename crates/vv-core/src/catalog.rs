@@ -572,9 +572,10 @@ pub enum TechId {
     FieldTheory = 17,
     StatisticalMechanics = 18,
     QuantumTheory = 19,
+    WormholeStabilization = 20,
 }
 
-pub const TECH_COUNT: usize = 20;
+pub const TECH_COUNT: usize = 21;
 
 pub const ALL_TECHS: [TechId; TECH_COUNT] = [
     TechId::WidebandSensors,
@@ -597,6 +598,7 @@ pub const ALL_TECHS: [TechId; TECH_COUNT] = [
     TechId::FieldTheory,
     TechId::StatisticalMechanics,
     TechId::QuantumTheory,
+    TechId::WormholeStabilization,
 ];
 
 impl TechId {
@@ -642,6 +644,7 @@ pub struct TechSpec {
     pub max_hp_bonus: f64,
     pub research_bonus: f64,
     pub unlocks_gate_activation: bool,
+    pub unlocks_wormhole_travel: bool,
     pub unlocks_blueprint: Option<BlueprintId>,
 }
 
@@ -661,6 +664,7 @@ const fn theory(id: TechId, cost: f64, tier: u8, prereq_a: Option<TechId>) -> Te
         max_hp_bonus: 0.0,
         research_bonus: 0.01,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: None,
     }
 }
@@ -681,6 +685,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: None,
     },
     TechSpec {
@@ -698,6 +703,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: None,
     },
     TechSpec {
@@ -715,6 +721,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.20,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: Some(BlueprintId::QuantumObservatory),
     },
     TechSpec {
@@ -732,6 +739,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: None,
     },
     TechSpec {
@@ -749,6 +757,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: None,
     },
     TechSpec {
@@ -766,6 +775,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: Some(BlueprintId::BioArcology),
     },
     TechSpec {
@@ -783,6 +793,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: Some(BlueprintId::DeepVault),
     },
     TechSpec {
@@ -800,6 +811,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 80.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: Some(BlueprintId::RepairBay),
     },
     TechSpec {
@@ -817,6 +829,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: Some(BlueprintId::HeavyFabricator),
     },
     TechSpec {
@@ -834,6 +847,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: Some(BlueprintId::RailArtillery),
     },
     TechSpec {
@@ -851,6 +865,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: Some(BlueprintId::SwarmDrones),
     },
     TechSpec {
@@ -868,6 +883,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: Some(BlueprintId::MineLauncher),
     },
     TechSpec {
@@ -885,6 +901,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.12,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: None,
     },
     TechSpec {
@@ -902,6 +919,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: true,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: None,
     },
     TechSpec {
@@ -919,6 +937,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: Some(BlueprintId::PhaseTeleporter),
     },
     TechSpec {
@@ -936,12 +955,31 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         max_hp_bonus: 0.0,
         research_bonus: 0.0,
         unlocks_gate_activation: false,
+        unlocks_wormhole_travel: false,
         unlocks_blueprint: Some(BlueprintId::SingularityGenerator),
     },
     theory(TechId::ClassicalMechanics, 10.0, 1, None),
     theory(TechId::FieldTheory, 14.0, 2, Some(TechId::ClassicalMechanics)),
     theory(TechId::StatisticalMechanics, 14.0, 2, Some(TechId::ClassicalMechanics)),
     theory(TechId::QuantumTheory, 18.0, 3, Some(TechId::FieldTheory)),
+    TechSpec {
+        id: TechId::WormholeStabilization,
+        category: TechCategory::Efficiency,
+        cost: 48.0,
+        tier: 4,
+        prereq_a: Some(TechId::QuantumTheory),
+        prereq_b: None,
+        sensor_bonus: 0.0,
+        fuel_efficiency_bonus: 0.0,
+        solar_refuel_bonus: 0.0,
+        bio_efficiency_bonus: 0.0,
+        mining_bonus: 0.0,
+        max_hp_bonus: 0.0,
+        research_bonus: 0.0,
+        unlocks_gate_activation: false,
+        unlocks_wormhole_travel: true,
+        unlocks_blueprint: None,
+    },
 ];
 
 /// Which ship queue advances a special project.

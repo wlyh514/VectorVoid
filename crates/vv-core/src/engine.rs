@@ -18,7 +18,7 @@ use crate::physics::{
 use crate::protocol::{
     CivSummary, Command, ContactShipView, DebrisView, GameEvent, MatchConfig, MatchState,
     MineView, MiniBlackholeView, OwnShipView, PlanetView, PlayerView, SpecialProjectView, StarView,
-    WarpGateView,
+    WarpGateView, WormholeView,
 };
 use crate::ship::{
     AiPersonality, DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode, OrbitFollowLock,
@@ -209,6 +209,7 @@ impl GameWorld {
             &world.galaxy,
             &world.physics,
             &world.intels,
+            &world.techs,
         );
         world
     }
@@ -370,6 +371,7 @@ impl GameWorld {
             alive: true,
             extracted: false,
             death_reason: None,
+            wormhole_cooldown: 0.0,
         });
         self.hulls.push(ShipHull {
             hp: starting_max_hp,
@@ -931,6 +933,7 @@ impl GameWorld {
                 let fuel = self.economies[i].resources.fuel;
                 let fuel_eff = self.techs[i].fuel_efficiency_mult();
                 let solar_mult = self.techs[i].solar_refuel_mult();
+                let wormhole_stabilized = self.techs[i].has_wormhole_travel();
                 let targets = DynamicTargets {
                     ships: &self.physics_snapshot,
                     allow_follow_lock: !cyclic[i],
@@ -944,6 +947,7 @@ impl GameWorld {
                     fuel,
                     fuel_eff,
                     solar_mult,
+                    wormhole_stabilized,
                     &self.galaxy,
                     self.time,
                     dt,
@@ -1018,8 +1022,13 @@ impl GameWorld {
         self.step_combat_and_loot(dt);
 
         // 9. Record per-civilization fog sweeps and movement/visibility history.
-        self.history
-            .record_tick(self.tick, &self.galaxy, &self.physics, &self.intels);
+        self.history.record_tick(
+            self.tick,
+            &self.galaxy,
+            &self.physics,
+            &self.intels,
+            &self.techs,
+        );
     }
 
     fn run_ai_decisions(&mut self) {
@@ -1035,9 +1044,10 @@ impl GameWorld {
             self.visible_bh_buf.clear();
             let pos = self.physics[i].pos;
             let sensor = self.intels[i].sensor_range;
+            let wh_vis = self.techs[i].has_wormhole_vision();
             for bh in &self.blackholes {
                 if bh.owner == i as ShipId
-                    || self.galaxy.can_see_lv1(pos, bh.pos, sensor)
+                    || self.galaxy.can_see_lv1_ex(pos, bh.pos, sensor, wh_vis)
                     || self.galaxy.is_pulsar_exposed(bh.pos)
                 {
                     self.visible_bh_buf.push(*bh);
@@ -1728,17 +1738,18 @@ impl GameWorld {
                 continue;
             }
             let pos = self.physics[i].pos;
+            let wh_vis = self.techs[i].has_wormhole_vision();
 
             // Lv2 vision reveals entire star systems (star + orbiting planets) once detected,
-            // respecting cosmic dust clouds. Pulsars remain unaffected by vision rules.
+            // respecting cosmic dust clouds and cross-wormhole scanning. Pulsars remain unaffected.
             for star in &self.galaxy.stars {
                 let sid = star.id as usize;
-                let mut system_in_lv2 =
-                    star.is_pulsar || self.galaxy.can_see_lv2(pos, star.pos, sensor_lv2);
+                let mut system_in_lv2 = star.is_pulsar
+                    || self.galaxy.can_see_lv2_ex(pos, star.pos, sensor_lv2, wh_vis);
                 if !system_in_lv2 && !self.intels[i].discovered_stars[sid] {
                     for planet in self.galaxy.star_planets(star.id) {
                         let p_pos = planet.position_at(star.pos, self.time);
-                        if self.galaxy.can_see_lv2(pos, p_pos, sensor_lv2) {
+                        if self.galaxy.can_see_lv2_ex(pos, p_pos, sensor_lv2, wh_vis) {
                             system_in_lv2 = true;
                             break;
                         }
@@ -1752,7 +1763,7 @@ impl GameWorld {
                 }
             }
 
-            // Track Lv1-visible enemy ship positions (respecting cosmic dust + pulsar exposure).
+            // Track Lv1-visible enemy ship positions (respecting cosmic dust, wormhole vision, + pulsar exposure).
             if self.intels[i].last_seen_ships.len() < ship_count {
                 self.intels[i].last_seen_ships.resize(ship_count, None);
             }
@@ -1765,7 +1776,7 @@ impl GameWorld {
                     continue;
                 }
                 let other_pos = self.physics[j].pos;
-                if self.galaxy.can_see_lv1(pos, other_pos, sensor)
+                if self.galaxy.can_see_lv1_ex(pos, other_pos, sensor, wh_vis)
                     || self.galaxy.is_pulsar_exposed(other_pos)
                 {
                     self.intels[i].last_seen_ships[j] = Some(other_pos);
@@ -1797,6 +1808,7 @@ impl GameWorld {
 
             let pos = self.physics[i].pos;
             let sensor = self.intels[i].sensor_range;
+            let wh_vis = self.techs[i].has_wormhole_vision();
 
             // Validate current target; if none and auto_engage is on, pick nearest Lv1-visible ship in weapon range.
             let mut target_id = self.combats[i].target_ship.filter(|&tid| {
@@ -1804,7 +1816,7 @@ impl GameWorld {
                 t < ship_count
                     && self.physics[t].alive
                     && !self.physics[t].extracted
-                    && (self.galaxy.can_see_lv1(pos, self.physics[t].pos, sensor)
+                    && (self.galaxy.can_see_lv1_ex(pos, self.physics[t].pos, sensor, wh_vis)
                         || self.galaxy.is_pulsar_exposed(self.physics[t].pos))
             });
 
@@ -1816,7 +1828,7 @@ impl GameWorld {
                     }
                     let d2 = pos.dist_sq(self.physics[j].pos);
                     if d2 <= 1250.0 * 1250.0
-                        && (self.galaxy.can_see_lv1(pos, self.physics[j].pos, sensor)
+                        && (self.galaxy.can_see_lv1_ex(pos, self.physics[j].pos, sensor, wh_vis)
                             || self.galaxy.is_pulsar_exposed(self.physics[j].pos))
                     {
                         if best.map(|(_, bd)| d2 < bd).unwrap_or(true) {
@@ -2233,9 +2245,10 @@ impl GameWorld {
         let intel = &self.intels[idx];
 
         let sensor_lv1 = intel.sensor_range;
+        let wh_vis = tech.has_wormhole_vision();
         let is_visible = |p: Vec2| -> bool {
             full_map
-                || self.galaxy.can_see_lv1(phys.pos, p, sensor_lv1)
+                || self.galaxy.can_see_lv1_ex(phys.pos, p, sensor_lv1, wh_vis)
                 || self.galaxy.is_pulsar_exposed(p)
         };
 
@@ -2318,7 +2331,21 @@ impl GameWorld {
             })
             .collect();
 
-        // Enemy ships: ONLY visible inside Lv1 vision (attenuated by dust) or exposed by a Pulsar!
+        // Wormholes: locations & pairings are always visible to all civs, just like stars.
+        let wormholes: Vec<WormholeView> = self
+            .galaxy
+            .wormholes
+            .iter()
+            .map(|w| WormholeView {
+                id: w.id,
+                partner_id: w.partner_id,
+                name: w.name.clone(),
+                pos: w.pos,
+                radius: w.radius,
+            })
+            .collect();
+
+        // Enemy ships: ONLY visible inside Lv1 vision (attenuated by dust, or across wormholes) or exposed by a Pulsar!
         let mut contacts = Vec::new();
         for j in 0..self.metas.len() {
             if j == idx || !self.physics[j].alive || self.physics[j].extracted {
@@ -2326,7 +2353,10 @@ impl GameWorld {
             }
             let op = &self.physics[j];
             let pulsar_exposed = self.galaxy.is_pulsar_exposed(op.pos);
-            if full_map || self.galaxy.can_see_lv1(phys.pos, op.pos, sensor_lv1) || pulsar_exposed {
+            if full_map
+                || self.galaxy.can_see_lv1_ex(phys.pos, op.pos, sensor_lv1, wh_vis)
+                || pulsar_exposed
+            {
                 contacts.push(ContactShipView {
                     id: self.metas[j].id,
                     name: self.metas[j].name.clone(),
@@ -2478,6 +2508,7 @@ impl GameWorld {
                 econ.caps.fuel,
                 tech.fuel_efficiency_mult(),
                 tech.solar_refuel_mult(),
+                tech.has_wormhole_travel(),
                 &self.galaxy,
                 self.time,
                 Some(&dyn_targets),
@@ -2557,6 +2588,7 @@ impl GameWorld {
             stars,
             planets,
             gates,
+            wormholes,
             contacts,
             mines,
             blackholes,
@@ -3950,5 +3982,369 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn wormholes_generate_in_well_separated_pairs_and_are_public() {
+        let w = GameWorld::new(MatchConfig {
+            ai_count: 3,
+            ..MatchConfig::default()
+        });
+        let whs = &w.galaxy.wormholes;
+        assert!(
+            (4..=6).contains(&whs.len()) && whs.len() % 2 == 0,
+            "expected 2-3 paired wormholes (4-6 endpoints), got {}",
+            whs.len()
+        );
+        // Even on maximum-size galaxies, wormholes stay capped at 2-3 pairs.
+        let large = GameWorld::new(MatchConfig {
+            map_half_size: crate::world::MAX_MAP_HALF_SIZE,
+            ai_count: 4,
+            ..MatchConfig::default()
+        });
+        assert!(
+            (4..=6).contains(&large.galaxy.wormholes.len()) && large.galaxy.wormholes.len() % 2 == 0,
+            "large galaxy should also have 2-3 wormhole pairs, got {}",
+            large.galaxy.wormholes.len()
+        );
+        let min_pair = w.galaxy.map_half_size * 0.72 * 0.75;
+        let min_other = (w.galaxy.map_half_size * 0.28).clamp(1050.0, 3200.0) * 0.70;
+        for (i, wh) in whs.iter().enumerate() {
+            assert_eq!(wh.id as usize, i);
+            let partner = &whs[wh.partner_id as usize];
+            assert_eq!(partner.partner_id, wh.id, "wormhole pairing must be symmetric");
+            assert_ne!(wh.id, wh.partner_id);
+            let pair_dist = wh.pos.dist(partner.pos);
+            assert!(
+                pair_dist >= min_pair,
+                "wormhole pair {} <-> {} too close: {:.0} km < {:.0} km",
+                wh.name,
+                partner.name,
+                pair_dist,
+                min_pair
+            );
+            for other in whs {
+                if other.id != wh.id {
+                    assert!(
+                        wh.pos.dist(other.pos) >= min_other,
+                        "wormholes {} and {} too close: {:.0} km",
+                        wh.name,
+                        other.name,
+                        wh.pos.dist(other.pos)
+                    );
+                }
+            }
+            for star in &w.galaxy.stars {
+                assert!(
+                    wh.pos.dist(star.pos) >= star.radius + 300.0,
+                    "wormhole {} too close to star {}",
+                    wh.name,
+                    star.name
+                );
+            }
+        }
+        // Locations must be visible to all civilizations, just like stars.
+        for civ_id in 0..w.metas.len() as ShipId {
+            let view = w.build_player_view(civ_id);
+            assert_eq!(view.wormholes.len(), whs.len());
+        }
+    }
+
+    #[test]
+    fn wormhole_traversal_requires_stabilization_and_preserves_velocity() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            pulsar_count: 0,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        w.galaxy.stars.clear();
+        w.galaxy.planets.clear();
+        w.galaxy.special_projects.clear();
+        w.galaxy.dust_clouds.clear();
+        w.metas[1].is_human = true;
+        w.metas[1].personality = None;
+        w.apply_command(1, Command::ClearRoute);
+        w.galaxy.star_grid = crate::world::StarSpatialGrid::build(&[], w.galaxy.map_half_size);
+        w.galaxy.wormholes = vec![
+            crate::world::Wormhole {
+                id: 0,
+                partner_id: 1,
+                name: "WH-1A".to_string(),
+                pos: Vec2::new(-2500.0, 0.0),
+                radius: crate::world::WORMHOLE_RADIUS,
+            },
+            crate::world::Wormhole {
+                id: 1,
+                partner_id: 0,
+                name: "WH-1B".to_string(),
+                pos: Vec2::new(2500.0, 1200.0),
+                radius: crate::world::WORMHOLE_RADIUS,
+            },
+        ];
+
+        w.techs[0].completed_mask &= !TechId::WormholeStabilization.bit();
+        w.apply_command(0, Command::ClearRoute);
+        let init_vel = Vec2::new(110.0, 25.0);
+        w.physics[0].pos = Vec2::new(-2620.0, -25.0);
+        w.physics[0].vel = init_vel;
+
+        // Without stabilization tech, ship flies straight past WH-1A without teleporting.
+        w.step_ticks(120);
+        assert!(
+            w.physics[0].pos.x < -2000.0,
+            "ship without WormholeStabilization must not traverse wormhole (pos={:?})",
+            w.physics[0].pos
+        );
+
+        // Unlock WormholeStabilization and fly into WH-1A with exact velocity.
+        w.techs[0].completed_mask |= TechId::WormholeStabilization.bit();
+        w.physics[0].pos = Vec2::new(-2610.0, -15.0);
+        w.physics[0].vel = init_vel;
+        w.physics[0].wormhole_cooldown = 0.0;
+        w.step_ticks(90);
+
+        // Ship must emerge near WH-1B (2500, 1200) preserving exact velocity vector!
+        assert!(
+            w.physics[0].pos.dist(Vec2::new(2500.0, 1200.0)) < 350.0,
+            "stabilized ship must emerge near partner wormhole, got {:?}",
+            w.physics[0].pos
+        );
+        assert!(
+            (w.physics[0].vel - init_vel).len() < 1e-6,
+            "velocity must be preserved across wormhole transit: expected {:?}, got {:?}",
+            init_vel,
+            w.physics[0].vel
+        );
+    }
+
+    #[test]
+    fn wormhole_vision_requires_stabilization_and_deep_scan_with_half_distance() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            pulsar_count: 0,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        w.metas[1].is_human = true;
+        w.metas[1].personality = None;
+        w.apply_command(0, Command::ClearRoute);
+        w.apply_command(1, Command::ClearRoute);
+        w.galaxy.stars.clear();
+        w.galaxy.planets.clear();
+        w.galaxy.special_projects.clear();
+        w.galaxy.dust_clouds.clear();
+        w.metas[1].is_human = true;
+        w.metas[1].personality = None;
+        w.apply_command(1, Command::ClearRoute);
+        w.galaxy.star_grid = crate::world::StarSpatialGrid::build(&[], w.galaxy.map_half_size);
+        w.galaxy.wormholes = vec![
+            crate::world::Wormhole {
+                id: 0,
+                partner_id: 1,
+                name: "WH-1A".to_string(),
+                pos: Vec2::new(-3000.0, 0.0),
+                radius: crate::world::WORMHOLE_RADIUS,
+            },
+            crate::world::Wormhole {
+                id: 1,
+                partner_id: 0,
+                name: "WH-1B".to_string(),
+                pos: Vec2::new(3000.0, 0.0),
+                radius: crate::world::WORMHOLE_RADIUS,
+            },
+        ];
+
+        w.physics[0].pos = Vec2::new(-3400.0, 0.0);
+        w.physics[0].vel = Vec2::ZERO;
+        w.physics[1].vel = Vec2::ZERO;
+
+        // Only WormholeStabilization (no DeepScanArray) -> NO vision across wormhole!
+        w.techs[0].completed_mask = TechId::WormholeStabilization.bit();
+        w.update_intel();
+        w.physics[1].pos = Vec2::new(3100.0, 0.0);
+        assert!(
+            w.build_player_view(0).contacts.is_empty(),
+            "WormholeStabilization alone must not grant cross-wormhole vision"
+        );
+
+        // Only DeepScanArray (no WormholeStabilization) -> NO vision across wormhole!
+        w.techs[0].completed_mask = TechId::DeepScanArray.bit();
+        w.update_intel();
+        assert!(
+            w.build_player_view(0).contacts.is_empty(),
+            "DeepScanArray alone must not grant cross-wormhole vision"
+        );
+
+        // Both WormholeStabilization + DeepScanArray -> sensor_range = 1250 + 950 = 2200 km.
+        // Distance to WH-1A is 400 km -> remaining = 1800 km -> 50% reduction = 900 km out of WH-1B!
+        w.techs[0].completed_mask =
+            TechId::WormholeStabilization.bit() | TechId::DeepScanArray.bit();
+        w.update_intel();
+        assert!((w.intels[0].sensor_range - 2200.0).abs() < 1e-6);
+
+        // Inside 900 km of WH-1B (at 850 km): MUST be visible!
+        w.physics[1].pos = Vec2::new(3850.0, 0.0);
+        assert_eq!(
+            w.build_player_view(0).contacts.len(),
+            1,
+            "ship within 50% reduced cross-wormhole range (850 <= 900 km) must be visible"
+        );
+
+        // Outside 900 km of WH-1B (at 950 km): MUST NOT be visible!
+        w.physics[1].pos = Vec2::new(3950.0, 0.0);
+        assert!(
+            w.build_player_view(0).contacts.is_empty(),
+            "ship beyond 50% reduced cross-wormhole range (950 > 900 km) must stay hidden"
+        );
+    }
+
+    #[test]
+    fn autopilot_uses_wormhole_shortcut_only_when_stabilized() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            pulsar_count: 0,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        w.galaxy.stars.clear();
+        w.galaxy.planets.clear();
+        w.galaxy.special_projects.clear();
+        w.galaxy.dust_clouds.clear();
+        w.metas[1].is_human = true;
+        w.metas[1].personality = None;
+        w.apply_command(1, Command::ClearRoute);
+        w.galaxy.star_grid = crate::world::StarSpatialGrid::build(&[], w.galaxy.map_half_size);
+        w.galaxy.wormholes = vec![
+            crate::world::Wormhole {
+                id: 0,
+                partner_id: 1,
+                name: "WH-1A".to_string(),
+                pos: Vec2::new(-3000.0, -450.0),
+                radius: crate::world::WORMHOLE_RADIUS,
+            },
+            crate::world::Wormhole {
+                id: 1,
+                partner_id: 0,
+                name: "WH-1B".to_string(),
+                pos: Vec2::new(2850.0, 0.0),
+                radius: crate::world::WORMHOLE_RADIUS,
+            },
+        ];
+
+        // 1. Without stabilization: autopilot flies directly along +X (not toward WH-1A at -Y).
+        w.techs[0].completed_mask = 0;
+        w.physics[0].pos = Vec2::new(-3000.0, 0.0);
+        w.physics[0].vel = Vec2::ZERO;
+        w.economies[0].resources.fuel = 120.0;
+        w.apply_command(
+            0,
+            Command::SetRoute {
+                stops: vec![RouteStop::Waypoint { x: 3000.0, y: 0.0 }],
+            },
+        );
+        w.step_ticks(120);
+        assert!(
+            w.physics[0].pos.x > -2950.0 && w.physics[0].pos.y.abs() < 10.0,
+            "without stabilization autopilot should fly directly toward destination, got {:?}",
+            w.physics[0].pos
+        );
+
+        // 2. With stabilization: autopilot steers into WH-1A, traverses to WH-1B, and reaches (3000, 0) fast!
+        w.techs[0].completed_mask = TechId::WormholeStabilization.bit();
+        w.physics[0].pos = Vec2::new(-3000.0, 0.0);
+        w.physics[0].vel = Vec2::ZERO;
+        w.physics[0].wormhole_cooldown = 0.0;
+        w.economies[0].resources.fuel = 120.0;
+        w.apply_command(
+            0,
+            Command::SetRoute {
+                stops: vec![RouteStop::Waypoint { x: 3000.0, y: 0.0 }],
+            },
+        );
+        // At 104 km/s, direct 6000 km would take > 58 seconds (> 3480 ticks); via WH it takes < 15 seconds (900 ticks)!
+        w.step_ticks(900);
+        assert!(
+            w.physics[0].pos.x > 2500.0,
+            "stabilized autopilot must traverse wormhole to reach distant destination fast, got {:?}",
+            w.physics[0].pos
+        );
+    }
+
+    #[test]
+    fn ai_civs_strategically_use_wormholes_for_wall_escape_and_cross_map_extraction() {
+        // 1. Stabilized AI trapped near closing Death Wall escapes through nearby wormhole into safe center.
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 2,
+            pulsar_count: 0,
+            wall_close_speed: 10.0,
+            ..MatchConfig::default()
+        });
+        w.galaxy.stars.clear();
+        w.galaxy.planets.clear();
+        w.galaxy.special_projects.clear();
+        w.galaxy.dust_clouds.clear();
+        w.galaxy.star_grid = crate::world::StarSpatialGrid::build(&[], w.galaxy.map_half_size);
+        w.galaxy.wormholes = vec![
+            crate::world::Wormhole {
+                id: 0,
+                partner_id: 1,
+                name: "WH-1A".to_string(),
+                pos: Vec2::new(-3300.0, 0.0),
+                radius: crate::world::WORMHOLE_RADIUS,
+            },
+            crate::world::Wormhole {
+                id: 1,
+                partner_id: 0,
+                name: "WH-1B".to_string(),
+                pos: Vec2::new(200.0, 0.0),
+                radius: crate::world::WORMHOLE_RADIUS,
+            },
+        ];
+        w.galaxy.walls.min_x = -3450.0;
+        w.galaxy.walls.max_x = 3450.0;
+        w.galaxy.walls.min_y = -3450.0;
+        w.galaxy.walls.max_y = 3450.0;
+        w.galaxy.walls.active = true;
+        w.time = 30.0;
+
+        // Place AI 1 (Nomad) right near the closing left wall with WormholeStabilization unlocked.
+        w.metas[1].personality = Some(AiPersonality::Nomad);
+        w.techs[1].completed_mask = TechId::WormholeStabilization.bit();
+        w.physics[1].pos = Vec2::new(-3380.0, 0.0);
+        w.physics[1].vel = Vec2::ZERO;
+        w.economies[1].resources.fuel = 100.0;
+        w.economies[1].resources.biomass = 80.0;
+
+        w.step_ticks(300);
+        assert!(
+            w.physics[1].pos.x > -500.0,
+            "AI near closing death wall must escape through nearby wormhole into safe interior, got {:?}",
+            w.physics[1].pos
+        );
+
+        // 2. AI with WormholeStabilization + DeepScanArray spots an open Warp Gate across a wormhole
+        //    and takes the wormhole shortcut to extract!
+        w.galaxy.walls.active = false;
+        w.galaxy.gates[0].pos = Vec2::new(400.0, 0.0);
+        w.galaxy.gates[0].status = GateStatus::Active {
+            closes_at_tick: w.tick + 3000,
+        };
+        w.metas[2].personality = Some(AiPersonality::Opportunist);
+        w.techs[2].completed_mask =
+            TechId::WormholeStabilization.bit() | TechId::DeepScanArray.bit();
+        w.physics[2].pos = Vec2::new(-3550.0, 0.0);
+        w.physics[2].vel = Vec2::ZERO;
+        w.physics[2].wormhole_cooldown = 0.0;
+        w.economies[2].resources.fuel = 110.0;
+        w.economies[2].resources.biomass = 80.0;
+        w.update_intel();
+
+        // Direct flight from -3550 to +400 is 3950 km (~40+ s / 2400+ ticks); via wormhole it's < 500 km (~10 s)!
+        w.step_ticks(720);
+        assert!(
+            w.physics[2].extracted,
+            "AI with WormholeStabilization + DeepScanArray must spot & rush an open gate across a wormhole"
+        );
     }
 }

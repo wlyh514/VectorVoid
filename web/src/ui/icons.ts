@@ -293,6 +293,8 @@ export function routeStopIconName(kind: RouteStop['kind']): TablerIconName {
       return 'target';
     case 'loot_debris':
       return 'package';
+    case 'enter_wormhole':
+      return 'sparkles';
   }
 }
 

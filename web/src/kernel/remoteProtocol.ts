@@ -58,6 +58,7 @@ const tech = enumCodec<Domain.TechId, Wire.TechId>({
   field_theory: Wire.TechId.FIELD_THEORY,
   statistical_mechanics: Wire.TechId.STATISTICAL_MECHANICS,
   quantum_theory: Wire.TechId.QUANTUM_THEORY,
+  wormhole_stabilization: Wire.TechId.WORMHOLE_STABILIZATION,
 });
 const facilityKind = enumCodec<Domain.FacilityKind, Wire.FacilityKind>({
   residential: Wire.FacilityKind.RESIDENTIAL,
@@ -204,6 +205,7 @@ function fromTech(t: Wire.TechSpec): Domain.TechSpec {
     fuel_efficiency_bonus: t.fuelEfficiencyBonus, solar_refuel_bonus: t.solarRefuelBonus,
     bio_efficiency_bonus: t.bioEfficiencyBonus, mining_bonus: t.miningBonus, max_hp_bonus: t.maxHpBonus,
     research_bonus: t.researchBonus, unlocks_gate_activation: t.unlocksGateActivation,
+    unlocks_wormhole_travel: t.unlocksWormholeTravel,
     unlocks_blueprint: blueprint.optional(t.unlocksBlueprint),
   };
 }
@@ -249,6 +251,7 @@ function fromRouteStop({ kind }: Wire.RouteStop): Domain.RouteStop {
     case 'dockGate': return { kind: 'dock_gate', gate_id: kind.value.gateId };
     case 'followShip': return { kind: 'follow_ship', target_id: kind.value.targetId, stand_off: kind.value.standOff };
     case 'lootDebris': return { kind: 'loot_debris', debris_id: kind.value.debrisId };
+    case 'enterWormhole': return { kind: 'enter_wormhole', wormhole_id: kind.value.wormholeId };
     default: throw new Error('Missing or unsupported route stop kind');
   }
 }
@@ -408,6 +411,16 @@ function fromGate(g: Wire.WarpGateView): Domain.WarpGateView {
   return { id: g.id, name: g.name, pos: fromVec(required(g.pos, 'gate position')), status: g.status ? fromGateStatus(g.status) : null };
 }
 
+function fromWormhole(w: Wire.WormholeView): Domain.WormholeView {
+  return {
+    id: w.id,
+    partner_id: w.partnerId,
+    name: w.name,
+    pos: fromVec(required(w.pos, 'wormhole position')),
+    radius: w.radius,
+  };
+}
+
 function fromContact(c: Wire.ContactShipView): Domain.ContactShipView {
   return {
     id: c.id, name: c.name, color: c.color,
@@ -503,6 +516,7 @@ export function fromPlayerView(v: Wire.PlayerView): Domain.PlayerView {
     map_half_size: v.mapHalfSize, match_state: fromMatchState(required(v.matchState, 'match state')),
     walls: fromWalls(required(v.walls, 'death walls')), self_ship: fromOwnShip(required(v.selfShip, 'own ship')),
     stars: v.stars.map(fromStar), planets: v.planets.map(fromPlanet), gates: v.gates.map(fromGate),
+    wormholes: v.wormholes.map(fromWormhole),
     contacts: v.contacts.map(fromContact), mines: v.mines.map(fromMine), blackholes: v.blackholes.map(fromBlackhole),
     tracers: v.tracers.map(fromTracer), debris: v.debris.map(fromDebris),
     special_projects: v.specialProjects.map(fromSpecialProject),
@@ -546,7 +560,9 @@ export function applyViewPatch(v: Domain.PlayerView, p: Wire.ViewPatch): Domain.
     map_half_size: p.mapHalfSize ?? v.map_half_size, match_state: p.matchState ? fromMatchState(p.matchState) : v.match_state,
     walls: p.walls ? fromWalls(p.walls) : v.walls, self_ship: p.selfShip ? applyOwnShip(v.self_ship, p.selfShip) : v.self_ship,
     stars: applyEntities(v.stars, p.stars, fromStar), planets: applyEntities(v.planets, p.planets, fromPlanet, applyPlanet),
-    gates: applyEntities(v.gates, p.gates, fromGate), contacts: applyEntities(v.contacts, p.contacts, fromContact, applyContact),
+    gates: applyEntities(v.gates, p.gates, fromGate),
+    wormholes: applyEntities(v.wormholes, p.wormholes, fromWormhole),
+    contacts: applyEntities(v.contacts, p.contacts, fromContact, applyContact),
     mines: applyEntities(v.mines, p.mines, fromMine),
     blackholes: applyEntities(v.blackholes, p.blackholes, fromBlackhole),
     tracers: applyEntities(v.tracers, p.tracers, fromTracer),
@@ -568,6 +584,7 @@ function toRouteStop(stop: Domain.RouteStop): MessageInitShape<typeof Wire.Route
     case 'dock_gate': return { kind: { case: 'dockGate', value: { gateId: stop.gate_id } } };
     case 'follow_ship': return { kind: { case: 'followShip', value: { targetId: stop.target_id, standOff: stop.stand_off } } };
     case 'loot_debris': return { kind: { case: 'lootDebris', value: { debrisId: stop.debris_id } } };
+    case 'enter_wormhole': return { kind: { case: 'enterWormhole', value: { wormholeId: stop.wormhole_id } } };
   }
 }
 

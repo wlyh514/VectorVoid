@@ -43,7 +43,7 @@ function withInputBytes<T>(
 }
 
 async function instantiateWasm(url: string): Promise<VvWasmExports> {
-  const response = await fetch(url);
+  const response = await fetch(url, { cache: 'no-cache' });
   if (!response.ok) {
     throw new Error(`Failed to fetch WASM kernel (${response.status})`);
   }

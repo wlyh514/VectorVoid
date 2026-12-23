@@ -345,6 +345,9 @@ fn valid_command(world: &GameWorld, command: &Command) -> bool {
         RouteStop::FollowShip { target_id, stand_off } => ship(target_id) && number(stand_off),
         // Dynamic debris IDs may legitimately refer to a field that has since been salvaged.
         RouteStop::LootDebris { .. } => true,
+        RouteStop::EnterWormhole { wormhole_id } => {
+            (wormhole_id as usize) < world.galaxy.wormholes.len()
+        }
     };
     match command {
         Command::SetRoute { stops } => stops.len() <= MAX_COMMAND_ITEMS && stops.iter().all(valid_stop),

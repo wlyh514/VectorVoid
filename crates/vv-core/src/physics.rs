@@ -42,6 +42,147 @@ const FOLLOW_POS_TOL: f64 = 42.0;
 const FOLLOW_VEL_TOL: f64 = 18.0;
 const FOLLOW_BASE_FUEL_RATE: f64 = 0.14;
 
+const WORMHOLE_COOLDOWN_SEC: f64 = 1.5;
+/// Small overhead for steering into/out of a wormhole so autopilot only detours
+/// when a wormhole gives a real shortcut and never oscillates near a mouth.
+const WORMHOLE_DETOUR_OVERHEAD: f64 = 240.0;
+const MAX_WORMHOLES: usize = 24;
+
+/// Shortest travel distance from `origin` to `dest`, considering 1-hop and multi-hop
+/// wormhole travel when `wormhole_stabilized` is true. Returns `(cost, first_entry_wormhole_id)`.
+pub fn shortest_path_with_wormholes(
+    origin: Vec2,
+    dest: Vec2,
+    galaxy: &Galaxy,
+    wormhole_stabilized: bool,
+) -> (f64, Option<u16>) {
+    let direct = origin.dist(dest);
+    if !wormhole_stabilized || galaxy.wormholes.is_empty() {
+        return (direct, None);
+    }
+    let count = galaxy.wormholes.len().min(MAX_WORMHOLES);
+    let origin_outside = galaxy.walls.active && galaxy.walls.is_outside(origin);
+    let mut usable = [false; MAX_WORMHOLES];
+    let mut any_usable = false;
+    for i in 0..count {
+        let wh = &galaxy.wormholes[i];
+        let Some(partner) = galaxy.wormholes.get(wh.partner_id as usize) else {
+            continue;
+        };
+        let entry_safe = !galaxy.walls.active || origin_outside || !galaxy.walls.is_outside(wh.pos);
+        let exit_safe = !galaxy.walls.active || !galaxy.walls.is_outside(partner.pos);
+        if entry_safe && exit_safe {
+            usable[i] = true;
+            any_usable = true;
+        }
+    }
+    if !any_usable {
+        return (direct, None);
+    }
+
+    let mut best_cost = [f64::INFINITY; MAX_WORMHOLES];
+    let mut first_entry = [u16::MAX; MAX_WORMHOLES];
+    let mut visited = [false; MAX_WORMHOLES];
+
+    for e in 0..count {
+        if !usable[e] {
+            continue;
+        }
+        let exit_idx = galaxy.wormholes[e].partner_id as usize;
+        if exit_idx >= count {
+            continue;
+        }
+        let c = origin.dist(galaxy.wormholes[e].pos) + WORMHOLE_DETOUR_OVERHEAD;
+        if c < best_cost[exit_idx] {
+            best_cost[exit_idx] = c;
+            first_entry[exit_idx] = e as u16;
+        }
+    }
+
+    for _ in 0..count {
+        let mut u = usize::MAX;
+        let mut u_cost = f64::INFINITY;
+        for i in 0..count {
+            if !visited[i] && best_cost[i] < u_cost {
+                u_cost = best_cost[i];
+                u = i;
+            }
+        }
+        if u == usize::MAX || u_cost >= direct {
+            break;
+        }
+        visited[u] = true;
+        let u_pos = galaxy.wormholes[u].pos;
+        for e in 0..count {
+            if !usable[e] || e == u {
+                continue;
+            }
+            let exit_idx = galaxy.wormholes[e].partner_id as usize;
+            if exit_idx >= count || visited[exit_idx] {
+                continue;
+            }
+            let next_c = u_cost + u_pos.dist(galaxy.wormholes[e].pos) + WORMHOLE_DETOUR_OVERHEAD;
+            if next_c < best_cost[exit_idx] {
+                best_cost[exit_idx] = next_c;
+                first_entry[exit_idx] = first_entry[u];
+            }
+        }
+    }
+
+    let mut final_cost = direct;
+    let mut chosen: Option<u16> = None;
+    for exit_idx in 0..count {
+        if best_cost[exit_idx].is_finite() {
+            let total = best_cost[exit_idx] + galaxy.wormholes[exit_idx].pos.dist(dest);
+            if total < final_cost {
+                final_cost = total;
+                chosen = Some(first_entry[exit_idx]);
+            }
+        }
+    }
+    (final_cost, chosen)
+}
+
+fn guide_wormhole_entry(
+    pos: Vec2,
+    vel: Vec2,
+    wh_id: u16,
+    wh_pos: Vec2,
+    gravity: Vec2,
+    cruise_speed: f64,
+    galaxy: &Galaxy,
+    blackholes: &[MiniBlackhole],
+    bh_elapsed: f64,
+) -> Vec2 {
+    let to_wh = wh_pos - pos;
+    let dist = to_wh.len();
+    let dir = if dist < 1e-3 {
+        vel.normalized_or_zero()
+    } else {
+        let (course, _) = point_course(
+            pos,
+            vel,
+            wh_pos,
+            galaxy,
+            None,
+            blackholes,
+            bh_elapsed,
+            true,
+            Some(wh_id),
+        );
+        course
+    };
+    let desired_vel = dir * cruise_speed;
+    let accel_cmd = (desired_vel - vel) * 1.45 - gravity;
+    let mag = accel_cmd.len();
+    if mag > 1e-6 {
+        let scale = (mag / ENGINE_ACCELERATION).min(1.0);
+        accel_cmd * (scale / mag)
+    } else {
+        Vec2::ZERO
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Avoidance {
     dir: Vec2,
@@ -285,6 +426,7 @@ fn guide_orbit_frame(
 
 // A radial safety burn alone can pin a point-seeking autopilot against the near
 // side of a star. Change the intended course before reaching the braking zone.
+#[allow(clippy::too_many_arguments)]
 fn point_course(
     pos: Vec2,
     vel: Vec2,
@@ -293,6 +435,8 @@ fn point_course(
     planet_host: Option<u16>,
     blackholes: &[MiniBlackhole],
     bh_elapsed: f64,
+    avoid_wormholes: bool,
+    allow_wormhole: Option<u16>,
 ) -> (Vec2, bool) {
     let delta = target - pos;
     let dist = delta.len();
@@ -348,9 +492,17 @@ fn point_course(
             consider_body(bh.pos, bh.radius, 115.0);
         }
     }
+    if avoid_wormholes {
+        for wh in &galaxy.wormholes {
+            if allow_wormhole != Some(wh.id) {
+                consider_body(wh.pos, wh.radius, 52.0);
+            }
+        }
+    }
     (course, detouring)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn guide_point_rendezvous(
     pos: Vec2,
     vel: Vec2,
@@ -360,6 +512,7 @@ fn guide_point_rendezvous(
     gravity: Vec2,
     cruise_speed: f64,
     stop_on_arrival: bool,
+    wormhole_stabilized: bool,
     galaxy: &Galaxy,
     blackholes: &[MiniBlackhole],
     bh_elapsed: f64,
@@ -375,7 +528,17 @@ fn guide_point_rendezvous(
     let desired_rel_vel = if effective_dist < 1e-3 {
         Vec2::ZERO
     } else {
-        let (dir, _) = point_course(pos, vel, target_pos, galaxy, None, blackholes, bh_elapsed);
+        let (dir, _) = point_course(
+            pos,
+            vel,
+            target_pos,
+            galaxy,
+            None,
+            blackholes,
+            bh_elapsed,
+            wormhole_stabilized,
+            None,
+        );
         let speed = if stop_on_arrival {
             // Smooth braking curve sqrt(2 * a * d) capped by cruise_speed.
             let brake_speed = (2.0 * ENGINE_ACCELERATION * 0.55 * effective_dist).sqrt();
@@ -574,6 +737,7 @@ pub fn build_follow_ship_lock(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn guide_planet_orbit_insertion(
     pos: Vec2,
     vel: Vec2,
@@ -584,6 +748,7 @@ fn guide_planet_orbit_insertion(
     direction: i8,
     gravity: Vec2,
     cruise_speed: f64,
+    wormhole_stabilized: bool,
     galaxy: &Galaxy,
     blackholes: &[MiniBlackhole],
     bh_elapsed: f64,
@@ -610,6 +775,8 @@ fn guide_planet_orbit_insertion(
             Some(star.id),
             blackholes,
             bh_elapsed,
+            wormhole_stabilized,
+            None,
         );
         let brake_speed = (2.0 * ENGINE_ACCELERATION * 0.50 * d_aim).sqrt();
         let speed = brake_speed.min(cruise_speed);
@@ -966,12 +1133,14 @@ pub struct DynamicTargets<'a> {
 }
 
 /// Advance one ship's physics by `dt` seconds.
+#[allow(clippy::too_many_arguments)]
 pub fn step_ship_physics(
     ship: &mut ShipPhysics,
     nav: &mut ShipNav,
     fuel: f64,
     fuel_eff_mult: f64,
     solar_refuel_mult: f64,
+    wormhole_stabilized: bool,
     galaxy: &Galaxy,
     time: f64,
     dt: f64,
@@ -984,6 +1153,7 @@ pub fn step_ship_physics(
         fuel,
         fuel_eff_mult,
         solar_refuel_mult,
+        wormhole_stabilized,
         galaxy,
         time,
         dt,
@@ -1001,6 +1171,7 @@ fn step_ship_physics_known(
     fuel: f64,
     fuel_eff_mult: f64,
     solar_refuel_mult: f64,
+    wormhole_stabilized: bool,
     galaxy: &Galaxy,
     time: f64,
     dt: f64,
@@ -1009,6 +1180,10 @@ fn step_ship_physics_known(
     blackholes: &[MiniBlackhole],
     bh_elapsed: f64,
 ) -> StepOutcome {
+    if ship.wormhole_cooldown > 0.0 {
+        ship.wormhole_cooldown = (ship.wormhole_cooldown - dt).max(0.0);
+    }
+
     // Fast path: ship is in a pre-computed locked Orbiting or Following state.
     if let Some(outcome) = step_locked_state(
         ship,
@@ -1282,125 +1457,232 @@ fn step_ship_physics_known(
     let mut advance_stop = false;
     let speed_sq = ship.vel.len_sq();
     if let Some(stop) = active_stop {
-        let fuel_delta_v = (fuel / fuel_eff_mult.max(0.1)) * FULL_TANK_DELTA_V_PER_FUEL;
-        let raw_thrust = match stop {
-            RouteStop::Waypoint { x, y } => {
-                let (t, arrived) = guide_point_rendezvous(
-                    ship.pos,
-                    ship.vel,
-                    Vec2::new(x, y),
-                    Vec2::ZERO,
-                    clearance,
-                    gravity,
-                    nav.cruise_speed,
-                    false,
-                    galaxy,
-                    blackholes,
-                    bh_elapsed,
-                );
-                advance_stop = arrived;
-                nav.orbit_captured = false;
-                t
-            }
-            RouteStop::OrbitStar {
-                star_id,
-                radius,
-                direction,
-            } => {
-                if let Some(star) = galaxy.stars.get(star_id as usize) {
-                    let (t, cap) = guide_orbit_frame(
-                        ship.pos - star.pos,
-                        ship.vel,
-                        star.mu,
-                        radius.max(star.radius + 55.0),
-                        direction,
-                        gravity,
-                        nav.cruise_speed,
-                        fuel_delta_v,
-                        nav.orbit_captured,
+        // When Wormhole Stabilization is unlocked, check if a wormhole route is shorter
+        // than flying directly to the current stop's destination.
+        let shortcut_wh = if wormhole_stabilized && !galaxy.wormholes.is_empty() {
+            let dest_pos = match stop {
+                RouteStop::Waypoint { x, y } => Some(Vec2::new(x, y)),
+                RouteStop::OrbitStar { star_id, .. } => {
+                    galaxy.stars.get(star_id as usize).map(|s| s.pos)
+                }
+                RouteStop::OrbitPlanet { planet_id, .. } => {
+                    galaxy.planets.get(planet_id as usize).map(|p| {
+                        p.position_at(galaxy.stars[p.star_id as usize].pos, time)
+                    })
+                }
+                RouteStop::DockGate { gate_id } => {
+                    galaxy.gates.get(gate_id as usize).map(|g| g.pos)
+                }
+                RouteStop::FollowShip { target_id, .. } => targets
+                    .and_then(|dyn_t| dyn_t.last_seen_ships.get(target_id as usize))
+                    .and_then(|o| *o),
+                RouteStop::LootDebris { debris_id } => targets.and_then(|dyn_t| {
+                    dyn_t
+                        .debris_positions
+                        .iter()
+                        .find(|(id, _, _)| *id == debris_id)
+                        .map(|(_, p, _)| *p)
+                }),
+                RouteStop::EnterWormhole { .. } => None,
+            };
+            dest_pos.and_then(|dest| {
+                shortest_path_with_wormholes(ship.pos, dest, galaxy, true).1
+            })
+        } else {
+            None
+        };
+
+        let intentional_wh = shortcut_wh.or(match stop {
+            RouteStop::EnterWormhole { wormhole_id } if wormhole_stabilized => Some(wormhole_id),
+            _ => None,
+        });
+        if wormhole_stabilized {
+            for wh in &galaxy.wormholes {
+                if intentional_wh != Some(wh.id) && ship_pos.dist_sq(wh.pos) < 520.0 * 520.0 {
+                    consider_planet_avoidance(
+                        ship_pos,
+                        ship_vel,
+                        wh.pos,
+                        Vec2::ZERO,
+                        wh.radius,
+                        &mut avoidance,
                     );
-                    nav.orbit_captured = cap;
-                    t
-                } else {
-                    advance_stop = true;
-                    Vec2::ZERO
                 }
             }
-            RouteStop::OrbitPlanet {
-                planet_id,
-                radius,
-                direction,
-            } => {
-                if let Some(planet) = galaxy.planets.get(planet_id as usize) {
-                    let star = &galaxy.stars[planet.star_id as usize];
-                    let target_r =
-                        radius.clamp(planet.radius + 26.0, planet.extract_distance() - 12.0);
-                    nav.orbit_captured = false;
-                    guide_planet_orbit_insertion(
-                        ship.pos,
-                        ship.vel,
-                        planet,
-                        star,
-                        time,
-                        target_r,
-                        direction,
-                        gravity,
-                        nav.cruise_speed,
-                        galaxy,
-                        blackholes,
-                        bh_elapsed,
-                    )
-                } else {
-                    advance_stop = true;
-                    Vec2::ZERO
-                }
-            }
-            RouteStop::DockGate { gate_id } => {
-                if let Some(gate) = galaxy.gates.get(gate_id as usize) {
+        }
+
+        let fuel_delta_v = (fuel / fuel_eff_mult.max(0.1)) * FULL_TANK_DELTA_V_PER_FUEL;
+        let raw_thrust = if let Some(wh_id) = shortcut_wh {
+            nav.orbit_captured = false;
+            guide_wormhole_entry(
+                ship.pos,
+                ship.vel,
+                wh_id,
+                galaxy.wormholes[wh_id as usize].pos,
+                gravity,
+                nav.cruise_speed,
+                galaxy,
+                blackholes,
+                bh_elapsed,
+            )
+        } else {
+            match stop {
+                RouteStop::Waypoint { x, y } => {
                     let (t, arrived) = guide_point_rendezvous(
                         ship.pos,
                         ship.vel,
-                        gate.pos,
+                        Vec2::new(x, y),
                         Vec2::ZERO,
-                        0.0,
+                        clearance,
                         gravity,
                         nav.cruise_speed,
-                        true,
+                        false,
+                        wormhole_stabilized,
                         galaxy,
                         blackholes,
                         bh_elapsed,
                     );
-                    nav.orbit_captured = arrived && ship.vel.len() < 12.0;
+                    advance_stop = arrived;
+                    nav.orbit_captured = false;
                     t
-                } else {
-                    advance_stop = true;
-                    Vec2::ZERO
                 }
-            }
-            RouteStop::FollowShip {
-                target_id,
-                stand_off,
-            } => {
-                if let Some(dyn_targets) = targets {
-                    let idx = target_id as usize;
-                    if let Some(target_ship) = dyn_targets.ships.get(idx) {
-                        if !target_ship.alive || target_ship.extracted {
+                RouteStop::OrbitStar {
+                    star_id,
+                    radius,
+                    direction,
+                } => {
+                    if let Some(star) = galaxy.stars.get(star_id as usize) {
+                        let (t, cap) = guide_orbit_frame(
+                            ship.pos - star.pos,
+                            ship.vel,
+                            star.mu,
+                            radius.max(star.radius + 55.0),
+                            direction,
+                            gravity,
+                            nav.cruise_speed,
+                            fuel_delta_v,
+                            nav.orbit_captured,
+                        );
+                        nav.orbit_captured = cap;
+                        t
+                    } else {
+                        advance_stop = true;
+                        Vec2::ZERO
+                    }
+                }
+                RouteStop::OrbitPlanet {
+                    planet_id,
+                    radius,
+                    direction,
+                } => {
+                    if let Some(planet) = galaxy.planets.get(planet_id as usize) {
+                        let star = &galaxy.stars[planet.star_id as usize];
+                        let target_r =
+                            radius.clamp(planet.radius + 26.0, planet.extract_distance() - 12.0);
+                        nav.orbit_captured = false;
+                        guide_planet_orbit_insertion(
+                            ship.pos,
+                            ship.vel,
+                            planet,
+                            star,
+                            time,
+                            target_r,
+                            direction,
+                            gravity,
+                            nav.cruise_speed,
+                            wormhole_stabilized,
+                            galaxy,
+                            blackholes,
+                            bh_elapsed,
+                        )
+                    } else {
+                        advance_stop = true;
+                        Vec2::ZERO
+                    }
+                }
+                RouteStop::DockGate { gate_id } => {
+                    if let Some(gate) = galaxy.gates.get(gate_id as usize) {
+                        let (t, arrived) = guide_point_rendezvous(
+                            ship.pos,
+                            ship.vel,
+                            gate.pos,
+                            Vec2::ZERO,
+                            0.0,
+                            gravity,
+                            nav.cruise_speed,
+                            true,
+                            wormhole_stabilized,
+                            galaxy,
+                            blackholes,
+                            bh_elapsed,
+                        );
+                        nav.orbit_captured = arrived && ship.vel.len() < 12.0;
+                        t
+                    } else {
+                        advance_stop = true;
+                        Vec2::ZERO
+                    }
+                }
+                RouteStop::FollowShip {
+                    target_id,
+                    stand_off,
+                } => {
+                    if let Some(dyn_targets) = targets {
+                        let idx = target_id as usize;
+                        if let Some(target_ship) = dyn_targets.ships.get(idx) {
+                            if !target_ship.alive || target_ship.extracted {
+                                advance_stop = true;
+                                Vec2::ZERO
+                            } else if let Some(last_pos) =
+                                dyn_targets.last_seen_ships.get(idx).and_then(|o| *o)
+                            {
+                                let is_live = last_pos.dist_sq(target_ship.pos) < 1.0;
+                                let target_vel = if is_live { target_ship.vel } else { Vec2::ZERO };
+                                let (t, arrived) = guide_point_rendezvous(
+                                    ship.pos,
+                                    ship.vel,
+                                    last_pos,
+                                    target_vel,
+                                    stand_off.max(80.0),
+                                    gravity,
+                                    nav.cruise_speed,
+                                    true,
+                                    wormhole_stabilized,
+                                    galaxy,
+                                    blackholes,
+                                    bh_elapsed,
+                                );
+                                nav.orbit_captured = arrived;
+                                t
+                            } else {
+                                advance_stop = true;
+                                Vec2::ZERO
+                            }
+                        } else {
                             advance_stop = true;
                             Vec2::ZERO
-                        } else if let Some(last_pos) =
-                            dyn_targets.last_seen_ships.get(idx).and_then(|o| *o)
+                        }
+                    } else {
+                        Vec2::ZERO
+                    }
+                }
+                RouteStop::LootDebris { debris_id } => {
+                    if let Some(dyn_targets) = targets {
+                        if let Some((_, d_pos, d_vel)) = dyn_targets
+                            .debris_positions
+                            .iter()
+                            .find(|(id, _, _)| *id == debris_id)
                         {
-                            let is_live = last_pos.dist_sq(target_ship.pos) < 1.0;
-                            let target_vel = if is_live { target_ship.vel } else { Vec2::ZERO };
                             let (t, arrived) = guide_point_rendezvous(
                                 ship.pos,
                                 ship.vel,
-                                last_pos,
-                                target_vel,
-                                stand_off.max(80.0),
+                                *d_pos,
+                                *d_vel,
+                                24.0,
                                 gravity,
                                 nav.cruise_speed,
                                 true,
+                                wormhole_stabilized,
                                 galaxy,
                                 blackholes,
                                 bh_elapsed,
@@ -1412,41 +1694,30 @@ fn step_ship_physics_known(
                             Vec2::ZERO
                         }
                     } else {
-                        advance_stop = true;
                         Vec2::ZERO
                     }
-                } else {
-                    Vec2::ZERO
                 }
-            }
-            RouteStop::LootDebris { debris_id } => {
-                if let Some(dyn_targets) = targets {
-                    if let Some((_, d_pos, d_vel)) = dyn_targets
-                        .debris_positions
-                        .iter()
-                        .find(|(id, _, _)| *id == debris_id)
-                    {
-                        let (t, arrived) = guide_point_rendezvous(
+                RouteStop::EnterWormhole { wormhole_id } => {
+                    if !wormhole_stabilized {
+                        advance_stop = true;
+                        Vec2::ZERO
+                    } else if let Some(wh) = galaxy.wormholes.get(wormhole_id as usize) {
+                        nav.orbit_captured = false;
+                        guide_wormhole_entry(
                             ship.pos,
                             ship.vel,
-                            *d_pos,
-                            *d_vel,
-                            24.0,
+                            wh.id,
+                            wh.pos,
                             gravity,
                             nav.cruise_speed,
-                            true,
                             galaxy,
                             blackholes,
                             bh_elapsed,
-                        );
-                        nav.orbit_captured = arrived;
-                        t
+                        )
                     } else {
                         advance_stop = true;
                         Vec2::ZERO
                     }
-                } else {
-                    Vec2::ZERO
                 }
             }
         };
@@ -1557,6 +1828,7 @@ fn step_ship_physics_known(
         }
     }
 
+    let prev_pos = ship.pos;
     let elapsed = dt * fraction;
     ship.pos += displacement * fraction;
     ship.vel += net_accel * elapsed;
@@ -1583,6 +1855,47 @@ fn step_ship_physics_known(
         blackhole_impact_damage = 3.0 + impact_speed * 0.04;
         ship.pos = bh_pos + normal * (bh_hit_r + 4.0);
         ship.vel = (ship.vel + normal * (impact_speed * 1.55 + 28.0)) * 0.80;
+    }
+
+    // Swept wormhole traversal: ships with Wormhole Stabilization emerge from the paired
+    // wormhole with their velocity vector preserved identically.
+    if !hit_star
+        && wormhole_stabilized
+        && ship.wormhole_cooldown <= 0.0
+        && !galaxy.wormholes.is_empty()
+    {
+        let moved = ship.pos - prev_pos;
+        let mut best_wh: Option<(usize, f64)> = None;
+        for (idx, wh) in galaxy.wormholes.iter().enumerate() {
+            let trigger_r = wh.radius + SHIP_RADIUS;
+            let f = impact_fraction(prev_pos - wh.pos, moved, trigger_r);
+            if f <= 1.0 && best_wh.is_none_or(|(_, bf)| f < bf) {
+                best_wh = Some((idx, f));
+            }
+        }
+        if let Some((wh_idx, _)) = best_wh {
+            let entry = &galaxy.wormholes[wh_idx];
+            if let Some(exit) = galaxy.wormholes.get(entry.partner_id as usize) {
+                let out_dir = if ship.vel.len_sq() > 1.0 {
+                    ship.vel.normalized_or_zero()
+                } else if moved.len_sq() > 1e-6 {
+                    moved.normalized_or_zero()
+                } else {
+                    Vec2::from_angle(ship.heading)
+                };
+                ship.pos = exit.pos + out_dir * (exit.radius + SHIP_RADIUS + 4.0);
+                ship.wormhole_cooldown = WORMHOLE_COOLDOWN_SEC;
+                if matches!(nav.mode, NavMode::Orbiting | NavMode::Following) {
+                    nav.enter_autopilot();
+                }
+                if matches!(
+                    active_stop,
+                    Some(RouteStop::EnterWormhole { wormhole_id }) if wormhole_id == entry.id
+                ) {
+                    advance_stop = true;
+                }
+            }
+        }
     }
 
     if ship.thrust.len_sq() > 1e-6 {
@@ -1707,6 +2020,7 @@ pub(crate) struct SafetyForecast<'a> {
     pub fuel_cap: f64,
     pub fuel_eff_mult: f64,
     pub solar_refuel_mult: f64,
+    pub wormhole_stabilized: bool,
     pub facility_upkeep: f64,
 }
 
@@ -1737,6 +2051,7 @@ impl SafetyForecast<'_> {
                 fuel,
                 self.fuel_eff_mult,
                 self.solar_refuel_mult,
+                self.wormhole_stabilized,
                 self.galaxy,
                 self.time + bh_elapsed,
                 DT,
@@ -1804,6 +2119,7 @@ pub fn predict_route(
     fuel_cap: f64,
     fuel_eff_mult: f64,
     solar_refuel_mult: f64,
+    wormhole_stabilized: bool,
     galaxy: &Galaxy,
     start_time: f64,
     targets: Option<&DynamicTargets<'_>>,
@@ -1851,6 +2167,7 @@ pub fn predict_route(
             probe_fuel,
             fuel_eff_mult,
             solar_refuel_mult,
+            wormhole_stabilized,
             galaxy,
             t,
             sub_dt,
@@ -1984,6 +2301,7 @@ mod tests {
             stars,
             planets: Vec::new(),
             gates: Vec::new(),
+            wormholes: Vec::new(),
             dust_clouds: Vec::new(),
             special_projects: Vec::new(),
             walls: DeathWalls::default(),
@@ -2005,6 +2323,7 @@ mod tests {
             alive: true,
             extracted: false,
             death_reason: None,
+            wormhole_cooldown: 0.0,
         }
     }
 
@@ -2020,7 +2339,7 @@ mod tests {
         nav.enter_autopilot();
         for step in 0..60 {
             let out = step_ship_physics(
-                &mut ship, &mut nav, 120.0, 1.0, 1.0, &galaxy,
+                &mut ship, &mut nav, 120.0, 1.0, 1.0, false, &galaxy,
                 step as f64 * SIM_DT, SIM_DT, None, &[],
             );
             assert!(ship.vel.x > 99.9);
@@ -2047,7 +2366,7 @@ mod tests {
         };
         nav.enter_autopilot();
         let out = step_ship_physics(
-            &mut ship, &mut nav, 120.0, 1.0, 1.0, &galaxy, 0.0, SIM_DT, None, &[],
+            &mut ship, &mut nav, 120.0, 1.0, 1.0, false, &galaxy, 0.0, SIM_DT, None, &[],
         );
         assert!(out.advance_stop);
         assert!(nav.lock.is_none());
@@ -2078,6 +2397,7 @@ mod tests {
                 fuel,
                 1.0,
                 1.0,
+                false,
                 &galaxy,
                 step as f64 * SIM_DT,
                 SIM_DT,
@@ -2120,6 +2440,7 @@ mod tests {
             0.0,
             1.0,
             1.0,
+            false,
             &galaxy,
             0.0,
             0.2,
@@ -2134,6 +2455,7 @@ mod tests {
             0.0,
             1.0,
             1.0,
+            false,
             &galaxy,
             0.0,
             0.2,

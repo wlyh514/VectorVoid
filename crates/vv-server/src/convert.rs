@@ -8,7 +8,7 @@ use vv_core::{
     protocol::{
         CivSummary, CivTraceView, ContactShipView, DebrisView, FogStampView, MineView,
         MiniBlackholeView, OwnShipView, PlanetView, SpecialProjectView, StarView, TracePointView,
-        TraceSegmentView, ViewHistory, WarpGateView,
+        TraceSegmentView, ViewHistory, WarpGateView, WormholeView,
     },
     ship::{EconomyRates, ResourceFlows},
     world::{DustCloud, DustLobe, ProjectHost},
@@ -56,7 +56,7 @@ wire_enum!(TechId {
     WidebandSensors, DeepScanArray, QuantumOptics, IonInjectors, SolarCollectors, ClosedLoopBio,
     CoreDrills, CompositeHull, RapidFab, RailBallistics, SwarmGuidance, ProximityMines, AncientCipher,
     WarpGateActivation, PhaseFolding, SingularityForge,
-    ClassicalMechanics, FieldTheory, StatisticalMechanics, QuantumTheory,
+    ClassicalMechanics, FieldTheory, StatisticalMechanics, QuantumTheory, WormholeStabilization,
 }, decode);
 wire_enum!(FacilityKind {
     Residential, Research, Artillery, Drones, MineLauncher, Storage, Factory, Repair,
@@ -97,6 +97,7 @@ impl From<PlayerView> for wire::PlayerView {
             blackholes: v.blackholes.into_iter().map(Into::into).collect(),
             special_projects: v.special_projects.into_iter().map(Into::into).collect(),
             dust_clouds: v.dust_clouds.into_iter().map(Into::into).collect(),
+            wormholes: v.wormholes.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -318,7 +319,9 @@ impl From<ResourceFlows> for wire::ResourceFlows {
 
 impl From<RouteStop> for wire::RouteStop {
     fn from(v: RouteStop) -> Self {
-        use wire::route_stop::{DockGate, FollowShip, Kind, LootDebris, OrbitPlanet, OrbitStar};
+        use wire::route_stop::{
+            DockGate, EnterWormhole, FollowShip, Kind, LootDebris, OrbitPlanet, OrbitStar,
+        };
         Self {
             kind: Some(match v {
                 RouteStop::Waypoint { x, y } => Kind::Waypoint(wire::Vec2 { x, y }),
@@ -333,6 +336,9 @@ impl From<RouteStop> for wire::RouteStop {
                     target_id: target_id.into(), stand_off,
                 }),
                 RouteStop::LootDebris { debris_id } => Kind::LootDebris(LootDebris { debris_id }),
+                RouteStop::EnterWormhole { wormhole_id } => Kind::EnterWormhole(EnterWormhole {
+                    wormhole_id: wormhole_id.into(),
+                }),
             }),
         }
     }
@@ -378,6 +384,18 @@ impl From<WarpGateView> for wire::WarpGateView {
             name: v.name,
             pos: Some(v.pos.into()),
             status: v.status.map(Into::into),
+        }
+    }
+}
+
+impl From<WormholeView> for wire::WormholeView {
+    fn from(v: WormholeView) -> Self {
+        Self {
+            id: v.id.into(),
+            partner_id: v.partner_id.into(),
+            name: v.name,
+            pos: Some(v.pos.into()),
+            radius: v.radius,
         }
     }
 }
@@ -733,6 +751,7 @@ impl From<TechSpec> for wire::TechSpec {
             research_bonus: v.research_bonus,
             unlocks_gate_activation: v.unlocks_gate_activation,
             unlocks_blueprint: v.unlocks_blueprint.map(|id| wire::BlueprintId::from(id) as i32),
+            unlocks_wormhole_travel: v.unlocks_wormhole_travel,
         }
     }
 }
@@ -802,6 +821,9 @@ impl TryFrom<wire::RouteStop> for RouteStop {
                 stand_off: finite(v.stand_off, "stand_off")?,
             },
             Kind::LootDebris(v) => Self::LootDebris { debris_id: v.debris_id },
+            Kind::EnterWormhole(v) => Self::EnterWormhole {
+                wormhole_id: narrow(v.wormhole_id, "wormhole_id")?,
+            },
         })
     }
 }
