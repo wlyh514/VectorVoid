@@ -635,7 +635,10 @@ function buildFactoryMarkup(
   const unlockedBlueprints = catalog.blueprints.filter(
     (bp) => !bp.unlock_tech || hasTech(ship.completed_tech_mask, bp.unlock_tech, catalog),
   );
-  const filteredBlueprints = unlockedBlueprints.filter((bp) => blueprintMatchesFilter(bp, bpFilter));
+  const filteredBlueprints = unlockedBlueprints.filter((bp) =>
+    blueprintMatchesFilter(bp, bpFilter) &&
+    !unlockedBlueprints.some((other) => other.kind === bp.kind && other.tier > bp.tier),
+  );
   const queueFull = ship.factory_queue.length >= 8;
 
   const bpFilters: Array<{ id: BlueprintFilter; label: string }> = [

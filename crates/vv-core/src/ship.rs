@@ -162,6 +162,13 @@ pub struct EconomyRates {
     pub flows: ResourceFlows,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct FactoryJob {
+    pub blueprint: BlueprintId,
+    // Upgrades change the output, not the amount eligible for a refund.
+    pub paid_for: BlueprintId,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShipEconomy {
     pub resources: ResourcePool,
@@ -173,13 +180,31 @@ pub struct ShipEconomy {
     pub slots: [FacilitySlot; FACILITY_SLOTS],
     pub inventory: Vec<ModuleItem>,
     pub auto_equip: bool,
-    pub factory_queue: Vec<BlueprintId>,
+    pub factory_queue: Vec<FactoryJob>,
     pub factory_progress: f64,
     pub active_special_project: Option<u32>,
     pub rates: EconomyRates,
 }
 
 impl ShipEconomy {
+    pub(crate) fn upgrade_facilities(&mut self, tech: &ShipTech) {
+        for slot in &mut self.slots {
+            match slot {
+                FacilitySlot::Active { module, .. } | FacilitySlot::Equipping { module, .. } => {
+                    module.blueprint = tech.current_blueprint(module.blueprint);
+                }
+                FacilitySlot::Empty => {}
+            }
+        }
+        for module in &mut self.inventory {
+            module.blueprint = tech.current_blueprint(module.blueprint);
+        }
+        for job in &mut self.factory_queue {
+            job.blueprint = tech.current_blueprint(job.blueprint);
+        }
+        self.recompute_caps();
+    }
+
     pub fn active_slot_count(&self) -> usize {
         self.slots.iter().filter(|s| s.is_working()).count()
     }
@@ -260,10 +285,16 @@ impl ShipTech {
 
     #[inline]
     pub fn blueprint_unlocked(&self, bp: BlueprintId) -> bool {
-        match bp.spec().unlock_tech {
-            None => true,
-            Some(t) => self.has(t),
-        }
+        bp.spec().unlock_tech.is_none_or(|t| self.has(t)) && self.current_blueprint(bp) == bp
+    }
+
+    pub(crate) fn current_blueprint(&self, bp: BlueprintId) -> BlueprintId {
+        let base = bp.spec();
+        crate::catalog::BLUEPRINTS.iter()
+            .filter(|spec| spec.kind == base.kind && spec.tier > base.tier
+                && spec.unlock_tech.is_none_or(|t| self.has(t)))
+            .max_by_key(|spec| spec.tier)
+            .map_or(bp, |spec| spec.id)
     }
 
     pub fn sensor_bonus(&self) -> f64 {

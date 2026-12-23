@@ -283,7 +283,6 @@ impl GameWorld {
             active_special_project: None,
             rates: EconomyRates::default(),
         };
-        econ.recompute_caps();
         let active_slots = econ.active_slot_count();
         econ.rates.active_population = econ.population * econ.active_ratio;
         econ.rates.workers_per_slot = if active_slots > 0 {
@@ -310,6 +309,8 @@ impl GameWorld {
             tech.completed_mask |= chosen.bit();
             tech.progress[chosen.index()] = chosen.spec().cost;
         }
+
+        econ.upgrade_facilities(&tech);
 
         // Draw two different cargo modules after applying the starting tech grants.
         let mut unlocked = [BlueprintId::HabitatModule; BLUEPRINTS.len()];
@@ -565,14 +566,17 @@ impl GameWorld {
                 }
                 let spec = blueprint.spec();
                 if econ.resources.spend(&spec.build_cost) {
-                    econ.factory_queue.push(blueprint);
+                    econ.factory_queue.push(crate::ship::FactoryJob {
+                        blueprint,
+                        paid_for: blueprint,
+                    });
                 }
             }
             Command::CancelFactoryQueue { queue_index } => {
                 let econ = &mut self.economies[idx];
                 if queue_index < econ.factory_queue.len() {
-                    let bp = econ.factory_queue.remove(queue_index);
-                    let cost = bp.spec().build_cost;
+                    let job = econ.factory_queue.remove(queue_index);
+                    let cost = job.paid_for.spec().build_cost;
                     let caps = econ.caps;
                     // Refund 80% on cancel.
                     econ.resources
@@ -1348,17 +1352,18 @@ impl GameWorld {
                     }
                 }
             } else if powered_facilities && factory_work > 0.0 && !econ.factory_queue.is_empty() {
-                let bp = econ.factory_queue[0];
-                let bp_spec = bp.spec();
+                let job = econ.factory_queue[0];
+                let bp_spec = job.blueprint.spec();
+                let cost = job.paid_for.spec().build_cost;
                 let frac_per_sec = factory_work / bp_spec.build_work.max(1.0);
-                econ.rates.flows.factory_mineral_rate = bp_spec.build_cost.mineral * frac_per_sec;
-                econ.rates.flows.factory_fuel_rate = bp_spec.build_cost.fuel * frac_per_sec;
-                econ.rates.flows.factory_biomass_rate = bp_spec.build_cost.biomass * frac_per_sec;
+                econ.rates.flows.factory_mineral_rate = cost.mineral * frac_per_sec;
+                econ.rates.flows.factory_fuel_rate = cost.fuel * frac_per_sec;
+                econ.rates.flows.factory_biomass_rate = cost.biomass * frac_per_sec;
                 econ.factory_progress += factory_work * dt;
                 if econ.factory_progress >= bp_spec.build_work {
                     econ.factory_progress = 0.0;
                     econ.factory_queue.remove(0);
-                    built_bp = Some(bp);
+                    built_bp = Some(job.blueprint);
                 }
             } else {
                 econ.rates.flows.factory_mineral_rate = 0.0;
@@ -1416,16 +1421,7 @@ impl GameWorld {
                 } else if let Some(&tid) = tech.active_projects.first() {
                     tech.progress[tid.index()] += work;
                     if tech.progress[tid.index()] >= tid.spec().cost {
-                        tech.progress[tid.index()] = tid.spec().cost;
-                        tech.completed_mask |= tid.bit();
-                        tech.active_projects.clear();
-                        self.push_event(
-                            i as ShipId,
-                            GameEvent::TechCompleted {
-                                time: self.time,
-                                tech: tid,
-                            },
-                        );
+                        self.complete_tech(i as ShipId, tid);
                     }
                 }
             }
@@ -1483,9 +1479,20 @@ impl GameWorld {
         }
     }
 
+    fn complete_tech(&mut self, ship_id: ShipId, tid: TechId) {
+        let idx = ship_id as usize;
+        let tech = &mut self.techs[idx];
+        tech.progress[tid.index()] = tid.spec().cost;
+        tech.completed_mask |= tid.bit();
+        tech.active_projects.retain(|&t| t != tid);
+        if tid.spec().unlocks_blueprint.is_some() {
+            self.economies[idx].upgrade_facilities(tech);
+        }
+        self.push_event(ship_id, GameEvent::TechCompleted { time: self.time, tech: tid });
+    }
+
     fn apply_research_burst(&mut self, ship_id: ShipId, mut amount: f64) {
         let idx = ship_id as usize;
-        let mut completed = Vec::new();
         while amount > 0.01 {
             let target = self.techs[idx]
                 .active_projects
@@ -1502,27 +1509,12 @@ impl GameWorld {
             let cur = self.techs[idx].progress[tid.index()];
             let need = (cost - cur).max(0.0);
             if amount >= need {
-                self.techs[idx].progress[tid.index()] = cost;
-                self.techs[idx].completed_mask |= tid.bit();
+                self.complete_tech(ship_id, tid);
                 amount -= need;
-                completed.push(tid);
-                let mask = self.techs[idx].completed_mask;
-                self.techs[idx]
-                    .active_projects
-                    .retain(|t| (mask & t.bit()) == 0);
             } else {
                 self.techs[idx].progress[tid.index()] += amount;
                 break;
             }
-        }
-        for tid in completed {
-            self.push_event(
-                ship_id,
-                GameEvent::TechCompleted {
-                    time: self.time,
-                    tech: tid,
-                },
-            );
         }
     }
 
@@ -1570,19 +1562,7 @@ impl GameWorld {
                         (count > 0).then(|| avail[self.rng.range_usize(count)])
                     });
                 if let Some(tid) = chosen {
-                    self.techs[idx].completed_mask |= tid.bit();
-                    self.techs[idx].progress[tid.index()] = tid.spec().cost;
-                    let mask = self.techs[idx].completed_mask;
-                    self.techs[idx]
-                        .active_projects
-                        .retain(|t| (mask & t.bit()) == 0);
-                    self.push_event(
-                        ship_id,
-                        GameEvent::TechCompleted {
-                            time: self.time,
-                            tech: tid,
-                        },
-                    );
+                    self.complete_tech(ship_id, tid);
                     SpecialRewardKind::CompleteTech {
                         preferred: Some(tid),
                     }
@@ -1597,9 +1577,10 @@ impl GameWorld {
                 }
             }
             SpecialRewardKind::GrantModule { blueprint } => {
+                let blueprint = self.techs[idx].current_blueprint(blueprint);
                 let item = self.alloc_item(blueprint);
                 self.economies[idx].inventory.push(item);
-                reward
+                SpecialRewardKind::GrantModule { blueprint }
             }
             SpecialRewardKind::ComboResourcesAndResearch {
                 fuel,
@@ -2101,7 +2082,8 @@ impl GameWorld {
                     deb.salvage_progress += dt;
                     if deb.salvage_progress >= DEBRIS_MODULE_SALVAGE_TIME {
                         deb.salvage_progress = 0.0;
-                        if let Some(m) = deb.modules.pop() {
+                        if let Some(mut m) = deb.modules.pop() {
+                            m.blueprint = self.techs[li].current_blueprint(m.blueprint);
                             salvaged_events.push((li as ShipId, m.blueprint));
                             econ.inventory.push(m);
                         }
@@ -2569,7 +2551,7 @@ impl GameWorld {
                 weapon_cooldowns: combat.cooldowns,
                 inventory: econ.inventory.clone(),
                 auto_equip: econ.auto_equip,
-                factory_queue: econ.factory_queue.clone(),
+                factory_queue: econ.factory_queue.iter().map(|job| job.blueprint).collect(),
                 factory_progress: econ.factory_progress,
                 active_special_project: econ.active_special_project,
                 rates: econ.rates,
@@ -2659,6 +2641,32 @@ mod tests {
     }
 
     #[test]
+    fn research_replaces_facilities_and_queued_work_in_place() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        let blueprint = BlueprintId::ResearchLab;
+        let upgraded = BlueprintId::QuantumObservatory;
+        let item = w.alloc_item(blueprint);
+        w.economies[0].slots[6] = FacilitySlot::equipping(item);
+        let cargo = w.alloc_item(blueprint);
+        w.economies[0].inventory.push(cargo);
+        for _ in 0..2 {
+            w.apply_command(0, Command::QueueFactory { blueprint });
+        }
+        w.economies[0].factory_progress = 5.0;
+        w.complete_tech(0, TechId::QuantumOptics);
+        w.apply_command(0, Command::QueueFactory { blueprint });
+        let econ = &w.economies[0];
+        assert_eq!(econ.slots[1].active_blueprint(), Some(upgraded));
+        assert!(matches!(econ.slots[6], FacilitySlot::Equipping { module, remaining, .. }
+            if module.item_id == item.item_id && module.blueprint == upgraded
+                && remaining == blueprint.spec().equip_time));
+        assert_eq!(econ.inventory.last().unwrap().blueprint, upgraded);
+        assert_eq!(econ.factory_progress, 5.0);
+        assert_eq!(econ.factory_queue.len(), 2);
+        assert!(econ.factory_queue.iter().all(|job| job.blueprint == upgraded && job.paid_for == blueprint));
+    }
+
+    #[test]
     fn factory_uses_free_slots_at_completion_and_never_replaces_modules() {
         let mut w = GameWorld::new(MatchConfig::default());
         let blueprint = BlueprintId::CargoHold;
@@ -2745,7 +2753,7 @@ mod tests {
         );
         w.step_economy_and_research(SIM_DT);
         w.apply_command(0, Command::QueueFactory { blueprint });
-        assert_eq!(w.economies[0].factory_queue.as_slice(), &[blueprint]);
+        assert_eq!(w.economies[0].factory_queue[0].blueprint, blueprint);
         for _ in 0..900 {
             w.step_economy_and_research(SIM_DT);
         }

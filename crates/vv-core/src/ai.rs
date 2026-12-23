@@ -207,22 +207,6 @@ fn desired_blueprint(
         }
     }
 
-    // Upgrade T1 modules to T2 when all desired slots are filled and minerals are abundant.
-    if econ.resources.mineral > econ.caps.mineral * 0.72 {
-        for &(kind, _, t2, t1) in personality_targets(personality) {
-            if t2 == t1 || !tech.blueprint_unlocked(t2) {
-                continue;
-            }
-            let has_t1 = econ.slots.iter().any(|s| match s {
-                FacilitySlot::Active { module, .. } => module.blueprint == t1,
-                _ => false,
-            });
-            let has_t2_waiting = econ.inventory.iter().any(|m| m.blueprint == t2);
-            if has_t1 && !has_t2_waiting && kind != FacilityKind::Storage {
-                return Some(t2);
-            }
-        }
-    }
     None
 }
 

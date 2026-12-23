@@ -318,6 +318,7 @@ export const FactoryRepairBay: Story = {
   args: { windowId: 'factory', repairBay: true },
   globals: { viewport: { value: 'mobile1', isRotated: false } },
 };
+export const FactoryAfterCoreDrills: Story = { args: { windowId: 'factory' } };
 export const FactoryManualEquip: Story = { args: { windowId: 'factory', autoEquip: false } };
 export const FactoryMobilePanel: Story = {
   args: { windowId: 'factory' },

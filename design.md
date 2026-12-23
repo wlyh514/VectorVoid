@@ -25,6 +25,8 @@ Each ship has a fixed slots for facilities (make it 16 for now). Repurposing slo
 
 Each ship starts with two different modules in cargo, drawn from the blueprints unlocked by its starting technologies. The match seed determines the draw.
 
+Researching a higher tier replaces lower-tier facilities of that kind in slots, cargo, factory orders and production options. Orders keep their accumulated work and original payment. Equipping timers and enabled states stay unchanged.
+
 Auto-equip is on by default. When a module finishes in the factory queue, it starts equipping in the first empty slot. If all slots are occupied or auto-equip is off, the module goes into cargo. Equipping takes the same time whether started automatically or manually. Changing the setting leaves existing cargo and slots alone.
 
 - Residential District: Increase the population on the ship by people working on such facilities * some factor

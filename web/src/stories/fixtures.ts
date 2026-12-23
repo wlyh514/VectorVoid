@@ -464,7 +464,7 @@ function makeSlots(repairBay: boolean): FacilitySlot[] {
     { state: 'active', module: { item_id: 2, blueprint: 'research_lab' }, enabled: true },
     { state: 'active', module: { item_id: 3, blueprint: 'research_lab' }, enabled: true },
     { state: 'active', module: { item_id: 4, blueprint: 'fabricator' }, enabled: true },
-    { state: 'active', module: { item_id: 5, blueprint: 'cargo_hold' }, enabled: true },
+    { state: 'active', module: { item_id: 5, blueprint: 'deep_vault' }, enabled: true },
     { state: 'active', module: { item_id: 6, blueprint: 'light_artillery' }, enabled: true },
     { state: 'active', module: { item_id: 7, blueprint: 'defense_drones' }, enabled: true },
     { state: 'active', module: { item_id: 8, blueprint: 'mine_launcher' }, enabled: true },
@@ -556,7 +556,7 @@ export function createMockPlayerView(overrides?: {
       slots: makeSlots(repairBay),
       weapon_cooldowns: [0, 0, 0, 0, 0, 2.3, 0.4, overrides?.mineCooldown ?? 0, 0, 0, 0, 0, 0, 0, 0, 0],
       inventory: [
-        { item_id: 21, blueprint: 'cargo_hold' },
+        { item_id: 21, blueprint: 'deep_vault' },
         { item_id: 22, blueprint: 'research_lab' },
       ],
       auto_equip: overrides?.autoEquip ?? true,
