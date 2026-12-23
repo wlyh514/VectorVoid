@@ -1803,57 +1803,8 @@ select:focus-visible {
 }
 
 /* =========================================================
-   Stellaris Window Sub-Tabs, Build Queues & Decks
+   Build Queues & Decks
    ========================================================= */
-.subtab-bar {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: rgba(7, 14, 24, 0.9);
-}
-
-.subtab-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.subtab-btn:hover {
-  color: var(--text);
-  background: rgba(20, 36, 58, 0.6);
-}
-
-.subtab-btn.is-active {
-  border-color: var(--brass);
-  background: rgba(200, 162, 90, 0.14);
-  color: var(--text);
-}
-
-.subtab-count {
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: #0d1a2c;
-  color: var(--muted);
-  font: 10px var(--mono);
-}
-
-.subtab-count.is-live {
-  background: #133640;
-  color: var(--cyan);
-}
-
 /* Shipyard Build Queue */
 .queue-empty-box {
   display: flex;
@@ -2087,125 +2038,14 @@ button.bp-card.is-selectable:disabled {
   color: var(--danger);
 }
 
-/* Research Max-Height Window + Simpler Queue Slots + Scrollable Options */
-.cmd-window-tech {
-  max-height: min(540px, calc(100% - 102px));
-}
-
-.cmd-window-tech .win-body {
-  overflow-y: auto;
-}
-
-.tech-panel-layout {
-  flex: 1 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.tech-subtabs,
-.tech-queue-block {
-  flex: 0 0 auto;
-}
-
-.tech-subtabs {
-  position: sticky;
-  top: 0;
-  z-index: 1;
-  background: var(--bay);
-}
-
-.tech-queue-block .block-head,
-.tech-rate-group {
-  flex-wrap: wrap;
-}
-
-.tech-rate-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
+/* Research Tech Tree Window */
 .meta-pill.pulsar-pill {
   color: #dcc7ff;
   background: rgba(54, 34, 96, 0.85);
   border: 1px solid #6b4eb8;
 }
 
-.tech-queue-list {
-  display: grid;
-  gap: 6px;
-}
-
-.tech-queue-slot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 8px;
-  border: 1px solid var(--line-strong);
-  border-left: 3px solid var(--slot-accent, var(--cyan));
-  border-radius: 3px;
-  background: rgba(10, 20, 34, 0.94);
-}
-
-button.tech-queue-slot.is-busy {
-  width: 100%;
-  text-align: left;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-  transition: border-color 110ms ease, background-color 110ms ease;
-}
-
-button.tech-queue-slot.is-busy:hover {
-  border-color: rgba(239, 108, 114, 0.62);
-  background: rgba(34, 20, 31, 0.86);
-}
-
-.tech-queue-slot.is-special {
-  border-color: rgba(200, 162, 90, 0.6);
-  border-left-color: var(--brass);
-}
-
-.tech-queue-slot.is-idle {
-  border-style: dashed;
-  border-left-style: dashed;
-  border-left-width: 1px;
-  border-color: rgba(200, 162, 90, 0.45);
-  background: rgba(30, 23, 12, 0.45);
-  padding: 6px 8px;
-  font-size: 11.5px;
-}
-
-.tech-queue-idle-text {
-  font-weight: 600;
-  color: #e6d2a2;
-  white-space: nowrap;
-}
-
-.tech-queue-slot.is-idle .muted-tiny {
-  margin-left: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tech-queue-main {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: grid;
-  gap: 5px;
-}
-
-.tech-queue-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.tech-options-panel {
+.factory-options-panel {
   flex: 1 0 auto;
   display: flex;
   flex-direction: column;
@@ -2217,89 +2057,6 @@ button.tech-queue-slot.is-busy:hover {
   overflow: hidden;
 }
 
-.tech-options-scroll {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-right: 3px;
-  scrollbar-width: thin;
-  scrollbar-color: #2c435f transparent;
-}
-
-.tech-option-card {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 9px;
-  border: 1px solid #223751;
-  border-left: 3px solid var(--slot-accent, var(--cyan));
-  border-radius: 3px;
-  background: var(--bay);
-  font-size: 12px;
-  flex: 0 0 auto;
-  transition: border-color 110ms ease, background-color 110ms ease;
-}
-
-.tech-option-card:hover {
-  border-color: var(--line-strong);
-  border-left-color: var(--slot-accent, var(--cyan));
-  background: var(--bay-hover);
-}
-
-button.tech-option-card.is-selectable {
-  width: 100%;
-  text-align: left;
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-}
-
-button.tech-option-card.is-selectable:hover {
-  border-color: var(--cyan);
-  border-left-color: var(--slot-accent, var(--cyan));
-  background: var(--bay-hover);
-}
-
-.tech-option-card.is-special {
-  border-color: rgba(200, 162, 90, 0.55);
-  border-left-color: var(--brass);
-}
-
-.tech-option-card.is-done {
-  border-color: #245245;
-  border-left-color: var(--slot-accent, var(--bio));
-  background: rgba(14, 34, 32, 0.85);
-}
-
-.tech-option-card.is-done:hover {
-  background: rgba(18, 42, 39, 0.9);
-}
-
-.tech-cat-tile {
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border: 1px solid color-mix(in srgb, var(--slot-accent, var(--cyan)) 42%, var(--line));
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--slot-accent, var(--cyan)) 10%, #091322);
-  flex: 0 0 auto;
-}
-
-.tech-cat-tile.is-sm {
-  width: 26px;
-  height: 26px;
-}
-
-.tech-card-main {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: grid;
-  gap: 4px;
-}
-
 .tech-card-head {
   display: flex;
   align-items: center;
@@ -2307,32 +2064,15 @@ button.tech-option-card.is-selectable:hover {
   min-width: 0;
 }
 
-.tech-card-name {
-  font-weight: 600;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tech-card-cost {
-  margin-left: auto;
-  white-space: nowrap;
-}
-
-.cmd-window-tech:has(.has-tree) {
+.cmd-window-tech {
   height: 620px;
   max-height: calc(100% - 102px);
 }
 
-.cmd-window-tech:has(.has-tree) .win-body {
+.cmd-window-tech .win-body {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-}
-
-.tech-panel-layout.has-tree {
-  flex: 1 1 auto;
-  min-height: 0;
 }
 
 .tech-tree {
@@ -2625,11 +2365,6 @@ button.tech-option-card.is-selectable:hover {
   font-size: 11px;
 }
 
-button.tech-option-card.is-selectable:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
 /* Inline resource icons used across all UI panels */
 .res-inline-icon {
   display: inline-flex;
@@ -2675,11 +2410,6 @@ button.tech-option-card.is-selectable:disabled {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-}
-
-.tech-empty-note {
-  padding: 16px 8px;
-  text-align: center;
 }
 
 /* Navigation Telemetry & Waypoint Timeline */
@@ -3830,15 +3560,11 @@ body[data-screen='game'] > #front-shell {
   }
 
   .cmd-window-tech {
-    max-height: 76%;
-  }
-
-  .cmd-window-tech:has(.has-tree) {
     height: 76dvh;
     max-height: 80%;
   }
 
-  .cmd-window-tech:has(.has-tree) .win-body {
+  .cmd-window-tech .win-body {
     padding: 8px;
     overflow: hidden;
     display: flex;
@@ -4022,18 +3748,6 @@ body[data-screen='game'] > #front-shell {
   .weapon-grid,
   .nav-metrics-grid {
     grid-template-columns: 1fr;
-  }
-
-  .tech-queue-slot.is-idle .muted-tiny {
-    display: none;
-  }
-
-  .tech-option-card {
-    flex-wrap: wrap;
-  }
-
-  .tech-option-card .btn-sm {
-    margin-left: auto;
   }
 
   .fac-group-grid {
@@ -4252,67 +3966,6 @@ body[data-screen='game'] > #front-shell {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-/* Tech Extraction Roadmap */
-.tech-roadmap-block {
-  border-color: rgba(230, 184, 92, 0.34);
-  background: rgba(26, 24, 18, 0.42);
-}
-
-.tech-roadmap-block.is-complete {
-  border-color: rgba(92, 224, 160, 0.5);
-  background: rgba(14, 38, 32, 0.55);
-}
-
-.roadmap-chain {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-  margin-top: 6px;
-}
-
-.roadmap-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 7px;
-  border-radius: 3px;
-  border: 1px solid rgba(72, 98, 128, 0.45);
-  background: rgba(12, 22, 36, 0.8);
-  color: #9bb3cd;
-  font-size: 10.5px;
-  font-weight: 600;
-}
-
-.roadmap-chip.is-done {
-  border-color: rgba(92, 224, 160, 0.45);
-  background: rgba(92, 224, 160, 0.12);
-  color: #82f0bb;
-}
-
-.roadmap-chip.is-active {
-  border-color: rgba(79, 209, 197, 0.65);
-  background: rgba(79, 209, 197, 0.18);
-  color: #aef4ec;
-  cursor: pointer;
-}
-
-.roadmap-chip.is-avail {
-  border-color: rgba(230, 184, 92, 0.55);
-  background: rgba(230, 184, 92, 0.12);
-  color: #f6d591;
-  cursor: pointer;
-}
-
-.roadmap-chip.is-avail:hover {
-  border-color: var(--cyan);
-  color: #ffffff;
-}
-
-.roadmap-chip:disabled {
-  cursor: default;
 }
 
 /* Economy All-mode per-resource net pills */

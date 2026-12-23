@@ -52,7 +52,6 @@ import {
   setPanelReadOnly,
   type BlueprintFilter,
   type PanelUiState,
-  type TechSubTab,
   type WindowId,
 } from './ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from './ui/resourceCharts.ts';
@@ -157,7 +156,6 @@ let clientScreen: ClientScreen = { phase: 'title' };
 let resourceFocus: ResourceFocus = 'all';
 let resourceHorizon: ProjectionHorizon = 120;
 let blueprintFilter: BlueprintFilter = 'all';
-let techSubTab: TechSubTab = 'research';
 let selection: ChartSelection = { kind: 'none' };
 let briefingOpen = true;
 let hoverSelection: ChartSelection = { kind: 'none' };
@@ -272,7 +270,6 @@ function getUiState(): PanelUiState {
     resourceFocus,
     resourceHorizon,
     blueprintFilter,
-    techSubTab,
     readOnly: displayedTarget !== null,
   };
 }
@@ -552,10 +549,6 @@ const panelCallbacks = {
   },
   setBlueprintFilter(filter: BlueprintFilter) {
     blueprintFilter = filter;
-    forceRefreshPanels();
-  },
-  setTechSubTab(tab: TechSubTab) {
-    techSubTab = tab;
     forceRefreshPanels();
   },
 };
@@ -1495,7 +1488,6 @@ objectivePill.addEventListener('click', () => {
     chart.setGalaxyOverview(latestView.map_half_size);
     updateZoomButtons();
   } else {
-    techSubTab = 'research';
     winMgr.open('tech');
     forceRefreshPanels();
   }

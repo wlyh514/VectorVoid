@@ -7,7 +7,6 @@ import {
   renderDrawerPanel,
   type BlueprintFilter,
   type PanelUiState,
-  type TechSubTab,
   type WindowId,
 } from '../ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
@@ -16,7 +15,6 @@ import { createMockPlayerView, MOCK_CATALOG } from './fixtures.ts';
 
 interface WindowStoryArgs {
   windowId: WindowId;
-  techSubTab: TechSubTab;
   openingResearch?: boolean;
   specialResearch: boolean;
   resourceFocus: ResourceFocus;
@@ -176,7 +174,6 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
     resourceFocus: args.resourceFocus,
     resourceHorizon: args.resourceHorizon,
     blueprintFilter: args.repairBay ? 'util' : 'all',
-    techSubTab: args.techSubTab,
   };
 
   const stage = document.createElement('div');
@@ -265,10 +262,6 @@ function createWindowStory(args: WindowStoryArgs): HTMLElement {
       uiState = { ...uiState, blueprintFilter: filter };
       rerender();
     },
-    setTechSubTab(subTab: TechSubTab) {
-      uiState = { ...uiState, techSubTab: subTab };
-      rerender();
-    },
   });
 
   syncHeader();
@@ -280,7 +273,6 @@ const meta: Meta<WindowStoryArgs> = {
   title: 'UI/Command Windows',
   argTypes: {
     windowId: { control: 'select', options: ['resources', 'ship', 'factory', 'tech', 'nav', 'combat'] },
-    techSubTab: { control: 'select', options: ['research', 'tree'] },
     resourceFocus: { control: 'select', options: ['all', 'fuel', 'biomass', 'mineral', 'population'] },
     resourceHorizon: { control: 'select', options: [60, 120, 300] },
     biomassDepleted: { control: 'boolean' },
@@ -293,7 +285,6 @@ const meta: Meta<WindowStoryArgs> = {
   },
   args: {
     windowId: 'resources',
-    techSubTab: 'research',
     specialResearch: false,
     resourceFocus: 'all',
     resourceHorizon: 120,
@@ -333,23 +324,18 @@ export const FactoryMobilePanel: Story = {
   globals: { viewport: { value: 'mobile1', isRotated: false } },
 };
 export const ShipBiomassDepleted: Story = { args: { windowId: 'ship', biomassDepleted: true } };
-export const TechOpeningResearch: Story = {
+export const TechWindow: Story = { args: { windowId: 'tech', pulsarBoost: false } };
+export const TechTreeOpening: Story = {
   args: { windowId: 'tech', openingResearch: true, pulsarBoost: false },
 };
-export const TechWindow: Story = { args: { windowId: 'tech', techSubTab: 'research', pulsarBoost: true } };
-export const TechSpecialResearch: Story = { args: { windowId: 'tech', specialResearch: true } };
 export const TechAcceleratedResearch: Story = {
-  args: { windowId: 'tech', techSubTab: 'research', researchProgressMultiplier: 2, pulsarBoost: false },
-};
-export const TechTree: Story = { args: { windowId: 'tech', techSubTab: 'tree', pulsarBoost: false } };
-export const TechTreeOpening: Story = {
-  args: { windowId: 'tech', techSubTab: 'tree', openingResearch: true },
+  args: { windowId: 'tech', researchProgressMultiplier: 2, pulsarBoost: false },
 };
 export const TechTreeMobile: Story = {
-  args: { windowId: 'tech', techSubTab: 'tree', pulsarBoost: false },
+  args: { windowId: 'tech', pulsarBoost: false },
   globals: { viewport: { value: 'mobile1', isRotated: false } },
 };
-export const TechTreePaused: Story = { args: { windowId: 'tech', techSubTab: 'tree', specialResearch: true } };
+export const TechTreePaused: Story = { args: { windowId: 'tech', specialResearch: true } };
 export const NavWindow: Story = { args: { windowId: 'nav' } };
 export const NavRouteMobile: Story = {
   args: { windowId: 'nav' },

@@ -11,7 +11,6 @@ import {
   renderContextInspector,
   type BlueprintFilter,
   type PanelUiState,
-  type TechSubTab,
   type WindowId,
 } from '../ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
@@ -72,7 +71,6 @@ const meta: Meta<ConsoleStoryArgs> = {
       resourceFocus: args.lowFuel ? 'fuel' : 'all',
       resourceHorizon: 120,
       blueprintFilter: 'all',
-      techSubTab: 'research',
       readOnly: args.readOnly,
     };
     let selection: ChartSelection = { kind: 'gate', gateId: 0 };
@@ -274,10 +272,6 @@ const meta: Meta<ConsoleStoryArgs> = {
         },
         setBlueprintFilter(filter: BlueprintFilter) {
           uiState = { ...uiState, blueprintFilter: filter };
-          refresh();
-        },
-        setTechSubTab(subTab: TechSubTab) {
-          uiState = { ...uiState, techSubTab: subTab };
           refresh();
         },
       },
