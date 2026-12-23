@@ -599,8 +599,6 @@ function syncClientScreen(): void {
     } else if (clientScreen.phase === 'lobby') {
       renderLobby();
       lobbyPanel.heading.focus({ preventScroll: true });
-    } else {
-      cfgName.focus({ preventScroll: true });
     }
     return;
   }
