@@ -1,7 +1,9 @@
 use crate::combat::MiniBlackhole;
 use crate::math::{impact_fraction, Vec2, TAU};
 use crate::ship::{NavMode, OrbitFollowLock, RouteStop, ShipId, ShipNav, ShipPhysics};
-use crate::world::{Galaxy, Planet, Star, PULSAR_BONUS_CAP, PULSAR_RESEARCH_FLUX};
+use crate::world::{
+    Galaxy, Planet, Star, PULSAR_BONUS_CAP, PULSAR_RESEARCH_FLUX, WORMHOLE_DETOUR_OVERHEAD,
+};
 use serde::{Deserialize, Serialize};
 
 pub const SIM_DT: f64 = 1.0 / 60.0;
@@ -43,9 +45,6 @@ const FOLLOW_VEL_TOL: f64 = 18.0;
 const FOLLOW_BASE_FUEL_RATE: f64 = 0.14;
 
 const WORMHOLE_COOLDOWN_SEC: f64 = 1.5;
-/// Small overhead for steering into/out of a wormhole so autopilot only detours
-/// when a wormhole gives a real shortcut and never oscillates near a mouth.
-const WORMHOLE_DETOUR_OVERHEAD: f64 = 240.0;
 const MAX_WORMHOLES: usize = 24;
 
 /// Shortest travel distance from `origin` to `dest`, considering 1-hop and multi-hop

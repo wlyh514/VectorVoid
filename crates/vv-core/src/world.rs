@@ -54,6 +54,9 @@ pub const GATE_ACTIVATE_TIME: f64 = 20.0;
 
 pub const WORMHOLE_RADIUS: f64 = 56.0;
 pub const WORMHOLE_VISION_DISTANCE_FACTOR: f64 = 0.5;
+/// Small overhead for steering into/out of a wormhole so autopilot and map generation
+/// only treat a wormhole as a shortcut when it gives a real travel-distance reduction.
+pub const WORMHOLE_DETOUR_OVERHEAD: f64 = 240.0;
 
 pub const PULSAR_EXPOSURE_RADIUS: f64 = 1280.0;
 pub const PULSAR_RESEARCH_FLUX: f64 = 180_000.0;
@@ -1012,6 +1015,378 @@ fn generate_special_projects(
     projects
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WormholePairRole {
+    /// Connects an inner/core mouth to an outer/mid-outer mouth (large center-distance contrast)
+    /// while also preferring placements that shorten pairwise star travel.
+    RadialBridge,
+    /// Connects star-rich corridors so many pairwise star shortest distances are meaningfully reduced.
+    StarShortcut,
+}
+
+const MAX_WORMHOLE_EVAL_STARS: usize = 48;
+
+fn select_eval_star_positions(stars: &[Star]) -> Vec<Vec2> {
+    if stars.len() <= MAX_WORMHOLE_EVAL_STARS {
+        return stars.iter().map(|s| s.pos).collect();
+    }
+    let mut selected = Vec::with_capacity(MAX_WORMHOLE_EVAL_STARS);
+    for k in 0..MAX_WORMHOLE_EVAL_STARS {
+        let idx = (k * stars.len()) / MAX_WORMHOLE_EVAL_STARS;
+        selected.push(stars[idx].pos);
+    }
+    selected
+}
+
+/// Computes exact all-pairs shortest distances among `star_pos` taking into account direct flight
+/// and 1-hop / multi-hop traversal through all currently placed `wormholes`.
+fn update_star_pair_distances(star_pos: &[Vec2], wormholes: &[Wormhole], dist: &mut [f64]) {
+    let n = star_pos.len();
+    for i in 0..n {
+        dist[i * n + i] = 0.0;
+        for j in (i + 1)..n {
+            let d = star_pos[i].dist(star_pos[j]);
+            dist[i * n + j] = d;
+            dist[j * n + i] = d;
+        }
+    }
+    let k = wormholes.len().min(8);
+    if k == 0 || n < 2 {
+        return;
+    }
+
+    // Shortest cost from standing at exit mouth `u` to standing at exit mouth `v`.
+    let mut exit_cost = [[f64::INFINITY; 8]; 8];
+    for u in 0..k {
+        exit_cost[u][u] = 0.0;
+        for e in 0..k {
+            if e == u {
+                continue;
+            }
+            let exit_v = wormholes[e].partner_id as usize;
+            if exit_v < k {
+                let c = wormholes[u].pos.dist(wormholes[e].pos) + WORMHOLE_DETOUR_OVERHEAD;
+                if c < exit_cost[u][exit_v] {
+                    exit_cost[u][exit_v] = c;
+                }
+            }
+        }
+    }
+    for m in 0..k {
+        for u in 0..k {
+            let um = exit_cost[u][m];
+            if !um.is_finite() {
+                continue;
+            }
+            for v in 0..k {
+                let cand = um + exit_cost[m][v];
+                if cand < exit_cost[u][v] {
+                    exit_cost[u][v] = cand;
+                }
+            }
+        }
+    }
+
+    let mut star_wh = vec![0.0f64; n * k];
+    for i in 0..n {
+        for w in 0..k {
+            star_wh[i * k + w] = star_pos[i].dist(wormholes[w].pos);
+        }
+    }
+
+    let mut star_to_exit = vec![f64::INFINITY; n * k];
+    for i in 0..n {
+        for e in 0..k {
+            let p = wormholes[e].partner_id as usize;
+            if p >= k {
+                continue;
+            }
+            let base = star_wh[i * k + e] + WORMHOLE_DETOUR_OVERHEAD;
+            for v in 0..k {
+                let c = base + exit_cost[p][v];
+                if c < star_to_exit[i * k + v] {
+                    star_to_exit[i * k + v] = c;
+                }
+            }
+        }
+    }
+
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let mut best = dist[i * n + j];
+            for v in 0..k {
+                let via = star_to_exit[i * k + v] + star_wh[j * k + v];
+                if via < best {
+                    best = via;
+                }
+            }
+            dist[i * n + j] = best;
+            dist[j * n + i] = best;
+        }
+    }
+}
+
+/// Evaluates how much adding a candidate wormhole pair `(a, b)` improves current pairwise star
+/// shortest distances. Returns `(impacted_frac, mean_rel_saving)`:
+/// - `impacted_frac`: fraction of star pairs shortened by at least 8%
+/// - `mean_rel_saving`: mean relative distance reduction across all star pairs
+fn evaluate_pair_star_impact(da: &[f64], db: &[f64], cur_dist: &[f64], n: usize) -> (f64, f64) {
+    if n < 2 {
+        return (0.0, 0.0);
+    }
+    let total_pairs = (n * (n - 1)) / 2;
+    let mut impacted = 0usize;
+    let mut total_rel_saving = 0.0f64;
+    for i in 0..n {
+        let dai = da[i] + WORMHOLE_DETOUR_OVERHEAD;
+        let dbi = db[i] + WORMHOLE_DETOUR_OVERHEAD;
+        let row = i * n;
+        for j in (i + 1)..n {
+            let cur = cur_dist[row + j];
+            let via = (dai + db[j]).min(dbi + da[j]);
+            if via < cur && cur > 1e-6 {
+                let rel = (cur - via) / cur;
+                if rel >= 0.08 {
+                    impacted += 1;
+                }
+                total_rel_saving += rel;
+            }
+        }
+    }
+    let denom = total_pairs as f64;
+    (impacted as f64 / denom, total_rel_saving / denom)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_wormhole_candidates(
+    map_half_size: f64,
+    usable: f64,
+    max_r: f64,
+    stars: &[Star],
+    gates: &[WarpGate],
+    existing: &[Wormhole],
+    min_other: f64,
+    star_pad: f64,
+    rng: &mut Rng,
+) -> Vec<Vec2> {
+    let max_r_sq = max_r * max_r;
+    let min_other_sq = min_other * min_other;
+    let gate_clear_sq = (GATE_DOCK_RADIUS + 320.0) * (GATE_DOCK_RADIUS + 320.0);
+    let dedupe_sq = (usable * 0.075) * (usable * 0.075);
+
+    let is_clear = |p: Vec2| -> bool {
+        if p.x.abs() > usable || p.y.abs() > usable || p.len_sq() > max_r_sq {
+            return false;
+        }
+        if stars.iter().any(|s| {
+            let d = s.radius + star_pad;
+            s.pos.dist_sq(p) < d * d
+        }) {
+            return false;
+        }
+        if gates.iter().any(|g| g.pos.dist_sq(p) < gate_clear_sq) {
+            return false;
+        }
+        if existing.iter().any(|w| w.pos.dist_sq(p) < min_other_sq) {
+            return false;
+        }
+        true
+    };
+
+    let mut cands: Vec<Vec2> = Vec::with_capacity(52);
+    let try_push = |cands: &mut Vec<Vec2>, p: Vec2, dedupe: bool| -> bool {
+        if !is_clear(p) {
+            return false;
+        }
+        if dedupe && cands.iter().any(|q| q.dist_sq(p) < dedupe_sq) {
+            return false;
+        }
+        cands.push(p);
+        true
+    };
+
+    // 1. Inner / core radial candidates (guarantees strong radial-contrast options near map center).
+    let mut inner_added = 0usize;
+    for _ in 0..120 {
+        if inner_added >= 14 {
+            break;
+        }
+        let r = rng.range_f64(usable * 0.04, usable * 0.42);
+        let ang = rng.range_f64(0.0, TAU);
+        if try_push(&mut cands, Vec2::from_angle(ang) * r, true) {
+            inner_added += 1;
+        }
+    }
+
+    // 2. Star-neighborhood & cluster-midpoint candidates (maximizes pairwise star shortcut impact).
+    if !stars.is_empty() {
+        let near_extra = (map_half_size * 0.11).clamp(220.0, 750.0);
+        let cluster_span_sq = (map_half_size * 0.58) * (map_half_size * 0.58);
+        let mid_jitter = (map_half_size * 0.06).clamp(160.0, 480.0);
+        let mut star_added = 0usize;
+        for attempt in 0..160 {
+            if star_added >= 20 {
+                break;
+            }
+            let s1 = &stars[rng.range_usize(stars.len())];
+            let cand = if attempt % 2 == 0 || stars.len() < 2 {
+                let ang = rng.range_f64(0.0, TAU);
+                let off = s1.radius + star_pad + rng.range_f64(25.0, near_extra);
+                s1.pos + Vec2::from_angle(ang) * off
+            } else {
+                // Find a nearby neighbor star to sample inside a star cluster corridor.
+                let start = rng.range_usize(stars.len());
+                let mut partner_pos = None;
+                for step in 0..stars.len() {
+                    let s2 = &stars[(start + step) % stars.len()];
+                    if s2.id != s1.id && s1.pos.dist_sq(s2.pos) <= cluster_span_sq {
+                        partner_pos = Some(s2.pos);
+                        break;
+                    }
+                }
+                if let Some(p2) = partner_pos {
+                    let t = rng.range_f64(0.25, 0.75);
+                    let j_ang = rng.range_f64(0.0, TAU);
+                    let j_r = rng.range_f64(0.0, mid_jitter);
+                    s1.pos * (1.0 - t) + p2 * t + Vec2::from_angle(j_ang) * j_r
+                } else {
+                    let ang = rng.range_f64(0.0, TAU);
+                    let off = s1.radius + star_pad + rng.range_f64(25.0, near_extra);
+                    s1.pos + Vec2::from_angle(ang) * off
+                }
+            };
+            if try_push(&mut cands, cand, true) {
+                star_added += 1;
+            }
+        }
+    }
+
+    // 3. Mid & outer ring candidates (kept inside the inscribed disk rather than far empty corners).
+    let mut outer_added = 0usize;
+    for _ in 0..120 {
+        if outer_added >= 14 {
+            break;
+        }
+        let r = rng.range_f64(usable * 0.42, usable * 0.96);
+        let ang = rng.range_f64(0.0, TAU);
+        if try_push(&mut cands, Vec2::from_angle(ang) * r, true) {
+            outer_added += 1;
+        }
+    }
+
+    // 4. Fallback top-up on crowded maps without deduplication.
+    for _ in 0..100 {
+        if cands.len() >= 24 {
+            break;
+        }
+        let r = rng.range_f64(usable * 0.04, max_r);
+        let ang = rng.range_f64(0.0, TAU);
+        try_push(&mut cands, Vec2::from_angle(ang) * r, false);
+    }
+
+    cands
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_wormhole_pair(
+    candidates: &[Vec2],
+    cand_r: &[f64],
+    cand_star_dist: &[f64],
+    cur_dist: &[f64],
+    star_count: usize,
+    pair_d_sq: f64,
+    role: WormholePairRole,
+    relaxed: bool,
+    rng: &mut Rng,
+) -> Option<(Vec2, Vec2)> {
+    let m = candidates.len();
+    if m < 2 {
+        return None;
+    }
+
+    let min_radial_diff = if relaxed { 0.24 } else { 0.34 };
+    let max_inner_r = if relaxed { 0.54 } else { 0.44 };
+
+    const TOP_K: usize = 6;
+    let mut top = [(0usize, 0usize, f64::NEG_INFINITY); TOP_K];
+    let mut top_len = 0usize;
+
+    for ca in 0..m {
+        let a = candidates[ca];
+        let ra = cand_r[ca];
+        let da = &cand_star_dist[ca * star_count..(ca + 1) * star_count];
+        for cb in (ca + 1)..m {
+            let b = candidates[cb];
+            if a.dist_sq(b) < pair_d_sq {
+                continue;
+            }
+            let rb = cand_r[cb];
+            let radial_diff = (ra - rb).abs();
+            let inner_r = ra.min(rb);
+
+            if role == WormholePairRole::RadialBridge
+                && (radial_diff < min_radial_diff || inner_r > max_inner_r)
+            {
+                continue;
+            }
+
+            let db = &cand_star_dist[cb * star_count..(cb + 1) * star_count];
+            let (impacted_frac, mean_rel_saving) =
+                evaluate_pair_star_impact(da, db, cur_dist, star_count);
+            let star_impact_score =
+                impacted_frac * 0.65 + (mean_rel_saving * 2.5).min(1.0) * 0.35;
+
+            let score = match role {
+                WormholePairRole::RadialBridge => {
+                    let radial_score = (radial_diff / 0.55).min(1.0);
+                    radial_score * 0.50 + (star_impact_score * 1.6).min(1.0) * 0.50
+                }
+                WormholePairRole::StarShortcut => {
+                    let outer_void_penalty = if inner_r > 0.84 {
+                        ((inner_r - 0.84) / 0.16).min(1.0) * 0.04
+                    } else {
+                        0.0
+                    };
+                    star_impact_score + 0.02 * radial_diff - outer_void_penalty
+                }
+            };
+
+            if top_len < TOP_K || score > top[top_len - 1].2 {
+                let mut pos = top_len.min(TOP_K - 1);
+                if top_len < TOP_K {
+                    top_len += 1;
+                }
+                while pos > 0 && score > top[pos - 1].2 {
+                    top[pos] = top[pos - 1];
+                    pos -= 1;
+                }
+                top[pos] = (ca, cb, score);
+            }
+        }
+    }
+
+    if top_len == 0 {
+        return None;
+    }
+
+    let best_score = top[0].2;
+    let threshold = if best_score > 0.0 {
+        best_score * 0.88
+    } else {
+        best_score - 0.02
+    };
+    let mut eligible = 1usize;
+    while eligible < top_len && top[eligible].2 >= threshold {
+        eligible += 1;
+    }
+    let (ca, cb, _) = top[rng.range_usize(eligible)];
+    if rng.chance(0.5) {
+        Some((candidates[ca], candidates[cb]))
+    } else {
+        Some((candidates[cb], candidates[ca]))
+    }
+}
+
 fn generate_wormholes(
     map_half_size: f64,
     stars: &[Star],
@@ -1032,56 +1407,83 @@ fn generate_wormholes(
     let min_pair_dist = (map_half_size * 0.72).max(2000.0);
     let min_wh_dist = (map_half_size * 0.28).clamp(1050.0, 3200.0);
 
+    let eval_stars = select_eval_star_positions(stars);
+    let star_count = eval_stars.len();
+    let mut cur_dist = vec![0.0f64; star_count * star_count];
     let mut wormholes: Vec<Wormhole> = Vec::with_capacity(target_pairs * 2);
-
-    let is_clear = |p: Vec2, existing: &[Wormhole], min_other: f64, star_pad: f64| -> bool {
-        if stars.iter().any(|s| {
-            let d = s.radius + star_pad;
-            s.pos.dist_sq(p) < d * d
-        }) {
-            return false;
-        }
-        if gates.iter().any(|g| {
-            let d = GATE_DOCK_RADIUS + 320.0;
-            g.pos.dist_sq(p) < d * d
-        }) {
-            return false;
-        }
-        if existing.iter().any(|w| w.pos.dist_sq(p) < min_other * min_other) {
-            return false;
-        }
-        true
-    };
+    update_star_pair_distances(&eval_stars, &wormholes, &mut cur_dist);
 
     for pair_idx in 0..target_pairs {
+        let primary_role = match pair_idx {
+            0 => WormholePairRole::RadialBridge,
+            1 => WormholePairRole::StarShortcut,
+            _ => {
+                if rng.chance(0.5) {
+                    WormholePairRole::RadialBridge
+                } else {
+                    WormholePairRole::StarShortcut
+                }
+            }
+        };
+
         let mut chosen_pair: Option<(Vec2, Vec2)> = None;
         for pass in 0..2 {
-            let other_d = if pass == 0 { min_wh_dist } else { min_wh_dist * 0.72 };
-            let pair_d = if pass == 0 { min_pair_dist } else { min_pair_dist * 0.78 };
-            let star_pad = if pass == 0 { 440.0 } else { 320.0 };
+            let relaxed = pass == 1;
+            let other_d = if relaxed { min_wh_dist * 0.72 } else { min_wh_dist };
+            let pair_d = if relaxed { min_pair_dist * 0.78 } else { min_pair_dist };
+            let star_pad = if relaxed { 320.0 } else { 440.0 };
+            let max_r = if relaxed { usable * 1.12 } else { usable };
 
-            let mut pos_a: Option<Vec2> = None;
-            for _ in 0..120 {
-                let cand = Vec2::new(rng.range_f64(-usable, usable), rng.range_f64(-usable, usable));
-                if is_clear(cand, &wormholes, other_d, star_pad) {
-                    pos_a = Some(cand);
-                    break;
+            let candidates = collect_wormhole_candidates(
+                map_half_size,
+                usable,
+                max_r,
+                stars,
+                gates,
+                &wormholes,
+                other_d,
+                star_pad,
+                rng,
+            );
+            if candidates.len() < 2 {
+                continue;
+            }
+
+            let cand_r: Vec<f64> = candidates.iter().map(|p| p.len() / usable).collect();
+            let mut cand_star_dist = vec![0.0f64; candidates.len() * star_count];
+            for (c, &p) in candidates.iter().enumerate() {
+                let base = c * star_count;
+                for (i, &sp) in eval_stars.iter().enumerate() {
+                    cand_star_dist[base + i] = p.dist(sp);
                 }
             }
-            let Some(a) = pos_a else { continue };
 
-            let mut pos_b: Option<Vec2> = None;
-            for _ in 0..140 {
-                let cand = Vec2::new(rng.range_f64(-usable, usable), rng.range_f64(-usable, usable));
-                if a.dist_sq(cand) >= pair_d * pair_d
-                    && is_clear(cand, &wormholes, other_d, star_pad)
-                {
-                    pos_b = Some(cand);
-                    break;
-                }
+            let pair_d_sq = pair_d * pair_d;
+            chosen_pair = pick_wormhole_pair(
+                &candidates,
+                &cand_r,
+                &cand_star_dist,
+                &cur_dist,
+                star_count,
+                pair_d_sq,
+                primary_role,
+                relaxed,
+                rng,
+            );
+            if chosen_pair.is_none() && primary_role == WormholePairRole::RadialBridge {
+                chosen_pair = pick_wormhole_pair(
+                    &candidates,
+                    &cand_r,
+                    &cand_star_dist,
+                    &cur_dist,
+                    star_count,
+                    pair_d_sq,
+                    WormholePairRole::StarShortcut,
+                    relaxed,
+                    rng,
+                );
             }
-            if let Some(b) = pos_b {
-                chosen_pair = Some((a, b));
+            if chosen_pair.is_some() {
                 break;
             }
         }
@@ -1104,6 +1506,7 @@ fn generate_wormholes(
                 pos: b,
                 radius: WORMHOLE_RADIUS,
             });
+            update_star_pair_distances(&eval_stars, &wormholes, &mut cur_dist);
         }
     }
 
@@ -1311,7 +1714,7 @@ impl Galaxy {
         let special_projects =
             generate_special_projects(&stars, &planets, &spawn_star_ids, civ_count, &mut rng);
 
-        // 7. Place paired wormholes randomly across the galaxy, never too close to each other or stars.
+        // 7. Place paired wormholes with radial center-distance contrast and high pairwise star shortcut impact.
         let wormholes = generate_wormholes(map_half_size, &stars, &gates, &mut rng);
 
         // 8. Build static spatial grid over stars for O(local) physics & vision queries.
@@ -1536,5 +1939,220 @@ impl Galaxy {
                     .iter()
                     .any(|l| Vec2::new(l.x, l.y).dist_sq(pos) <= l.radius * l.radius)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn direct_pair_impact(stars: &[Star], a: Vec2, b: Vec2) -> f64 {
+        let n = stars.len();
+        if n < 2 {
+            return 0.0;
+        }
+        let mut total_pairs = 0usize;
+        let mut impacted = 0usize;
+        for i in 0..n {
+            let da_i = stars[i].pos.dist(a) + WORMHOLE_DETOUR_OVERHEAD;
+            let db_i = stars[i].pos.dist(b) + WORMHOLE_DETOUR_OVERHEAD;
+            for j in (i + 1)..n {
+                total_pairs += 1;
+                let direct = stars[i].pos.dist(stars[j].pos);
+                let via = (da_i + stars[j].pos.dist(b)).min(db_i + stars[j].pos.dist(a));
+                if via < direct && direct > 1e-6 && (direct - via) / direct >= 0.08 {
+                    impacted += 1;
+                }
+            }
+        }
+        impacted as f64 / total_pairs as f64
+    }
+
+    #[test]
+    fn wormhole_pairs_have_radial_contrast_or_high_star_shortcut_impact() {
+        let configs: &[(&str, usize, GalaxyConfig)] = &[
+            ("default", 4, GalaxyConfig::default()),
+            (
+                "small_sparse",
+                2,
+                GalaxyConfig {
+                    map_half_size: MIN_MAP_HALF_SIZE,
+                    star_density: MIN_STAR_DENSITY,
+                    pulsar_count: 1,
+                    gate_count: 1,
+                    ..GalaxyConfig::default()
+                },
+            ),
+            (
+                "small_dense",
+                6,
+                GalaxyConfig {
+                    map_half_size: MIN_MAP_HALF_SIZE,
+                    star_density: 2.0,
+                    pulsar_count: 3,
+                    gate_count: 4,
+                    ..GalaxyConfig::default()
+                },
+            ),
+            (
+                "large",
+                10,
+                GalaxyConfig {
+                    map_half_size: 12_000.0,
+                    star_density: 1.4,
+                    pulsar_count: 6,
+                    gate_count: 4,
+                    ..GalaxyConfig::default()
+                },
+            ),
+            (
+                "max_dense",
+                31,
+                GalaxyConfig {
+                    map_half_size: MAX_MAP_HALF_SIZE,
+                    star_density: MAX_STAR_DENSITY,
+                    pulsar_count: 10,
+                    gate_count: 6,
+                    ..GalaxyConfig::default()
+                },
+            ),
+        ];
+
+        for &(label, civ_count, cfg) in configs {
+            let seeds = if label == "max_dense" { 10 } else { 40 };
+            let mut total_pairs = 0usize;
+            let mut sum_radial_diff = 0.0f64;
+            let mut sum_impact = 0.0f64;
+            let mut galaxies_with_radial = 0usize;
+            let mut edge_to_edge_low_impact = 0usize;
+
+            for s in 0..seeds {
+                let seed = 10_000 + (s as u64) * 7919 + label.len() as u64;
+                let g = Galaxy::generate(seed, civ_count, cfg);
+                let whs = &g.wormholes;
+                assert!(
+                    (4..=6).contains(&whs.len()) && whs.len() % 2 == 0,
+                    "{label} seed={seed}: expected 4-6 wormholes, got {}",
+                    whs.len()
+                );
+
+                let margin = (g.map_half_size * 0.14).clamp(580.0, 1400.0);
+                let usable = (g.map_half_size - margin).max(1000.0);
+                let min_pair = g.map_half_size * 0.72 * 0.75;
+                let min_other = (g.map_half_size * 0.28).clamp(1050.0, 3200.0) * 0.70;
+
+                let mut has_radial = false;
+                for pair_idx in 0..(whs.len() / 2) {
+                    let a = &whs[pair_idx * 2];
+                    let b = &whs[pair_idx * 2 + 1];
+                    assert_eq!(a.partner_id, b.id);
+                    assert_eq!(b.partner_id, a.id);
+                    assert!(
+                        a.pos.dist(b.pos) >= min_pair,
+                        "{label} seed={seed}: pair too close"
+                    );
+                    for wh in [a, b] {
+                        for other in whs {
+                            if other.id != wh.id {
+                                assert!(
+                                    wh.pos.dist(other.pos) >= min_other,
+                                    "{label} seed={seed}: wormholes too close"
+                                );
+                            }
+                        }
+                        for star in &g.stars {
+                            assert!(
+                                wh.pos.dist(star.pos) >= star.radius + 300.0,
+                                "{label} seed={seed}: wormhole too close to star"
+                            );
+                        }
+                    }
+
+                    let ra = a.pos.len() / usable;
+                    let rb = b.pos.len() / usable;
+                    let r_diff = (ra - rb).abs();
+                    let inner_r = ra.min(rb);
+                    let impacted = direct_pair_impact(&g.stars, a.pos, b.pos);
+
+                    total_pairs += 1;
+                    sum_radial_diff += r_diff;
+                    sum_impact += impacted;
+
+                    let is_radial = r_diff >= 0.24 && inner_r <= 0.55;
+                    let is_high_impact = impacted >= 0.15;
+                    if is_radial {
+                        has_radial = true;
+                    }
+                    if !is_radial && !is_high_impact {
+                        edge_to_edge_low_impact += 1;
+                    }
+                }
+                if has_radial {
+                    galaxies_with_radial += 1;
+                }
+            }
+
+            assert_eq!(
+                galaxies_with_radial, seeds,
+                "{label}: every generated galaxy should include a radial-contrast wormhole pair"
+            );
+            assert_eq!(
+                edge_to_edge_low_impact, 0,
+                "{label}: every wormhole pair should either differ meaningfully in center distance or shorten many pairwise star routes"
+            );
+            assert!(
+                sum_radial_diff / total_pairs as f64 >= 0.30,
+                "{label}: average normalized radial difference too small"
+            );
+            assert!(
+                sum_impact / total_pairs as f64 >= 0.18,
+                "{label}: average pairwise star shortcut impact too small"
+            );
+        }
+    }
+
+    #[test]
+    fn star_pair_distance_update_handles_multi_hop_wormholes() {
+        let stars = [
+            Vec2::new(0.0, 0.0),
+            Vec2::new(10_000.0, 0.0),
+        ];
+        // Two wormhole pairs chained: (0,0) -> WH0(100,0) => WH1(4000,0) -> WH2(4100,0) => WH3(9900,0) -> (10000,0)
+        // Total 2-hop distance = 100 + 240 + 100 + 240 + 100 = 780 << 10000.
+        let whs = vec![
+            Wormhole {
+                id: 0,
+                partner_id: 1,
+                name: "WH-1A".into(),
+                pos: Vec2::new(100.0, 0.0),
+                radius: WORMHOLE_RADIUS,
+            },
+            Wormhole {
+                id: 1,
+                partner_id: 0,
+                name: "WH-1B".into(),
+                pos: Vec2::new(4000.0, 0.0),
+                radius: WORMHOLE_RADIUS,
+            },
+            Wormhole {
+                id: 2,
+                partner_id: 3,
+                name: "WH-2A".into(),
+                pos: Vec2::new(4100.0, 0.0),
+                radius: WORMHOLE_RADIUS,
+            },
+            Wormhole {
+                id: 3,
+                partner_id: 2,
+                name: "WH-2B".into(),
+                pos: Vec2::new(9900.0, 0.0),
+                radius: WORMHOLE_RADIUS,
+            },
+        ];
+        let mut dist = vec![0.0; 4];
+        update_star_pair_distances(&stars, &whs, &mut dist);
+        let expected = 100.0 + WORMHOLE_DETOUR_OVERHEAD + 100.0 + WORMHOLE_DETOUR_OVERHEAD + 100.0;
+        assert!((dist[1] - expected).abs() < 1e-6, "got {} expected {}", dist[1], expected);
+        assert!((dist[2] - expected).abs() < 1e-6);
     }
 }
