@@ -2414,9 +2414,11 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       'wormhole_stabilization',
       opts.catalog,
     );
-    const wormholeVision =
-      wormholeStabilized &&
-      hasCatalogTech(ship.completed_tech_mask, 'deep_scan_array', opts.catalog);
+    const wormholeVision = hasCatalogTech(
+      ship.completed_tech_mask,
+      'deep_scan_array',
+      opts.catalog,
+    );
 
     paintBackground();
     paintDustClouds(view, false);

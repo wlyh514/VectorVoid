@@ -291,7 +291,7 @@ test('Cosmic dust clouds attenuate Lv1 (0.1x) and Lv2 (0.4x) directional vision 
   assert.equal(mem.classifyPoint(1800, 0, v), 'unexplored');
 });
 
-test('cross-wormhole vision projects 50% remaining sensor range out of paired wormhole', () => {
+test('cross-wormhole vision projects 80% remaining sensor range out of paired wormhole', () => {
   const wormholes = [
     { id: 0, partner_id: 1, name: 'WH-1A', pos: { x: 400, y: 0 }, radius: 56 },
     { id: 1, partner_id: 0, name: 'WH-1B', pos: { x: 4000, y: 0 }, radius: 56 },
@@ -302,20 +302,20 @@ test('cross-wormhole vision projects 50% remaining sensor range out of paired wo
     wormholes,
   });
 
-  // Remaining range at WH-1A is 2000 - 400 = 1600 -> 50% reduction gives 800 km around WH-1B!
-  assert.equal(wormholeVisionRadius(v, wormholes[1], 2000, 0.1), 800);
+  // Remaining range at WH-1A is 2000 - 400 = 1600 -> 80% gives 1280 km around WH-1B!
+  assert.equal(wormholeVisionRadius(v, wormholes[1], 2000, 0.1), 1280);
   assert.equal(wormholeVisionRadius(v, wormholes[0], 2000, 0.1), 0);
   assert.equal(collectWormholeFovSources(v, false).length, 0);
   const sources = collectWormholeFovSources(v, true);
   assert.equal(sources.length, 1);
   assert.equal(sources[0].id, 1);
-  assert.equal(sources[0].radius, 800);
+  assert.equal(sources[0].radius, 1280);
 
   const mem = new FogMemory();
   mem.sync(v, false);
-  assert.equal(mem.classifyPoint(4700, 0, v, false), 'unexplored');
+  assert.equal(mem.classifyPoint(5200, 0, v, false), 'unexplored');
 
   mem.sync(v, true);
-  assert.equal(mem.classifyPoint(4700, 0, v, true), 'fov');
-  assert.equal(mem.classifyPoint(4900, 0, v, true), 'unexplored');
+  assert.equal(mem.classifyPoint(5200, 0, v, true), 'fov');
+  assert.equal(mem.classifyPoint(5350, 0, v, true), 'unexplored');
 });

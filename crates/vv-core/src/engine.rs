@@ -4127,7 +4127,7 @@ mod tests {
     }
 
     #[test]
-    fn wormhole_vision_requires_stabilization_and_deep_scan_with_half_distance() {
+    fn wormhole_vision_requires_deep_scan_with_eighty_percent_distance() {
         let mut w = GameWorld::new(MatchConfig {
             ai_count: 1,
             pulsar_count: 0,
@@ -4142,9 +4142,6 @@ mod tests {
         w.galaxy.planets.clear();
         w.galaxy.special_projects.clear();
         w.galaxy.dust_clouds.clear();
-        w.metas[1].is_human = true;
-        w.metas[1].personality = None;
-        w.apply_command(1, Command::ClearRoute);
         w.galaxy.star_grid = crate::world::StarSpatialGrid::build(&[], w.galaxy.map_half_size);
         w.galaxy.wormholes = vec![
             crate::world::Wormhole {
@@ -4176,34 +4173,25 @@ mod tests {
             "WormholeStabilization alone must not grant cross-wormhole vision"
         );
 
-        // Only DeepScanArray (no WormholeStabilization) -> NO vision across wormhole!
+        // DeepScanArray alone (without WormholeStabilization) -> sensor_range = 1250 + 950 = 2200 km.
+        // Distance to WH-1A is 400 km -> remaining = 1800 km -> 80% = 1440 km out of WH-1B!
         w.techs[0].completed_mask = TechId::DeepScanArray.bit();
-        w.update_intel();
-        assert!(
-            w.build_player_view(0).contacts.is_empty(),
-            "DeepScanArray alone must not grant cross-wormhole vision"
-        );
-
-        // Both WormholeStabilization + DeepScanArray -> sensor_range = 1250 + 950 = 2200 km.
-        // Distance to WH-1A is 400 km -> remaining = 1800 km -> 50% reduction = 900 km out of WH-1B!
-        w.techs[0].completed_mask =
-            TechId::WormholeStabilization.bit() | TechId::DeepScanArray.bit();
         w.update_intel();
         assert!((w.intels[0].sensor_range - 2200.0).abs() < 1e-6);
 
-        // Inside 900 km of WH-1B (at 850 km): MUST be visible!
-        w.physics[1].pos = Vec2::new(3850.0, 0.0);
+        // Inside 1440 km of WH-1B (at 1400 km): MUST be visible!
+        w.physics[1].pos = Vec2::new(4400.0, 0.0);
         assert_eq!(
             w.build_player_view(0).contacts.len(),
             1,
-            "ship within 50% reduced cross-wormhole range (850 <= 900 km) must be visible"
+            "ship within 80% cross-wormhole range (1400 <= 1440 km) must be visible with DeepScanArray alone"
         );
 
-        // Outside 900 km of WH-1B (at 950 km): MUST NOT be visible!
-        w.physics[1].pos = Vec2::new(3950.0, 0.0);
+        // Outside 1440 km of WH-1B (at 1480 km): MUST NOT be visible!
+        w.physics[1].pos = Vec2::new(4480.0, 0.0);
         assert!(
             w.build_player_view(0).contacts.is_empty(),
-            "ship beyond 50% reduced cross-wormhole range (950 > 900 km) must stay hidden"
+            "ship beyond 80% cross-wormhole range (1480 > 1440 km) must stay hidden"
         );
     }
 

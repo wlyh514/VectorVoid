@@ -30,7 +30,7 @@ export interface MaskClipRect {
 export const DUST_LV1_MULT = 0.1;
 export const DUST_LV2_MULT = 0.4;
 export const DEFAULT_LV2_MULT = 2.2;
-export const WORMHOLE_VISION_FACTOR = 0.5;
+export const WORMHOLE_VISION_FACTOR = 0.8;
 export const SYSTEM_REVEAL_GRACE = 160;
 
 export interface WormholeFovSource {
@@ -42,7 +42,7 @@ export interface WormholeFovSource {
 
 /**
  * Effective sensor radius projected out of `exitWh` when observing from `view.self_ship.pos`
- * through `exitWh`'s partner wormhole (50% distance reduction, respecting cosmic dust).
+ * through `exitWh`'s partner wormhole (80% remaining sensor distance, respecting cosmic dust).
  */
 export function wormholeVisionRadius(
   view: PlayerView,

@@ -1690,6 +1690,7 @@ export function techEffectBadges(spec: TechSpec, catalog: StaticCatalog): string
   if (spec.unlocks_gate_activation) badges.push(t('tech.gate_badge'));
   else if (gatePath.includes(spec.id)) badges.push(t('tech.gate_path'));
   if (spec.unlocks_wormhole_travel) badges.push(t('tech.wormhole_badge'));
+  if (spec.id === 'deep_scan_array') badges.push(t('tech.wormhole_vision_badge'));
   if (spec.unlocks_blueprint) badges.push(t('tech.bp_badge', { bp: tBlueprint(spec.unlocks_blueprint) }));
   if (spec.sensor_bonus > 0) badges.push(t('tech.sensor_gain', { value: spec.sensor_bonus }));
   if (spec.fuel_efficiency_bonus > 0) badges.push(t('tech.fuel_gain', { pct: Math.round(spec.fuel_efficiency_bonus * 100) }));
@@ -1973,13 +1974,16 @@ export function renderContextInspector(
     const dist = Math.hypot(w.pos.x - ship.pos.x, w.pos.y - ship.pos.y);
     const pairDist = partner ? Math.hypot(partner.pos.x - w.pos.x, partner.pos.y - w.pos.y) : 0;
     const stabilized = hasTech(ship.completed_tech_mask, 'wormhole_stabilization', catalog);
-    const hasVision = stabilized && hasTech(ship.completed_tech_mask, 'deep_scan_array', catalog);
+    const hasVision = hasTech(ship.completed_tech_mask, 'deep_scan_array', catalog);
     const partnerName = partner?.name ?? `#${w.partner_id}`;
-    const statusDesc = hasVision
-      ? t('inspect.wormhole_vision_ready')
-      : stabilized
-        ? t('inspect.wormhole_ready', { partner: partnerName })
-        : t('inspect.wormhole_locked');
+    const statusDesc =
+      stabilized && hasVision
+        ? t('inspect.wormhole_vision_ready')
+        : stabilized
+          ? t('inspect.wormhole_ready', { partner: partnerName })
+          : hasVision
+            ? t('inspect.wormhole_vision_only')
+            : t('inspect.wormhole_locked');
 
     patchHtml(
       el,

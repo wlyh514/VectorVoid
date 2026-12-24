@@ -47,8 +47,8 @@ Theoretical Physics forms the inner tree. Each theory adds 1% to research output
 
 - Gravitic Theory opens Ion Injectors and Core Drills. These lead to propulsion, weapon, hull and fabrication upgrades.
 - Entropy Control builds on Gravitic Theory and opens Solar Collectors and Closed-Loop Biosphere.
-- Field Manipulation also builds on Gravitic Theory. Wideband Sensors lead to Swarm Guidance and Deep Scan Array. Combine the sensors with Ion Injectors for Phase Folding, then Singularity Forge.
-- Quantum Superposition follows Field Manipulation. Combine it with Deep Scan Array for Quantum Optics, or branch into Wormhole Stabilization to unlock wormhole transit and autopilot wormhole routing (and cross-wormhole vision at 50% distance when paired with Deep Scan Array).
+- Field Manipulation also builds on Gravitic Theory. Wideband Sensors lead to Swarm Guidance and Deep Scan Array (which also grants cross-wormhole vision at 80% remaining sensor distance). Combine the sensors with Ion Injectors for Phase Folding, then Singularity Forge.
+- Quantum Superposition follows Field Manipulation. Combine it with Deep Scan Array for Quantum Optics, or branch into Wormhole Stabilization to unlock wormhole transit and autopilot wormhole routing.
 
 Extraction has its own tree: Elder Cipher → Warp Gate Activation. Neither technology is granted at startup. Elder Cipher is available immediately, without physics or engineering prerequisites.
 
@@ -60,7 +60,7 @@ The galaxy would look somewhat like in the gravity prototype. Some additions
 
 - Rare pulse star, staying near it grants bonus research multiplier, ~ 1/r^2 with cap. Does not grant fuel, and exposes all ships, planets within the system. These stars will be more noticible on player maps. 
 - Warp gates: To activate a dormant gate, complete Warp Gate Activation and keep at least one crew member active while docked. The current operator keeps control while eligible. If the channel is abandoned, progress decays; a different operator starts over. For 30 game years after activation, any number of civilizations can escape, even without the project. Extraction does not extend the window. Once the gate closes, a qualified crew must activate it again from scratch. Gate locations are public; status and time remaining require visibility.
-- Wormholes: Generate randomly across the map in well-separated pairs connected by thin dotted lines. Locations are public to all civilizations like stars; double-clicking a wormhole moves the camera to its pair. Civilizations with Wormhole Stabilization can traverse between paired wormholes while preserving velocity, and autopilot automatically considers wormhole shortcuts. Combining Wormhole Stabilization with Deep Scan Array grants vision across wormholes at 50% remaining sensor distance.
+- Wormholes: Generate randomly across the map in well-separated pairs connected by thin dotted lines. Locations are public to all civilizations like stars; double-clicking a wormhole moves the camera to its pair. Civilizations with Wormhole Stabilization can traverse between paired wormholes while preserving velocity, and autopilot automatically considers wormhole shortcuts. Deep Scan Array grants vision across wormholes at 80% remaining sensor distance.
 
 ## Navigating the galaxy
 

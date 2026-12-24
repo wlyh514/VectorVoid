@@ -13,7 +13,7 @@ use crate::ship::{
 };
 use crate::world::{
     Galaxy, GateStatus, PlanetKind, ProjectHost, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS,
-    GATE_EXTRACT_RADIUS, WALL_DPS, WALL_GRACE_TIME,
+    GATE_EXTRACT_RADIUS, WALL_DPS, WALL_GRACE_TIME, WORMHOLE_VISION_DISTANCE_FACTOR,
 };
 
 /// Homogeneous AI decision engine: inspects ONLY what the AI ship itself can observe
@@ -357,8 +357,8 @@ fn pick_escape_wormhole(
     best.map(|(_, wormhole_id)| RouteStop::EnterWormhole { wormhole_id })
 }
 
-/// For AIs with Wormhole Stabilization + Deep Scan Array, pick a safe vantage near a wormhole
-/// entrance to scan unknown Warp Gates or unsurveyed systems on the paired side at 50% range.
+/// For AIs with Deep Scan Array, pick a safe vantage near a wormhole entrance to scan
+/// unknown Warp Gates or unsurveyed systems on the paired side at 80% remaining range.
 fn pick_wormhole_recon_stop(
     ctx: &AiContext<'_>,
     cruise: f64,
@@ -371,8 +371,8 @@ fn pick_wormhole_recon_stop(
     let ship = ctx.physics[i];
     let econ = &ctx.economies[i];
     let intel = &ctx.intels[i];
-    let lv1_cross_max = intel.sensor_range * 0.42;
-    let lv2_cross_max = intel.sensor_range_lv2 * 0.42;
+    let lv1_cross_max = (intel.sensor_range - 200.0).max(0.0) * WORMHOLE_VISION_DISTANCE_FACTOR;
+    let lv2_cross_max = (intel.sensor_range_lv2 - 200.0).max(0.0) * WORMHOLE_VISION_DISTANCE_FACTOR;
 
     let mut best: Option<(f64, Vec2)> = None;
     for entry in &ctx.galaxy.wormholes {

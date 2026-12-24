@@ -53,7 +53,7 @@ pub const GATE_EXTRACT_RADIUS: f64 = 62.0;
 pub const GATE_ACTIVATE_TIME: f64 = 20.0;
 
 pub const WORMHOLE_RADIUS: f64 = 56.0;
-pub const WORMHOLE_VISION_DISTANCE_FACTOR: f64 = 0.5;
+pub const WORMHOLE_VISION_DISTANCE_FACTOR: f64 = 0.8;
 /// Small overhead for steering into/out of a wormhole so autopilot and map generation
 /// only treat a wormhole as a shortcut when it gives a real travel-distance reduction.
 pub const WORMHOLE_DETOUR_OVERHEAD: f64 = 240.0;
@@ -1855,7 +1855,7 @@ impl Galaxy {
     }
 
     /// Effective sensor reach projected out of `exit_wh` when observing from `origin`
-    /// through `exit_wh`'s partner wormhole (50% distance reduction across the wormhole).
+    /// through `exit_wh`'s partner wormhole (80% remaining sensor distance across the wormhole).
     #[inline]
     pub fn wormhole_vision_radius(
         &self,

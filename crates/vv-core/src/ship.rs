@@ -374,7 +374,7 @@ impl ShipTech {
 
     #[inline]
     pub fn has_wormhole_vision(&self) -> bool {
-        self.has(TechId::WormholeStabilization) && self.has(TechId::DeepScanArray)
+        self.has(TechId::DeepScanArray)
     }
 }
 
