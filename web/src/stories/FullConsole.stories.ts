@@ -78,7 +78,7 @@ const meta: Meta<ConsoleStoryArgs> = {
     const root = document.createElement('div');
     root.className = 'sb-full-console';
     // Mirrors body.is-inspecting in the app: swaps command hints for viewing
-    // hints and drops gameplay-only chrome (cut-thrust, objective pill).
+    // hints and drops gameplay-only chrome (cut-thrust, extraction hint).
     root.classList.toggle('is-inspecting', args.readOnly);
 
     root.innerHTML = `
@@ -167,6 +167,10 @@ const meta: Meta<ConsoleStoryArgs> = {
                 <div class="system-name">Vela-X Pulsar (840 km)</div>
                 <div class="system-sub">${t('tech.pulsar_boost', { pct: 140 })} · Solis Opal</div>
               </div>
+            </div>
+            <div class="extraction-hint" data-state="cipher" title="${t('hint.find_cipher_tip')}">
+              ${ti('aperture', { size: 12, color: '#38e8ff' })}
+              <span class="extraction-hint-text">${t('hint.find_cipher')}</span>
             </div>
             <div class="chart-tools">
               <button aria-keyshortcuts="V" class="icon-button" type="button" aria-pressed="${args.showVectors}" data-role="vectors">${ti('direction-arrows', { size: 16 })}</button>

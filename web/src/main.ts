@@ -45,10 +45,8 @@ import { createInspectionControls } from './ui/inspectionControls.ts';
 import { createLobbyPanel } from './ui/lobbyPanel.ts';
 import {
   bindPanelActions,
-  gateResearchPath,
   renderContextInspector,
   renderGuideResourcesHtml,
-  renderMissionBriefing,
   setPanelReadOnly,
   type BlueprintFilter,
   type PanelUiState,
@@ -97,7 +95,7 @@ const gameMenu = $('game-menu');
 const gameLobby = $('game-lobby');
 const gameConfig = $<HTMLFormElement>('game-config');
 const speedButton = $<HTMLButtonElement>('speed-btn');
-const objectivePill = $<HTMLButtonElement>('objective-pill');
+const extractionHint = $<HTMLElement>('extraction-hint');
 
 const cfgName = $<HTMLInputElement>('cfg-name');
 const cfgColor = $<HTMLInputElement>('cfg-color');
@@ -157,7 +155,6 @@ let resourceFocus: ResourceFocus = 'all';
 let resourceHorizon: ProjectionHorizon = 120;
 let blueprintFilter: BlueprintFilter = 'all';
 let selection: ChartSelection = { kind: 'none' };
-let briefingOpen = true;
 let hoverSelection: ChartSelection = { kind: 'none' };
 let showVectors = false;
 let showTraces = false;
@@ -205,6 +202,8 @@ function sameSelection(a: ChartSelection, b: ChartSelection): boolean {
       return a.gateId === (b as typeof a).gateId;
     case 'contact':
       return a.shipId === (b as typeof a).shipId;
+    case 'entity':
+      return a.entityId === (b as typeof a).entityId;
     case 'debris':
       return a.debrisId === (b as typeof a).debrisId;
     case 'wormhole':
@@ -420,7 +419,6 @@ function executeTargetedAbility(worldPt: Vec2): void {
 function positionContextInspector(view: PlayerView): void {
   if (
     contextInspector.hidden ||
-    briefingOpen ||
     selection.kind === 'none' ||
     window.innerWidth <= 720
   ) {
@@ -532,7 +530,6 @@ const inspectionControls = createInspectionControls(
 const panelCallbacks = {
   send: sendCommand,
   clearSelection() {
-    briefingOpen = false;
     selection = { kind: 'none' };
     contextInspector.hidden = true;
     chartDirty = true;
@@ -626,24 +623,10 @@ function syncClientScreen(): void {
   gameMenu.querySelector('button')?.focus();
 }
 
-function enterHelpFromLaunch(): void {
-  clientScreen = { phase: 'help', fromLaunch: true };
-  if (kernel?.mode === 'wasm' && latestView && latestView.match_state.phase !== 'paused') {
-    kernel.sendCommand({ type: 'set_paused', paused: true });
-    latestView = kernel.getLatestView();
-  }
-  syncClientScreen();
-  forceRefreshPanels();
-}
-
 function dismissHelpModal(): void {
   if (clientScreen.phase !== 'help') return;
-  const shouldResume = clientScreen.fromLaunch;
   clientScreen = { phase: 'game' };
   syncClientScreen();
-  if (shouldResume && kernel?.mode === 'wasm' && latestView?.match_state.phase === 'paused') {
-    sendCommand({ type: 'set_paused', paused: false });
-  }
 }
 
 const alertTray = createAlertTray(alertTrayEl, (action: AlertAction) => {
@@ -681,16 +664,27 @@ const alertTray = createAlertTray(alertTrayEl, (action: AlertAction) => {
         winMgr.open('combat');
         break;
       }
-      briefingOpen = false;
       selection = { kind: 'contact', shipId: contact.id };
       chart.focusWorldPoint(contact.pos.x, contact.pos.y);
+      updateZoomButtons();
+      break;
+    }
+    case 'focus-entity': {
+      if (!latestView) break;
+      const entities = latestView.entities ?? [];
+      const entity = entities.find((e) => e.id === action.entityId) ?? entities[0];
+      if (!entity) {
+        winMgr.open('combat');
+        break;
+      }
+      selection = { kind: 'entity', entityId: entity.id };
+      chart.focusWorldPoint(entity.pos.x, entity.pos.y);
       updateZoomButtons();
       break;
     }
     case 'inspect-gate': {
       const gate = latestView?.gates.find((item) => item.id === action.gateId);
       if (!gate || !latestView) break;
-      briefingOpen = false;
       selection = { kind: 'gate', gateId: action.gateId };
       const { x, y } = chart.worldToScreen(gate.pos.x, gate.pos.y);
       if (x < 0 || x > canvas.clientWidth || y < 0 || y > canvas.clientHeight) {
@@ -824,8 +818,7 @@ function renderSessionState(): void {
 
 function refreshInspector(view: PlayerView): void {
   if (!catalog || windowLayer.hidden) return;
-  if (briefingOpen) renderMissionBriefing(contextInspector, view);
-  else renderContextInspector(contextInspector, selection, view, catalog);
+  renderContextInspector(contextInspector, selection, view, catalog);
   setPanelReadOnly(contextInspector, displayedTarget !== null);
   positionContextInspector(view);
 }
@@ -953,7 +946,7 @@ function updateHud(view: PlayerView): void {
   if (s.rates.docking_gate !== null) activityParts.push(t('mission.docking'));
   setText($('status-activity'), activityParts.join(' · '));
 
-  // Live Mission Objective tracker pill
+  // Subtle extraction status hint (unobtrusive single-line caption)
   if (catalog) {
     const hasTechBit = (id: string) => {
       const idx = catalog!.techs.findIndex((item) => item.id === id);
@@ -965,33 +958,28 @@ function updateHud(view: PlayerView): void {
     );
     const hasGateTech = hasTechBit('warp_gate_activation');
 
+    extractionHint.hidden = false;
     if (activeGate) {
-      $('objective-text').textContent = t('objective.extract_gate', { gate: activeGate.name });
-      objectivePill.dataset['state'] = 'active-gate';
-      objectivePill.title = t('objective.active_gate_spotted');
-      setIconSlot($('objective-icon'), 'aperture', 14, '#5ce0a0');
+      setText($('extraction-hint-text'), t('hint.gate_open', { gate: activeGate.name }));
+      extractionHint.dataset['state'] = 'active-gate';
+      extractionHint.title = t('hint.gate_open_tip');
+      setIconSlot($('extraction-hint-icon'), 'aperture', 12, '#5ce0a0');
     } else if (activatingGate && activatingGate.status?.state === 'activating') {
       const pct = gateActivationPercent(activatingGate.status, catalog);
-      $('objective-text').textContent = t('objective.activating_gate', {
-        gate: activatingGate.name,
-        pct,
-      });
-      objectivePill.dataset['state'] = 'activating';
-      objectivePill.title = t('objective.dock_gate');
-      setIconSlot($('objective-icon'), 'aperture', 14, '#f7be7c');
+      setText($('extraction-hint-text'), t('hint.gate_activating', { gate: activatingGate.name, pct }));
+      extractionHint.dataset['state'] = 'activating';
+      extractionHint.title = t('hint.gate_ready_tip');
+      setIconSlot($('extraction-hint-icon'), 'aperture', 12, '#f7be7c');
     } else if (hasGateTech) {
-      $('objective-text').textContent = t('objective.dock_gate');
-      objectivePill.dataset['state'] = 'ready';
-      objectivePill.title = t('objective.dock_gate');
-      setIconSlot($('objective-icon'), 'aperture', 14, '#4fd1c5');
+      setText($('extraction-hint-text'), t('hint.gate_ready'));
+      extractionHint.dataset['state'] = 'ready';
+      extractionHint.title = t('hint.gate_ready_tip');
+      setIconSlot($('extraction-hint-icon'), 'aperture', 12, '#4fd1c5');
     } else {
-      const chain = gateResearchPath(catalog);
-      let done = 0;
-      for (const id of chain) if (hasTechBit(id)) done++;
-      setText($('objective-text'), t('objective.research_gate', { done, total: chain.length }));
-      objectivePill.dataset['state'] = 'tech';
-      objectivePill.title = t('objective.research_gate_hint');
-      setIconSlot($('objective-icon'), 'aperture', 14, '#e6b85c');
+      setText($('extraction-hint-text'), t('hint.find_cipher'));
+      extractionHint.dataset['state'] = 'cipher';
+      extractionHint.title = t('hint.find_cipher_tip');
+      setIconSlot($('extraction-hint-icon'), 'aperture', 12, '#38e8ff');
     }
   }
 
@@ -1150,7 +1138,7 @@ function clearSession(): void {
   lastPanelView = null;
   chartDirty = true;
   selection = { kind: 'none' };
-  briefingOpen = true;
+  contextInspector.hidden = true;
   alertTray.resetDismissed();
   spPopup.reset();
   chart.resetFog();
@@ -1217,8 +1205,7 @@ function publishView(view: PlayerView): void {
     if (target !== null) setAbilityTargetMode('none');
     document.body.classList.toggle('is-inspecting', target !== null);
     selection = hoverSelection = { kind: 'none' };
-    briefingOpen = target === null;
-    contextInspector.hidden = !briefingOpen;
+    contextInspector.hidden = true;
     heldKeys.clear();
     chartGestures.reset();
     const history = kernel?.getHistory() ?? null;
@@ -1319,13 +1306,9 @@ async function startSession(
 
   attachSession(nextKernel, res.catalog);
   saveStoredSessionSettings({ mode: lastKernelMode, remoteUrl: lastRemoteUrl, config });
-  if (inRoomMatch) {
-    clientScreen = { phase: 'game' };
-    syncClientScreen();
-    forceRefreshPanels();
-  } else {
-    enterHelpFromLaunch();
-  }
+  clientScreen = { phase: 'game' };
+  syncClientScreen();
+  forceRefreshPanels();
 }
 
 async function openRecording(source: File | Uint8Array): Promise<void> {
@@ -1393,14 +1376,6 @@ abilityBar.addEventListener('click', (event) => {
 
 // Wire context inspector interactions
 bindPanelActions(contextInspector, () => latestView, panelCallbacks);
-contextInspector.addEventListener('click', (event) => {
-  const button = (event.target as Element).closest<HTMLButtonElement>('[data-inspect-planet]');
-  if (!button || !latestView) return;
-  briefingOpen = false;
-  selection = { kind: 'planet', planetId: Number(button.dataset['inspectPlanet']) };
-  chartDirty = true;
-  refreshInspector(latestView);
-});
 
 const clearPanelPointerDown = () => {
   activePanelPointer = false;
@@ -1476,25 +1451,17 @@ panelsButton.addEventListener('click', () => {
   if (!windowLayer.hidden) forceRefreshPanels();
 });
 
-objectivePill.addEventListener('click', () => {
+extractionHint.addEventListener('click', () => {
   if (!latestView || !catalog) return;
-  const state = objectivePill.dataset['state'];
-  if (state === 'active-gate') {
+  if (extractionHint.dataset['state'] === 'active-gate') {
     const activeGate = latestView.gates.find((g) => g.status?.state === 'active');
     if (activeGate) {
       chart.focusWorldPoint(activeGate.pos.x, activeGate.pos.y);
       updateZoomButtons();
       setPanelsHidden(false);
       selection = { kind: 'gate', gateId: activeGate.id };
-      briefingOpen = false;
       refreshInspector(latestView);
     }
-  } else if (state === 'ready' || state === 'activating') {
-    chart.setGalaxyOverview(latestView.map_half_size);
-    updateZoomButtons();
-  } else {
-    winMgr.open('tech');
-    forceRefreshPanels();
   }
 });
 
@@ -1644,7 +1611,7 @@ playAgainButton.addEventListener('click', () => {
   saveStoredSessionSettings({ mode: lastKernelMode, remoteUrl: lastRemoteUrl, config: nextCfg });
   kernel.resetMatch(nextCfg);
   selection = { kind: 'none' };
-  briefingOpen = true;
+  contextInspector.hidden = true;
   chart.resetFog();
   chart.centerOnShip();
   updateZoomButtons();
@@ -1733,7 +1700,6 @@ const chartGestures = bindChartPointerGestures(canvas, {
       executeTargetedAbility(chart.screenToWorld(x, y));
       return;
     }
-    briefingOpen = false;
     const hit = chart.hitTest(x, y, latestView);
     if (kernel?.inspectTarget === 'map' && hit.kind === 'contact') {
       selection = { kind: 'none' };
@@ -1777,7 +1743,6 @@ canvas.addEventListener('dblclick', (e) => {
   chart.focusWorldPoint(partner.pos.x, partner.pos.y);
   updateZoomButtons();
   selection = { kind: 'wormhole', wormholeId: partner.id };
-  briefingOpen = false;
   chartDirty = true;
   refreshInspector(latestView);
 });
@@ -1794,7 +1759,6 @@ function issueChartOrder(x: number, y: number, append: boolean): void {
   if (!latestView) return;
   const hit = chart.hitTest(x, y, latestView);
   if (!append) {
-    briefingOpen = false;
     selection = hit;
     chartDirty = true;
     refreshInspector(latestView);
@@ -1817,6 +1781,9 @@ function issueChartOrder(x: number, y: number, append: boolean): void {
   } else if (!append && hit.kind === 'contact') {
     sendCommand({ type: 'set_target_ship', target_id: hit.shipId });
     stop = { kind: 'follow_ship', target_id: hit.shipId, stand_off: 360 };
+  } else if (!append && hit.kind === 'entity') {
+    sendCommand({ type: 'set_target_entity', target_id: hit.entityId });
+    return;
   } else if (!append && hit.kind === 'debris') {
     stop = { kind: 'loot_debris', debris_id: hit.debrisId };
   } else if (hit.kind === 'wormhole') {
@@ -1901,18 +1868,32 @@ function triggerTargetLockHotkey(): void {
     sendCommand({ type: 'set_target_ship', target_id: next });
     return;
   }
+  if (selection.kind === 'entity') {
+    const next = latestView.self_ship.target_entity === selection.entityId ? null : selection.entityId;
+    sendCommand({ type: 'set_target_entity', target_id: next });
+    return;
+  }
   const shipPos = latestView.self_ship.pos;
-  let nearestId: number | null = null;
+  let bestTarget: { kind: 'ship' | 'entity'; id: number } | null = null;
   let bestD = Infinity;
   for (const c of latestView.contacts) {
     const d = Math.hypot(c.pos.x - shipPos.x, c.pos.y - shipPos.y);
     if (d < bestD) {
       bestD = d;
-      nearestId = c.id;
+      bestTarget = { kind: 'ship', id: c.id };
     }
   }
-  if (nearestId !== null) {
-    sendCommand({ type: 'set_target_ship', target_id: nearestId });
+  for (const e of latestView.entities ?? []) {
+    const d = Math.hypot(e.pos.x - shipPos.x, e.pos.y - shipPos.y);
+    if (d < bestD) {
+      bestD = d;
+      bestTarget = { kind: 'entity', id: e.id };
+    }
+  }
+  if (bestTarget?.kind === 'ship') {
+    sendCommand({ type: 'set_target_ship', target_id: bestTarget.id });
+  } else if (bestTarget?.kind === 'entity') {
+    sendCommand({ type: 'set_target_entity', target_id: bestTarget.id });
   }
 }
 
@@ -1987,8 +1968,7 @@ window.addEventListener('keydown', (e) => {
       panelsButton.click();
       return;
     }
-    if (selection.kind !== 'none' || briefingOpen) {
-      briefingOpen = false;
+    if (selection.kind !== 'none') {
       selection = { kind: 'none' };
       contextInspector.hidden = true;
       chartDirty = true;
@@ -2186,7 +2166,7 @@ function frame(now: number): void {
         revealMap: kernel?.inspectTarget === 'map',
         abilityTarget: currentAbilityOverlay(chartView, catalog),
       });
-      if (!windowLayer.hidden && !contextInspector.hidden && !briefingOpen && selection.kind !== 'none') {
+      if (!windowLayer.hidden && !contextInspector.hidden && selection.kind !== 'none') {
         positionContextInspector(chartView);
       }
       chartDirty = false;
@@ -2207,7 +2187,7 @@ function frame(now: number): void {
       if (!activePanelPointer) {
         winMgr.renderOpenWindows(latestView, catalog, getUiState());
         winMgr.syncDockBadges(latestView);
-        if (briefingOpen || selection.kind !== 'none') refreshInspector(latestView);
+        if (selection.kind !== 'none') refreshInspector(latestView);
       }
       lastPanelRenderAt = now;
       lastPanelView = latestView;

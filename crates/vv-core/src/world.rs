@@ -926,8 +926,108 @@ fn generate_special_projects(
     let mut projects = Vec::new();
     let mut next_id = 1u32;
 
+    // 1. Spawn exactly (civ_count / 2).max(1) Gate Cipher projects well-dispersed across the map.
+    // Prefer non-starter systems first so no civ starts directly on top of a gate key.
+    let gate_cipher_target = (civ_count / 2).max(1);
+    let mut candidate_stars: Vec<u16> = stars
+        .iter()
+        .filter(|s| !spawn_star_ids.contains(&s.id))
+        .map(|s| s.id)
+        .collect();
+
+    // Greedy farthest-point dispersion seeded by a random starting candidate so Gate Ciphers
+    // spread evenly across all sectors of the galaxy rather than clumping.
+    let mut picked_star_ids: Vec<u16> = Vec::with_capacity(gate_cipher_target);
+    if !candidate_stars.is_empty() {
+        let first = rng.range_usize(candidate_stars.len());
+        picked_star_ids.push(candidate_stars.swap_remove(first));
+        while picked_star_ids.len() < gate_cipher_target && !candidate_stars.is_empty() {
+            let mut best_idx = 0usize;
+            let mut best_min_d2 = -1.0f64;
+            for (idx, &sid) in candidate_stars.iter().enumerate() {
+                let cand_pos = stars[sid as usize].pos;
+                let mut min_d2 = f64::MAX;
+                for &pid in &picked_star_ids {
+                    let d2 = cand_pos.dist_sq(stars[pid as usize].pos);
+                    if d2 < min_d2 {
+                        min_d2 = d2;
+                    }
+                }
+                if min_d2 > best_min_d2 {
+                    best_min_d2 = min_d2;
+                    best_idx = idx;
+                }
+            }
+            picked_star_ids.push(candidate_stars.swap_remove(best_idx));
+        }
+    }
+
+    let mut used_hosts: Vec<ProjectHost> = Vec::with_capacity(gate_cipher_target + 8);
+    let mut gate_cipher_stars: Vec<u16> = Vec::with_capacity(gate_cipher_target);
+
+    for sid in picked_star_ids {
+        let star = &stars[sid as usize];
+        let p_start = star.planet_start as usize;
+        let p_end = p_start + star.planet_count as usize;
+        let sys_planets = &planets[p_start..p_end];
+        let host = if !sys_planets.is_empty() && rng.chance(0.55) {
+            let planet = &sys_planets[rng.range_usize(sys_planets.len())];
+            ProjectHost::Planet {
+                planet_id: planet.id,
+            }
+        } else {
+            ProjectHost::Star { star_id: star.id }
+        };
+        used_hosts.push(host);
+        gate_cipher_stars.push(star.id);
+        projects.push(SpecialProject {
+            id: next_id,
+            kind: SpecialProjectKind::GateCipher,
+            host,
+            completed: false,
+            progress_by_ship: vec![0.0; civ_count],
+        });
+        next_id += 1;
+    }
+
+    // Fallback on sparse galaxies with many civs: place remaining Gate Ciphers on unused planets
+    // or stars (still avoiding duplicate hosts).
+    if projects.len() < gate_cipher_target {
+        let mut fallback_hosts: Vec<(ProjectHost, Vec2)> = Vec::new();
+        for planet in planets {
+            let host = ProjectHost::Planet {
+                planet_id: planet.id,
+            };
+            if !used_hosts.contains(&host) {
+                let s = &stars[planet.star_id as usize];
+                fallback_hosts.push((host, s.pos));
+            }
+        }
+        for star in stars {
+            let host = ProjectHost::Star { star_id: star.id };
+            if !used_hosts.contains(&host) {
+                fallback_hosts.push((host, star.pos));
+            }
+        }
+        while projects.len() < gate_cipher_target && !fallback_hosts.is_empty() {
+            let pick = rng.range_usize(fallback_hosts.len());
+            let (host, _) = fallback_hosts.swap_remove(pick);
+            used_hosts.push(host);
+            projects.push(SpecialProject {
+                id: next_id,
+                kind: SpecialProjectKind::GateCipher,
+                host,
+                completed: false,
+                progress_by_ship: vec![0.0; civ_count],
+            });
+            next_id += 1;
+        }
+    }
+
+    // 2. Attach regular anomalies / precursor artifacts to remaining non-starter stars and planets.
+    let mut regular_count = 0usize;
     for star in stars {
-        if spawn_star_ids.contains(&star.id) {
+        if spawn_star_ids.contains(&star.id) || gate_cipher_stars.contains(&star.id) {
             continue;
         }
         // ~34% of non-starter systems host an ancient anomaly or precursor artifact.
@@ -957,7 +1057,12 @@ fn generate_special_projects(
                     _ => SpecialProjectKind::AncientDataVault,
                 },
             };
-            (ProjectHost::Planet { planet_id: planet.id }, kind)
+            (
+                ProjectHost::Planet {
+                    planet_id: planet.id,
+                },
+                kind,
+            )
         } else {
             let kind = if star.is_pulsar {
                 SpecialProjectKind::SolarAnomaly
@@ -971,6 +1076,10 @@ fn generate_special_projects(
             (ProjectHost::Star { star_id: star.id }, kind)
         };
 
+        if used_hosts.contains(&host) {
+            continue;
+        }
+        used_hosts.push(host);
         projects.push(SpecialProject {
             id: next_id,
             kind,
@@ -979,10 +1088,11 @@ fn generate_special_projects(
             progress_by_ship: vec![0.0; civ_count],
         });
         next_id += 1;
+        regular_count += 1;
     }
 
-    // Guarantee at least 2 special projects on sparse/small galaxies when non-starter stars exist.
-    if projects.len() < 2 {
+    // Guarantee at least 2 regular special projects on sparse/small galaxies when non-starter stars exist.
+    if regular_count < 2 {
         for star in stars {
             if spawn_star_ids.contains(&star.id) {
                 continue;
@@ -994,6 +1104,11 @@ fn generate_special_projects(
             if already {
                 continue;
             }
+            let host = ProjectHost::Star { star_id: star.id };
+            if used_hosts.contains(&host) {
+                continue;
+            }
+            used_hosts.push(host);
             projects.push(SpecialProject {
                 id: next_id,
                 kind: if next_id % 2 == 1 {
@@ -1001,12 +1116,13 @@ fn generate_special_projects(
                 } else {
                     SpecialProjectKind::PrecursorRelic
                 },
-                host: ProjectHost::Star { star_id: star.id },
+                host,
                 completed: false,
                 progress_by_ship: vec![0.0; civ_count],
             });
             next_id += 1;
-            if projects.len() >= 2 {
+            regular_count += 1;
+            if regular_count >= 2 {
                 break;
             }
         }

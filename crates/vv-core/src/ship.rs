@@ -1,5 +1,6 @@
 use crate::catalog::{BlueprintId, FacilityKind, ResourcePool, TechId, TECH_COUNT};
 use crate::math::Vec2;
+use crate::npc::NonCivId;
 use serde::{Deserialize, Serialize};
 
 pub type ShipId = u16;
@@ -270,6 +271,9 @@ impl ShipTech {
             return false;
         }
         let spec = id.spec();
+        if !spec.researchable {
+            return false;
+        }
         if let Some(a) = spec.prereq_a {
             if !self.has(a) {
                 return false;
@@ -526,18 +530,44 @@ impl Default for ShipNav {
     }
 }
 
+/// Tagged combat target so a ship can lock either a rival civilization or a non-civ entity, never both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CombatTarget {
+    Ship { id: ShipId },
+    Entity { id: NonCivId },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShipCombat {
-    pub target_ship: Option<ShipId>,
+    pub target: Option<CombatTarget>,
     pub auto_engage: bool,
     pub cooldowns: [f64; FACILITY_SLOTS],
     pub drone_jamming: f64,
 }
 
+impl ShipCombat {
+    #[inline]
+    pub fn target_ship(&self) -> Option<ShipId> {
+        match self.target {
+            Some(CombatTarget::Ship { id }) => Some(id),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn target_entity(&self) -> Option<NonCivId> {
+        match self.target {
+            Some(CombatTarget::Entity { id }) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 impl Default for ShipCombat {
     fn default() -> Self {
         Self {
-            target_ship: None,
+            target: None,
             auto_engage: true,
             cooldowns: [0.0; FACILITY_SLOTS],
             drone_jamming: 0.0,

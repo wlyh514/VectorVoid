@@ -251,7 +251,10 @@ test('WASM exposes new catalog specs, 3 startup techs, large galaxy config, dust
   assert.ok(catalog.blueprints.some((b) => b.id === 'singularity_generator' && b.ability?.duration === 4));
   assert.ok(catalog.techs.some((t) => t.id === 'phase_folding'));
   assert.ok(catalog.techs.some((t) => t.id === 'singularity_forge'));
-  assert.equal(catalog.special_projects.length, 5);
+  const gateTech = catalog.techs.find((t) => t.id === 'warp_gate_activation');
+  assert.equal(gateTech?.researchable, false);
+  assert.equal(catalog.special_projects.length, 6);
+  assert.ok(catalog.special_projects.some((sp) => sp.id === 'gate_cipher'));
 
   const ok = withIn(
     {
@@ -276,6 +279,7 @@ test('WASM exposes new catalog specs, 3 startup techs, large galaxy config, dust
   assert.equal(v.gates.length, 8);
   assert.ok(v.self_ship.sensor_range_lv2 > v.self_ship.sensor_range);
   assert.ok(v.dust_clouds.length > 0, 'galaxy spawns cosmic dust clouds');
+  assert.equal(v.self_ship.target_entity, null);
 
   // Verify 3 startup technologies granted automatically
   let completedBits = 0;
@@ -288,4 +292,28 @@ test('WASM exposes new catalog specs, 3 startup techs, large galaxy config, dust
   assert.equal(apply({ type: 'teleport', x: v.self_ship.pos.x + 100, y: v.self_ship.pos.y }), 1);
   assert.equal(apply({ type: 'spawn_blackhole', x: v.self_ship.pos.x + 100, y: v.self_ship.pos.y }), 1);
   assert.equal(apply({ type: 'cancel_special_project' }), 1);
+  assert.equal(apply({ type: 'set_target_entity', target_id: null }), 1);
+
+  // Spectator full-map inspection exposes all 2*8 = 16 Gate Guardians and floor(41/2) = 20 Gate Ciphers.
+  const specOk = withIn(
+    {
+      seed: 98765,
+      player_name: 'Vanguard',
+      player_color: '#74e2f2',
+      ai_count: 40,
+      map_half_size: 20000,
+      star_density: 0.45,
+      planet_rarity: 1.0,
+      pulsar_count: 10,
+      gate_count: 8,
+      wall_close_speed: 20,
+      years_per_second: 1.0,
+    },
+    (p, l) => ex.vv_init(p, l, 1),
+  );
+  assert.equal(specOk, 1);
+  const fullMap = readOut(ex.vv_inspect_map(0));
+  assert.equal(fullMap.entities.length, 16);
+  assert.ok(fullMap.entities.every((e) => e.kind === 'gate_guardian'));
+  assert.equal(fullMap.special_projects.filter((p) => p.kind === 'gate_cipher').length, 20);
 });

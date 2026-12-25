@@ -1,15 +1,17 @@
-use crate::catalog::{BlueprintId, FacilityKind, SpecialProjectQueue, TechId};
+use crate::catalog::{BlueprintId, FacilityKind, SpecialProjectKind, SpecialProjectQueue, TechId};
 use crate::combat::{DebrisField, MiniBlackhole};
 use crate::engine::BIOMASS_PER_ACTIVE_POP_SEC;
 use crate::math::{Rng, Vec2};
+use crate::npc::{NonCivEntity, NonCivId, GUARDIAN_AGGRO_RADIUS};
 use crate::physics::{
     default_planet_orbit, default_star_orbit, shortest_path_with_wormholes, DynamicTargets,
     SafetyForecast, SHIP_RADIUS, SIM_DT,
 };
 use crate::protocol::Command;
 use crate::ship::{
-    AiPersonality, FacilitySlot, NavMode, OrbitFollowLock, RouteStop, ShipCombat, ShipEconomy,
-    ShipHull, ShipId, ShipIntel, ShipMeta, ShipNav, ShipPhysics, ShipTech, FACILITY_SLOTS,
+    AiPersonality, CombatTarget, FacilitySlot, NavMode, OrbitFollowLock, RouteStop, ShipCombat,
+    ShipEconomy, ShipHull, ShipId, ShipIntel, ShipMeta, ShipNav, ShipPhysics, ShipTech,
+    FACILITY_SLOTS,
 };
 use crate::world::{
     Galaxy, GateStatus, PlanetKind, ProjectHost, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS,
@@ -32,12 +34,13 @@ pub struct AiContext<'a> {
     pub navs: &'a [ShipNav],
     pub combats: &'a [ShipCombat],
     pub intels: &'a [ShipIntel],
+    pub entities: &'a [NonCivEntity],
     pub debris: &'a [DebrisField],
     pub visible_blackholes: &'a [MiniBlackhole],
 }
 
 fn next_research(tech: &ShipTech, goal: TechId) -> Option<TechId> {
-    if tech.has(goal) {
+    if tech.has(goal) || !goal.spec().researchable {
         return None;
     }
     let spec = goal.spec();
@@ -54,39 +57,43 @@ fn tech_priority(personality: AiPersonality) -> &'static [TechId] {
         AiPersonality::Warlord => &[
             TechId::IonInjectors,
             TechId::RailBallistics,
+            TechId::CompositeHull,
             TechId::PhaseFolding,
             TechId::WormholeStabilization,
             TechId::SingularityForge,
             TechId::SwarmGuidance,
-            TechId::CompositeHull,
             TechId::SolarCollectors,
         ],
         AiPersonality::Archivist => &[
+            TechId::WidebandSensors,
             TechId::DeepScanArray,
+            TechId::AncientCipher,
             TechId::WormholeStabilization,
             TechId::QuantumOptics,
-            TechId::AncientCipher,
-            TechId::WarpGateActivation,
+            TechId::CompositeHull,
+            TechId::RailBallistics,
             TechId::PhaseFolding,
             TechId::SolarCollectors,
         ],
         AiPersonality::Nomad => &[
             TechId::ClosedLoopBio,
-            TechId::WormholeStabilization,
             TechId::WidebandSensors,
+            TechId::WormholeStabilization,
             TechId::IonInjectors,
             TechId::PhaseFolding,
             TechId::SwarmGuidance,
+            TechId::CompositeHull,
             TechId::DeepScanArray,
             TechId::SolarCollectors,
         ],
         AiPersonality::Sentinel => &[
             TechId::CoreDrills,
-            TechId::ProximityMines,
             TechId::CompositeHull,
+            TechId::ProximityMines,
+            TechId::RailBallistics,
             TechId::PhaseFolding,
             TechId::SingularityForge,
-            TechId::RailBallistics,
+            TechId::WidebandSensors,
             TechId::SolarCollectors,
         ],
         AiPersonality::Fabricator => &[
@@ -94,18 +101,20 @@ fn tech_priority(personality: AiPersonality) -> &'static [TechId] {
             TechId::RapidFab,
             TechId::CompositeHull,
             TechId::RailBallistics,
+            TechId::ProximityMines,
             TechId::PhaseFolding,
             TechId::SingularityForge,
             TechId::SolarCollectors,
         ],
         AiPersonality::Opportunist => &[
             TechId::WidebandSensors,
-            TechId::WormholeStabilization,
             TechId::DeepScanArray,
+            TechId::WormholeStabilization,
             TechId::IonInjectors,
-            TechId::AncientCipher,
-            TechId::WarpGateActivation,
             TechId::PhaseFolding,
+            TechId::RailBallistics,
+            TechId::CompositeHull,
+            TechId::AncientCipher,
             TechId::SolarCollectors,
         ],
     }
@@ -125,16 +134,20 @@ fn personality_targets(
             (FacilityKind::Storage, 2, BlueprintId::DeepVault, BlueprintId::CargoHold),
         ],
         AiPersonality::Archivist => &[
-            (FacilityKind::Research, 4, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
+            (FacilityKind::Research, 3, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
             (FacilityKind::Teleporter, 1, BlueprintId::PhaseTeleporter, BlueprintId::PhaseTeleporter),
+            (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
+            (FacilityKind::Artillery, 2, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
             (FacilityKind::Drones, 2, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
             (FacilityKind::Residential, 2, BlueprintId::BioArcology, BlueprintId::HabitatModule),
             (FacilityKind::Storage, 2, BlueprintId::DeepVault, BlueprintId::CargoHold),
         ],
         AiPersonality::Nomad => &[
             (FacilityKind::Teleporter, 1, BlueprintId::PhaseTeleporter, BlueprintId::PhaseTeleporter),
+            (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
             (FacilityKind::Residential, 2, BlueprintId::BioArcology, BlueprintId::HabitatModule),
-            (FacilityKind::Drones, 3, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
+            (FacilityKind::Artillery, 2, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
+            (FacilityKind::Drones, 2, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
             (FacilityKind::Storage, 3, BlueprintId::DeepVault, BlueprintId::CargoHold),
             (FacilityKind::Research, 2, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
         ],
@@ -151,16 +164,70 @@ fn personality_targets(
             (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
             (FacilityKind::Storage, 2, BlueprintId::DeepVault, BlueprintId::CargoHold),
             (FacilityKind::BlackholeGenerator, 1, BlueprintId::SingularityGenerator, BlueprintId::SingularityGenerator),
-            (FacilityKind::Artillery, 2, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
-            (FacilityKind::Research, 3, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
+            (FacilityKind::Artillery, 3, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
+            (FacilityKind::Drones, 2, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
+            (FacilityKind::Research, 2, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
         ],
         AiPersonality::Opportunist => &[
             (FacilityKind::Teleporter, 1, BlueprintId::PhaseTeleporter, BlueprintId::PhaseTeleporter),
+            (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
+            (FacilityKind::Artillery, 2, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
             (FacilityKind::Research, 3, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
             (FacilityKind::Drones, 2, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
             (FacilityKind::Storage, 2, BlueprintId::DeepVault, BlueprintId::CargoHold),
         ],
     }
+}
+
+/// Evaluate combat readiness against formidable non-civ gate guardians.
+/// Returns `(power_score, max_artillery_range)`.
+fn combat_readiness(econ: &ShipEconomy, hull: &ShipHull) -> (f64, f64) {
+    let mut weapon_score = 0.0;
+    let mut max_arty_range = 0.0f64;
+    let mut has_repair = false;
+    let mut has_mine = false;
+    let mut has_bh = false;
+    for slot in &econ.slots {
+        if let FacilitySlot::Active { module, .. } = slot {
+            let spec = module.blueprint.spec();
+            match spec.kind {
+                FacilityKind::Artillery => {
+                    weapon_score += if spec.tier >= 2 { 2.1 } else { 1.1 };
+                    if let Some(w) = spec.weapon {
+                        max_arty_range = max_arty_range.max(w.range);
+                    }
+                }
+                FacilityKind::Drones => {
+                    weapon_score += if spec.tier >= 2 { 1.5 } else { 0.8 };
+                }
+                FacilityKind::Repair => has_repair = true,
+                FacilityKind::MineLauncher => has_mine = true,
+                FacilityKind::BlackholeGenerator => has_bh = true,
+                _ => {}
+            }
+        }
+    }
+    if has_repair {
+        weapon_score += 0.9;
+    }
+    if has_mine {
+        weapon_score += 0.8;
+    }
+    if has_bh {
+        weapon_score += 0.9;
+    }
+    let hp_factor = (hull.hp / 180.0).min(1.6);
+    (weapon_score * hp_factor, max_arty_range)
+}
+
+/// Visible hostile non-civ entity summary observed through strict Lv1 FoW.
+#[derive(Clone, Copy)]
+struct VisibleEntity {
+    id: NonCivId,
+    phys_dist: f64,
+    pos: Vec2,
+    hp: f64,
+    anchor_gate_id: Option<u8>,
 }
 
 fn desired_blueprint(
@@ -521,31 +588,42 @@ fn safe_blink_point(ctx: &AiContext<'_>, desired: Vec2, origin: Vec2, max_range:
     (!inside_star).then_some(candidate)
 }
 
+fn has_installed_facility(econ: &ShipEconomy, kind: FacilityKind) -> bool {
+    econ.slots.iter().any(|s| match s {
+        FacilitySlot::Active { module, .. } => module.blueprint.spec().kind == kind,
+        _ => false,
+    })
+}
+
 fn pick_best_special_project(
     ctx: &AiContext<'_>,
     cruise: f64,
     upkeep: f64,
-) -> Option<(u32, ProjectHost, RouteStop)> {
+    only_gate_cipher: bool,
+) -> Option<(u32, ProjectHost, RouteStop, bool)> {
     let i = ctx.ship_id as usize;
     let ship = ctx.physics[i];
     let econ = &ctx.economies[i];
+    let tech = &ctx.techs[i];
     let intel = &ctx.intels[i];
-    let wh_travel = ctx.techs[i].has_wormhole_travel();
-    let has_labs = econ.research_station_count() > 0;
-    let has_factory = econ.slots.iter().any(|s| match s {
-        FacilitySlot::Active { module, .. } => module.blueprint.spec().kind == FacilityKind::Factory,
-        _ => false,
-    });
+    let wh_travel = tech.has_wormhole_travel();
+    let needs_gate_key = !tech.has(TechId::WarpGateActivation);
+    let has_labs = has_installed_facility(econ, FacilityKind::Research);
+    let has_factory = has_installed_facility(econ, FacilityKind::Factory);
 
     let desire_range = match ctx.personality {
-        AiPersonality::Archivist | AiPersonality::Fabricator => 3600.0,
-        AiPersonality::Nomad | AiPersonality::Opportunist => 2800.0,
-        AiPersonality::Warlord | AiPersonality::Sentinel => 1900.0,
+        AiPersonality::Archivist | AiPersonality::Fabricator => 5200.0,
+        AiPersonality::Nomad | AiPersonality::Opportunist => 4600.0,
+        AiPersonality::Warlord | AiPersonality::Sentinel => 4000.0,
     };
 
-    let mut best: Option<(f64, u32, ProjectHost, RouteStop)> = None;
+    let mut best: Option<(f64, u32, ProjectHost, RouteStop, bool)> = None;
     for sp in &ctx.galaxy.special_projects {
         if sp.completed {
+            continue;
+        }
+        let is_cipher = sp.kind == SpecialProjectKind::GateCipher;
+        if only_gate_cipher && !is_cipher {
             continue;
         }
         let discovered = match sp.host {
@@ -567,30 +645,63 @@ fn pick_best_special_project(
         if spec.queue == SpecialProjectQueue::Manufacture && !has_factory {
             continue;
         }
+        let is_active = econ.active_special_project == Some(sp.id);
+        let progress = sp.progress_by_ship.get(i).copied().unwrap_or(0.0);
+        let remaining_frac = ((spec.work_required - progress) / spec.work_required.max(1.0)).clamp(0.0, 1.0);
         let host_pos = ctx.galaxy.project_host_position(sp.host, ctx.time);
         let (dist, _) = shortest_path_with_wormholes(ship.pos, host_pos, ctx.galaxy, wh_travel);
-        if dist > desire_range && econ.active_special_project != Some(sp.id) {
-            continue;
-        }
-        let travel = dist / (cruise * 0.82) + 4.0;
-        let wall_margin = if matches!(sp.host, ProjectHost::Planet { .. }) {
-            340.0
+        let effective_range = if is_cipher && needs_gate_key {
+            // Gate Cipher projects are essential to unlock gate activation: pursue across the galaxy!
+            ctx.galaxy.map_half_size * 2.8
+        } else if progress > 1.0 {
+            desire_range * 1.4
         } else {
-            280.0
+            desire_range
         };
-        if arrival_clearance(ctx, host_pos, travel + 22.0) < wall_margin {
+        if dist > effective_range && !is_active {
             continue;
         }
-        if econ.resources.fuel < 22.0 + upkeep * travel {
+        let travel = if is_active && is_orbiting_host(ctx, sp.host) {
+            0.0
+        } else {
+            dist / (cruise * 0.82) + 4.0
+        };
+        let wall_margin = if is_active {
+            160.0
+        } else if matches!(sp.host, ProjectHost::Planet { .. }) {
+            250.0
+        } else {
+            210.0
+        };
+        let hold_margin = (remaining_frac * if is_cipher { 22.0 } else { 18.0 } + 4.0).max(4.0);
+        if arrival_clearance(ctx, host_pos, travel + hold_margin) < wall_margin {
+            continue;
+        }
+        // Star hosts refuel the ship on arrival; active projects need minimal reserve to finish.
+        let is_star_host = matches!(sp.host, ProjectHost::Star { .. });
+        let min_fuel = if is_active {
+            5.0
+        } else if is_star_host {
+            10.0 + upkeep * travel * 0.65
+        } else {
+            15.0 + upkeep * travel * 0.85
+        };
+        if econ.resources.fuel < min_fuel {
             continue;
         }
 
-        // Personality preference bonus.
-        let mut score = dist;
-        if econ.active_special_project == Some(sp.id) {
-            score *= 0.25;
-        } else if sp.progress_by_ship.get(i).copied().unwrap_or(0.0) > 1.0 {
-            score *= 0.55;
+        // Priority scoring: Gate Ciphers heavily outrank ordinary anomalies when we lack the key,
+        // and any in-progress / partially worked special project is strongly favored to finish.
+        let mut score = dist.max(120.0);
+        if is_cipher && needs_gate_key {
+            score *= 0.18;
+        } else if is_cipher && !needs_gate_key {
+            score *= 1.35;
+        }
+        if is_active {
+            score *= 0.12;
+        } else if progress > 1.0 {
+            score *= 0.35 + 0.35 * remaining_frac;
         }
         if ctx.personality == AiPersonality::Archivist && spec.queue == SpecialProjectQueue::Research
         {
@@ -626,11 +737,11 @@ fn pick_best_special_project(
             }
         };
 
-        if best.as_ref().is_none_or(|(b, _, _, _)| score < *b) {
-            best = Some((score, sp.id, sp.host, stop));
+        if best.as_ref().is_none_or(|(b, _, _, _, _)| score < *b) {
+            best = Some((score, sp.id, sp.host, stop, is_cipher));
         }
     }
-    best.map(|(_, id, host, stop)| (id, host, stop))
+    best.map(|(_, id, host, stop, is_cipher)| (id, host, stop, is_cipher))
 }
 
 fn pick_best_debris(
@@ -684,6 +795,7 @@ fn pick_best_debris(
 fn plan_navigation(
     ctx: &AiContext<'_>,
     nearest_enemy: Option<(ShipId, f64, f64, Vec2)>,
+    visible_entities: &[VisibleEntity],
     bio_frac: f64,
     out: &mut Vec<Command>,
 ) {
@@ -698,6 +810,11 @@ fn plan_navigation(
     let upkeep = econ.rates.flows.fuel_out_facilities;
     let current = nav.route.last().copied().filter(|_| nav.mode != NavMode::Manual);
     let can_activate = tech.has(TechId::WarpGateActivation);
+    let (combat_power, max_arty_range) = combat_readiness(econ, hull);
+    let ready_for_guardians = combat_power >= 2.6
+        && hull.hp >= hull.max_hp * 0.62
+        && fuel >= 42.0;
+    let critical_retreat = hull.hp < hull.max_hp * 0.36;
     let cruise: f64 = match ctx.personality {
         AiPersonality::Warlord | AiPersonality::Opportunist => 104.0,
         AiPersonality::Sentinel => 96.0,
@@ -714,6 +831,30 @@ fn plan_navigation(
             x: pos.x.clamp(walls.min_x + 240.0, walls.max_x - 240.0),
             y: pos.y.clamp(walls.min_y + 240.0, walls.max_y - 240.0),
         }
+    };
+
+    // Visible guardian closest to us (for retreat or kiting maneuvers).
+    let nearest_guardian = visible_entities
+        .iter()
+        .copied()
+        .min_by(|a, b| a.phys_dist.total_cmp(&b.phys_dist));
+    let gate_guardians = |gate_id: u8| -> (usize, Option<VisibleEntity>) {
+        let mut count = 0usize;
+        let mut weakest: Option<VisibleEntity> = None;
+        for &e in visible_entities {
+            if e.anchor_gate_id == Some(gate_id) {
+                count += 1;
+                if weakest.is_none_or(|w| e.hp < w.hp) {
+                    weakest = Some(e);
+                }
+            }
+        }
+        (count, weakest)
+    };
+    let rival_near_gate = |gate_pos: Vec2| -> bool {
+        nearest_enemy.is_some_and(|(_, _, _, epos)| {
+            epos.dist_sq(gate_pos) <= GUARDIAN_AGGRO_RADIUS * GUARDIAN_AGGRO_RADIUS
+        })
     };
 
     let star_orbit = |pulsar: bool, refuel: bool, prefer_unsurveyed: bool| {
@@ -794,16 +935,11 @@ fn plan_navigation(
         choice
     };
 
-    let on_gate_study = tech.active_projects.contains(&TechId::WarpGateActivation);
-    let gate_staging = matches!(ctx.personality, AiPersonality::Sentinel | AiPersonality::Opportunist)
-        && on_gate_study
-        && tech.progress[TechId::WarpGateActivation.index()]
-            > TechId::WarpGateActivation.spec().cost * 0.42;
-
-    // Gate planner: allows diving straight into a gate even if outside the Death Wall
-    // whenever our hull can survive the wall exposure to extract!
+    // Gate planner: allows diving straight into an Active gate even if outside the Death Wall
+    // whenever our hull can survive; for guarded Dormant gates, kites guardians first when ready,
+    // or holds off until combat-prepared rather than suiciding into 2 guardians.
     let gate = |extraction_only: bool, allow_wall_dive: bool| {
-        let mut best = None;
+        let mut best: Option<RouteStop> = None;
         let mut best_cost = f64::INFINITY;
         for g in &ctx.galaxy.gates {
             let status = is_lv1_visible(ctx, ship.pos, g.pos).then_some(g.status);
@@ -834,7 +970,6 @@ fn plan_navigation(
             let wall_dmg =
                 estimate_wall_damage_routed(ctx, ship.pos, g.pos, cruise, wait, wh_travel);
             if allow_wall_dive && (is_active_now || wait < 6.0) {
-                // Dive through the wall to extract if our hull will survive!
                 if wall_dmg >= (hull.hp - 12.0).max(0.0) {
                     continue;
                 }
@@ -850,9 +985,49 @@ fn plan_navigation(
             {
                 continue;
             }
-            let cost = travel + wait - if committed { 7.0 } else { 0.0 };
+
+            let (g_count, weakest_guardian) = gate_guardians(g.id);
+            let rival_helping = rival_near_gate(g.pos);
+            let stop = if is_active_now {
+                RouteStop::DockGate { gate_id: g.id }
+            } else if g_count > 0 {
+                // Never blindly dock while guardians are alive unless we are desperate or almost done.
+                let can_fight = ready_for_guardians || (rival_helping && hull.hp > hull.max_hp * 0.48 && fuel >= 28.0);
+                if !can_fight {
+                    continue;
+                }
+                let target_g = weakest_guardian.unwrap();
+                // Kite at artillery standoff outside the guardians' deadly 420 km drone range!
+                let standoff = if max_arty_range > 850.0 {
+                    (max_arty_range * 0.78).clamp(620.0, 920.0)
+                } else {
+                    540.0
+                };
+                let away = (ship.pos - target_g.pos).normalized_or_zero();
+                let dir = if away.len_sq() < 0.1 {
+                    Vec2::new(1.0, 0.0)
+                } else {
+                    away
+                };
+                let orbit_tan = Vec2::new(-dir.y, dir.x);
+                let kite_pt = target_g.pos + dir * standoff + orbit_tan * 220.0;
+                waypoint(kite_pt)
+            } else {
+                // Gate is unobserved or cleared of guardians. If unobserved, approach only when
+                // combat-ready (or if walls are closing in tightly and we must push our luck).
+                let gate_seen = status.is_some();
+                let late_wall_pressure = ctx.galaxy.walls.active
+                    && ctx.galaxy.walls.distance_to_nearest(ship.pos) < 950.0;
+                if !gate_seen && !ready_for_guardians && !late_wall_pressure {
+                    continue;
+                }
+                RouteStop::DockGate { gate_id: g.id }
+            };
+
+            let guardian_penalty = (g_count as f64) * 18.0;
+            let cost = travel + wait + guardian_penalty - if committed { 7.0 } else { 0.0 };
             if cost < best_cost {
-                best = Some(RouteStop::DockGate { gate_id: g.id });
+                best = Some(stop);
                 best_cost = cost;
             }
         }
@@ -865,23 +1040,49 @@ fn plan_navigation(
         if radius <= 260.0 && !ctx.galaxy.stars[star_id as usize].is_pulsar);
     let sustained_at_planet = matches!(current, Some(RouteStop::OrbitPlanet { planet_id, .. })
         if econ.rates.extracting_planet == Some(planet_id) && econ.rates.fuel_net > 0.05);
-    let need_fuel = (fuel < 36.0 && !sustained_at_planet) || (refueling && fuel < 76.0);
+    let working_sp = econ.active_special_project.is_some();
+    // While actively completing a special project, only break orbit for genuinely critical fuel/food.
+    let need_fuel = if working_sp {
+        fuel < 10.0 && econ.rates.fuel_net <= 0.0
+    } else {
+        (fuel < 36.0 && !sustained_at_planet) || (refueling && fuel < 76.0)
+    };
     let gathering_food = matches!(current, Some(RouteStop::OrbitPlanet { planet_id, .. })
         if ctx.galaxy.planets[planet_id as usize].kind == PlanetKind::Habitable);
-    let need_food = if can_activate {
+    let need_food = if working_sp {
+        bio_frac < 0.14 && econ.rates.biomass_net < -0.05
+    } else if can_activate {
         econ.resources.biomass < 10.0
     } else {
-        bio_frac < if gathering_food { 0.74 } else { 0.42 }
+        bio_frac < if gathering_food { 0.74 } else { 0.36 }
     };
 
     // Always check if we can extract through an active gate FIRST (even if currently outside the wall!).
     let urgent_gate_extract = gate(true, true);
-    let active_sp = pick_best_special_project(ctx, cruise, upkeep);
+    let gate_cipher_sp = if !can_activate {
+        pick_best_special_project(ctx, cruise, upkeep, true)
+    } else {
+        None
+    };
+    let active_sp = pick_best_special_project(ctx, cruise, upkeep, false);
+
+    // Retreat immediately if getting hammered by guardians while unable to extract!
+    let guardian_retreat = nearest_guardian.and_then(|g| {
+        if g.phys_dist < 880.0 && (critical_retreat || (!ready_for_guardians && g.phys_dist < 620.0)) {
+            pick_escape_wormhole(ctx, cruise, Some(g.pos), 900.0).or_else(|| {
+                let away = (ship.pos - g.pos).normalized_or_zero();
+                let dir = if away.len_sq() < 0.1 { Vec2::new(1.0, 0.0) } else { away };
+                Some(waypoint(ship.pos + dir * 1350.0))
+            })
+        } else {
+            None
+        }
+    });
 
     let desired = (if let Some(extract_stop) = urgent_gate_extract {
         Some(extract_stop)
     } else if wall_emergency {
-        // Check if we can survive activating a nearby gate even while near/outside wall,
+        // Check if we can survive activating a nearby cleared gate even while near/outside wall,
         // or escape instantly through a nearby stabilized wormhole into safe space;
         // otherwise burn inward toward safety!
         if can_activate {
@@ -894,10 +1095,12 @@ fn plan_navigation(
             let inward = -ship.pos.normalized_or_zero();
             Some(waypoint(ship.pos + inward * 1250.0))
         })
+    } else if let Some(retreat_stop) = guardian_retreat {
+        Some(retreat_stop)
     } else {
         gate(true, false)
             .or_else(|| {
-                if can_activate || (gate_staging && econ.resources.biomass >= 10.0) {
+                if can_activate {
                     gate(false, true)
                 } else {
                     None
@@ -915,25 +1118,38 @@ fn plan_navigation(
                 }
             })
             .or_else(|| {
+                // Stay committed to finish any active special project before chasing anything else!
+                if working_sp {
+                    return active_sp.as_ref().map(|(_, _, stop, _)| *stop);
+                }
+                None
+            })
+            .or_else(|| {
+                // High priority: pursue any discovered Gate Cipher project until we unlock Warp Gate Activation!
+                gate_cipher_sp.as_ref().map(|(_, _, stop, _)| *stop)
+            })
+            .or_else(|| {
+                // Commit to discovered special projects across ALL personalities (huge tech/module/resource value!).
+                active_sp.as_ref().map(|(_, _, stop, _)| *stop)
+            })
+            .or_else(|| {
                 // High-value debris harvest across full Lv1 vision!
                 pick_best_debris(ctx, cruise, need_fuel, need_food)
             })
             .or_else(|| {
-                // Commit to an already-active or high-value Special Project!
-                if econ.active_special_project.is_some() {
-                    return active_sp.as_ref().map(|(_, _, stop)| *stop);
+                // If we have the gate key but aren't yet combat-ready for guardians, mine minerals
+                // or refuel to finish building combat modules before assaulting a gate!
+                if can_activate && !ready_for_guardians {
+                    return (econ.resources.mineral < 78.0)
+                        .then(|| planet_orbit(PlanetKind::Rocky))
+                        .flatten()
+                        .or_else(|| star_orbit(false, true, false));
                 }
-                if matches!(
-                    ctx.personality,
-                    AiPersonality::Archivist | AiPersonality::Fabricator | AiPersonality::Nomad
-                ) {
-                    if let Some((_, _, stop)) = active_sp {
-                        return Some(stop);
-                    }
+                if can_activate {
+                    return star_orbit(false, true, false);
                 }
                 None
             })
-            .or_else(|| if can_activate { star_orbit(false, true, false) } else { None })
             .or_else(|| match ctx.personality {
                 AiPersonality::Warlord => nearest_enemy
                     .and_then(|(target_id, _phys_dist, travel_dist, _)| {
@@ -945,7 +1161,7 @@ fn plan_navigation(
                                 stand_off: 320.0,
                             })
                     })
-                    .or_else(|| active_sp.as_ref().map(|(_, _, stop)| *stop))
+                    .or_else(|| active_sp.as_ref().map(|(_, _, stop, _)| *stop))
                     .or_else(|| star_orbit(false, false, true)),
                 AiPersonality::Nomad => {
                     if let Some((_, phys_dist, _, pos)) =
@@ -957,57 +1173,52 @@ fn plan_navigation(
                             ))
                         });
                     }
-                    (econ.resources.mineral < 60.0)
+                    (econ.resources.mineral < 65.0)
                         .then(|| planet_orbit(PlanetKind::Rocky))
                         .flatten()
                         .or_else(|| pick_wormhole_recon_stop(ctx, cruise, upkeep))
                         .or_else(|| star_orbit(false, false, true))
                 }
-                AiPersonality::Archivist => star_orbit(true, false, false)
-                    .filter(|stop| match *stop {
-                        RouteStop::OrbitStar { star_id, .. } => {
-                            let travel = eta(ctx.galaxy.stars[star_id as usize].pos);
-                            fuel > 24.0 + upkeep * (travel + 12.0) && travel < 34.0
-                        }
-                        _ => false,
-                    })
+                AiPersonality::Archivist => star_orbit(false, false, true)
                     .or_else(|| pick_wormhole_recon_stop(ctx, cruise, upkeep))
-                    .or_else(|| star_orbit(false, false, true)),
-                AiPersonality::Fabricator => (econ.resources.mineral < 82.0)
+                    .or_else(|| {
+                        star_orbit(true, false, false).filter(|stop| match *stop {
+                            RouteStop::OrbitStar { star_id, .. } => {
+                                let travel = eta(ctx.galaxy.stars[star_id as usize].pos);
+                                fuel > 24.0 + upkeep * (travel + 12.0) && travel < 34.0
+                            }
+                            _ => false,
+                        })
+                    }),
+                AiPersonality::Fabricator => (econ.resources.mineral < 88.0)
                     .then(|| planet_orbit(PlanetKind::Rocky))
                     .flatten()
                     .or_else(|| star_orbit(false, false, true)),
                 AiPersonality::Sentinel => active_sp
                     .as_ref()
-                    .map(|(_, _, stop)| *stop)
+                    .map(|(_, _, stop, _)| *stop)
                     .or_else(|| {
-                        // Guard nearest warp gate if we have mines/weapons and good resources.
+                        // Build up minerals & scout for Gate Ciphers first; only stage near a gate
+                        // when combat-ready to clear/contest guardians!
+                        if !ready_for_guardians {
+                            return (econ.resources.mineral < 82.0)
+                                .then(|| planet_orbit(PlanetKind::Rocky))
+                                .flatten()
+                                .or_else(|| star_orbit(false, false, true));
+                        }
                         if fuel > 55.0 && bio_frac > 0.45 {
-                            ctx.galaxy
-                                .gates
-                                .iter()
-                                .filter(|g| arrival_clearance(ctx, g.pos, eta(g.pos) + 20.0) > 200.0)
-                                .min_by(|a, b| {
-                                    shortest_path_with_wormholes(ship.pos, a.pos, ctx.galaxy, wh_travel)
-                                        .0
-                                        .total_cmp(
-                                            &shortest_path_with_wormholes(
-                                                ship.pos, b.pos, ctx.galaxy, wh_travel,
-                                            )
-                                            .0,
-                                        )
-                                })
-                                .map(|g| RouteStop::DockGate { gate_id: g.id })
+                            gate(false, false)
                         } else {
                             None
                         }
-                    }),
+                    })
+                    .or_else(|| star_orbit(false, false, true)),
                 AiPersonality::Opportunist => active_sp
                     .as_ref()
-                    .map(|(_, _, stop)| *stop)
+                    .map(|(_, _, stop, _)| *stop)
                     .or_else(|| pick_wormhole_recon_stop(ctx, cruise, upkeep))
-                    .or_else(|| star_orbit(true, false, false))
-                    .or_else(|| star_orbit(false, false, true)),
+                    .or_else(|| star_orbit(false, false, true))
+                    .or_else(|| star_orbit(true, false, false)),
             })
             .or_else(|| star_orbit(false, false, false))
     })
@@ -1192,7 +1403,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
     let tech = &ctx.techs[idx];
     let combat = &ctx.combats[idx];
 
-    // 1. Scan Lv1-visible enemies (respecting cosmic dust, cross-wormhole vision, + pulsar exposure).
+    // 1. Scan Lv1-visible enemies & non-civ hostiles (respecting cosmic dust, cross-wormhole vision, + pulsar exposure).
     // Track both physical distance (weapons/abilities) and wormhole-routed travel distance (pursuit).
     let wh_travel = tech.has_wormhole_travel();
     let mut nearest_enemy: Option<(ShipId, f64, f64, Vec2)> = None;
@@ -1209,10 +1420,41 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
             }
         }
     }
+    let mut visible_entities: Vec<VisibleEntity> = Vec::new();
+    for entity in ctx.entities {
+        if !entity.alive {
+            continue;
+        }
+        if is_lv1_visible(ctx, phys.pos, entity.pos) {
+            visible_entities.push(VisibleEntity {
+                id: entity.id,
+                phys_dist: phys.pos.dist(entity.pos),
+                pos: entity.pos,
+                hp: entity.hp,
+                anchor_gate_id: entity.anchor_gate_id(),
+            });
+        }
+    }
+    // Prefer the weakest visible guardian within weapon range for focused kills.
+    let best_guardian = visible_entities
+        .iter()
+        .copied()
+        .filter(|e| e.phys_dist <= 1250.0)
+        .min_by(|a, b| {
+            let sa = a.hp + a.phys_dist * 0.25;
+            let sb = b.hp + b.phys_dist * 0.25;
+            sa.total_cmp(&sb)
+        });
+    let nearest_guardian = visible_entities
+        .iter()
+        .copied()
+        .min_by(|a, b| a.phys_dist.total_cmp(&b.phys_dist));
 
     // 2. Active crew ratio management.
     let bio_frac = econ.resources.biomass / econ.caps.biomass.max(1.0);
     let can_activate = tech.has(TechId::WarpGateActivation);
+    let any_hostile_near = nearest_enemy.is_some() || nearest_guardian.is_some();
+    let working_sp_now = econ.active_special_project.is_some();
     let desired_ratio = if can_activate {
         let reserve = (econ.resources.biomass - 1.0).max(0.0);
         let sustainable_crew =
@@ -1220,9 +1462,11 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
         (sustainable_crew.max(1.4) / econ.population.max(1.4)).min(0.88)
     } else if bio_frac < 0.10 && econ.rates.flows.biomass_in_planet < 0.1 {
         0.25
+    } else if working_sp_now && bio_frac >= 0.14 {
+        0.96
     } else if bio_frac < 0.24 && econ.rates.flows.biomass_in_planet < 0.1 {
         0.55
-    } else if nearest_enemy.is_some() || econ.rates.pulsar_bonus > 0.3 {
+    } else if any_hostile_near || econ.rates.pulsar_bonus > 0.3 {
         0.95
     } else {
         0.88
@@ -1292,13 +1536,8 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
         {
             let queue = sp.kind.spec().queue;
             let can_run = match queue {
-                SpecialProjectQueue::Research => econ.research_station_count() > 0,
-                SpecialProjectQueue::Manufacture => econ.slots.iter().any(|s| match s {
-                    FacilitySlot::Active { module, .. } => {
-                        module.blueprint.spec().kind == FacilityKind::Factory
-                    }
-                    _ => false,
-                }),
+                SpecialProjectQueue::Research => has_installed_facility(econ, FacilityKind::Research),
+                SpecialProjectQueue::Manufacture => has_installed_facility(econ, FacilityKind::Factory),
             };
             if can_run {
                 out.push(Command::StartSpecialProject { project_id: sp.id });
@@ -1319,7 +1558,8 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
         }
     }
 
-    // 6. Research project planning (respects personality openings + wormhole strategy + extraction chain).
+    // 6. Research project planning (respects personality openings + wormhole strategy;
+    // WarpGateActivation is unlocked exclusively via Gate Cipher special projects).
     if active_sp_queue != Some(SpecialProjectQueue::Research) {
         // If a wormhole sits near us and cuts significant distance to a Warp Gate, prioritize
         // Wormhole Stabilization early even for combat/builder personalities.
@@ -1334,10 +1574,10 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                         exit.pos.dist(g.pos) + phys.pos.dist(wh.pos) + 500.0 < phys.pos.dist(g.pos)
                     })
             });
-        let opening_goals = tech_priority(ctx.personality).iter().take(2).copied();
+        let opening_goals = tech_priority(ctx.personality).iter().take(3).copied();
         let priority = opening_goals
             .chain(near_useful_wormhole.then_some(TechId::WormholeStabilization))
-            .chain([TechId::WarpGateActivation])
+            .chain(tech_priority(ctx.personality).iter().skip(3).copied())
             .find_map(|goal| next_research(tech, goal));
         let next = priority.or_else(|| {
             if !tech.active_projects.is_empty() {
@@ -1411,9 +1651,12 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                         }
                     }
                 }
-                // Priority 2: trap / disrupt nearest enemy in combat or cover retreat!
+                // Priority 2: trap / disrupt nearest enemy or guardian in combat or cover retreat!
                 if bh_target.is_none() {
-                    if let Some((_, dist, _, epos)) = nearest_enemy {
+                    let hostile_pos = nearest_enemy
+                        .map(|(_, dist, _, epos)| (dist, epos))
+                        .or_else(|| best_guardian.map(|g| (g.phys_dist, g.pos)));
+                    if let Some((dist, epos)) = hostile_pos {
                         if dist <= ab.range + 120.0 && dist >= 160.0 {
                             let retreating = hull.hp < hull.max_hp * 0.45
                                 || ctx.personality == AiPersonality::Nomad;
@@ -1421,7 +1664,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                                 // Drop between self and pursuer.
                                 phys.pos + (epos - phys.pos) * 0.65
                             } else {
-                                // Drop slightly ahead of enemy to slingshot / trap them!
+                                // Drop slightly ahead of target to slingshot / trap them!
                                 epos + (epos - phys.pos).normalized_or_zero() * 55.0
                             };
                             bh_target = Some(place);
@@ -1447,9 +1690,47 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
         }
     }
 
-    // 7d. Combat targeting, battle teleportation, and mine deployment.
-    if let Some((eid, dist, _, epos)) = nearest_enemy {
-        if combat.target_ship != Some(eid) {
+    // 7d. Combat targeting (enemy civ ships + non-civ Gate Guardians), battle blink, and mines.
+    let prefer_guardian = best_guardian.is_some_and(|g| {
+        nearest_enemy.is_none_or(|(_, edist, _, _)| g.phys_dist < edist * 0.9 || edist > 1050.0)
+    });
+    if prefer_guardian {
+        let g = best_guardian.unwrap();
+        if combat.target != Some(CombatTarget::Entity { id: g.id }) {
+            out.push(Command::SetTargetEntity {
+                target_id: Some(g.id),
+            });
+        }
+        // Escape blink if guardians drop our HP dangerously low!
+        if !used_ability && hull.hp < hull.max_hp * 0.40 && g.phys_dist < 850.0 {
+            if let Some((_, ab)) = find_ready_ability(econ, combat, FacilityKind::Teleporter) {
+                let away = (phys.pos - g.pos).normalized_or_zero();
+                if let Some(pt) =
+                    safe_blink_point(ctx, phys.pos + away * ab.range, phys.pos, ab.range)
+                {
+                    out.push(Command::Teleport { x: pt.x, y: pt.y });
+                }
+            }
+        }
+        // Deploy mines into approaching guardians!
+        if g.phys_dist < 500.0 {
+            let has_mine_ready = (0..FACILITY_SLOTS).any(|s| {
+                econ.slots[s]
+                    .active_blueprint()
+                    .map(|bp| bp.spec().kind == FacilityKind::MineLauncher)
+                    .unwrap_or(false)
+                    && combat.cooldowns[s] <= 0.0
+            });
+            if has_mine_ready && econ.resources.fuel > 12.0 {
+                let dir = (g.pos - phys.pos).normalized_or_zero();
+                out.push(Command::DeployMine {
+                    dir_x: dir.x,
+                    dir_y: dir.y,
+                });
+            }
+        }
+    } else if let Some((eid, dist, _, epos)) = nearest_enemy {
+        if combat.target != Some(CombatTarget::Ship { id: eid }) {
             if aggressive || dist < 1050.0 {
                 out.push(Command::SetTargetShip {
                     target_id: Some(eid),
@@ -1499,28 +1780,31 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                 });
             }
         }
-    } else if combat.target_ship.is_some() {
+    } else if combat.target.is_some() {
         out.push(Command::SetTargetShip { target_id: None });
     }
 
     // 8. Smart facility power management: disable idle slots to save fuel upkeep & concentrate crew!
     let fuel_frac = econ.resources.fuel / econ.caps.fuel.max(1.0);
-    let factory_needed = !econ.factory_queue.is_empty()
-        || active_sp_queue == Some(SpecialProjectQueue::Manufacture);
+    let running_mfg_sp = active_sp_queue == Some(SpecialProjectQueue::Manufacture);
+    let running_res_sp = active_sp_queue == Some(SpecialProjectQueue::Research);
+    let factory_needed = !econ.factory_queue.is_empty() || running_mfg_sp;
     let repair_needed = hull.hp < hull.max_hp - 1.0 && econ.resources.fuel > 16.0;
     let res_needed = econ.population < econ.max_population * 0.97 && bio_frac > 0.22;
-    let combat_near = nearest_enemy.is_some_and(|(_, d, _, _)| d < 1250.0);
-    let drones_near = nearest_enemy.is_some_and(|(_, d, _, _)| d < 1150.0);
+    let combat_near = nearest_enemy.is_some_and(|(_, d, _, _)| d < 1250.0)
+        || nearest_guardian.is_some_and(|g| g.phys_dist < 1250.0);
+    let drones_near = nearest_enemy.is_some_and(|(_, d, _, _)| d < 1150.0)
+        || nearest_guardian.is_some_and(|g| g.phys_dist < 1150.0);
 
     for (s_idx, slot) in econ.slots.iter().enumerate() {
         if let FacilitySlot::Active { module, enabled } = slot {
             let want_on = match module.blueprint.spec().kind {
-                FacilityKind::Factory => factory_needed && fuel_frac > 0.14,
+                FacilityKind::Factory => factory_needed && fuel_frac > if running_mfg_sp { 0.05 } else { 0.14 },
                 FacilityKind::Repair => repair_needed,
-                FacilityKind::Residential => res_needed,
+                FacilityKind::Residential => res_needed && !running_res_sp && !running_mfg_sp,
                 FacilityKind::Artillery => combat_near && fuel_frac > 0.16,
                 FacilityKind::Drones => drones_near && fuel_frac > 0.14,
-                FacilityKind::Research => fuel_frac > 0.12,
+                FacilityKind::Research => fuel_frac > if running_res_sp { 0.05 } else { 0.12 },
                 FacilityKind::Storage => true,
                 FacilityKind::MineLauncher
                 | FacilityKind::Teleporter
@@ -1535,5 +1819,5 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
         }
     }
 
-    plan_navigation(ctx, nearest_enemy, bio_frac, out);
+    plan_navigation(ctx, nearest_enemy, &visible_entities, bio_frac, out);
 }

@@ -4,6 +4,7 @@ pub mod combat;
 pub mod engine;
 mod history;
 pub mod math;
+pub mod npc;
 pub mod physics;
 pub mod protocol;
 mod recording;
@@ -18,15 +19,17 @@ pub use catalog::{
 pub use combat::MiniBlackhole;
 pub use engine::GameWorld;
 pub use math::Vec2;
+pub use npc::{NonCivBehavior, NonCivEntity, NonCivId, NonCivKind};
 pub use physics::{default_planet_orbit, default_star_orbit, RoutePreview, SIM_DT};
 pub use protocol::{
     CivTraceView, Command, FogStampView, GameEvent, MatchConfig, MatchState, MiniBlackholeView,
-    PlayerView, SpecialProjectView, TracePointView, TraceSegmentView, ViewHistory, WormholeView,
+    NonCivEntityView, PlayerView, SpecialProjectView, TracePointView, TraceSegmentView,
+    ViewHistory, WormholeView,
 };
 pub use recording::{Playback, RecordedMatch, RecordingError};
 pub use ship::{
-    AiPersonality, DeathReason, FacilitySlot, ModuleItem, NavMode, OrbitFollowLock, RouteStop,
-    ShipId,
+    AiPersonality, CombatTarget, DeathReason, FacilitySlot, ModuleItem, NavMode, OrbitFollowLock,
+    RouteStop, ShipId,
 };
 pub use world::{
     DeathWalls, DustCloud, DustLobe, GalaxyConfig, GateStatus, PlanetKind, ProjectHost,

@@ -100,6 +100,7 @@ export const GAMEPLAY_ACTIONS: Record<string, true> = {
   'remove-stop': true,
   'set-speed-preset': true,
   'lock-target': true,
+  'lock-entity': true,
   'clear-target': true,
   'follow-ship': true,
   'deploy-mine': true,
@@ -230,6 +231,7 @@ function hasTech(mask: number, tech: TechId, catalog: StaticCatalog): boolean {
 }
 
 function canResearch(mask: number, spec: TechSpec, catalog: StaticCatalog): boolean {
+  if (!spec.researchable) return false;
   if (hasTech(mask, spec.id, catalog)) return false;
   if (spec.prereq_a && !hasTech(mask, spec.prereq_a, catalog)) return false;
   if (spec.prereq_b && !hasTech(mask, spec.prereq_b, catalog)) return false;
@@ -404,11 +406,13 @@ function renderSpecialProjectCard(
 ): string {
   const spec = catalog.special_projects.find((item) => item.id === sp.kind);
   const queue = spec?.queue ?? 'research';
+  const isGateCipher = sp.kind === 'gate_cipher';
   const pct = Math.min(100, Math.round((sp.progress / Math.max(1, sp.work_required)) * 100));
   const queueLabel =
     queue === 'research' ? t('sp.queue_research') : t('sp.queue_manufacture');
   const queueIcon: TablerIconName = queue === 'research' ? 'microscope' : 'tool';
-  const accent = queue === 'research' ? '#c084fc' : '#f2b66d';
+  const accent = isGateCipher ? '#38e8ff' : queue === 'research' ? '#c084fc' : '#f2b66d';
+  const cardIcon: TablerIconName = isGateCipher ? 'aperture' : 'flask-2';
   const lootRows = (spec?.loot ?? [])
     .map(
       (entry) =>
@@ -423,15 +427,15 @@ function renderSpecialProjectCard(
         <kbd>J</kbd>
       </button>`
     : `<button type="button" class="btn-sm primary icon-inline-btn" data-action="start-special-project" data-id="${sp.id}" ${sp.can_work ? '' : 'disabled'}>
-        ${ti('flask-2', { size: 12 })}
+        ${ti(cardIcon, { size: 12 })}
         <span>${esc(sp.can_work ? t('sp.start') : t('sp.need_orbit'))}</span>
         ${sp.can_work ? '<kbd>J</kbd>' : ''}
       </button>`;
 
-  return `<div class="inspect-sp-card ${sp.active ? 'is-active' : ''}" style="--slot-accent:${accent}" data-key="sp-card-${sp.id}">
+  return `<div class="inspect-sp-card ${sp.active ? 'is-active' : ''} ${isGateCipher ? 'is-gate-key' : ''}" style="--slot-accent:${accent}" data-key="sp-card-${sp.id}">
     <div class="inspect-sp-head">
-      <span class="row-title-with-icon">${ti('flask-2', { size: 14, color: accent })}<strong>${esc(tSpecialProject(sp.kind))}</strong></span>
-      <span class="meta-pill ${queue === 'research' ? 'pulsar-pill' : 'cyan'} row-title-with-icon">${ti(queueIcon, { size: 11 })}${esc(queueLabel)}</span>
+      <span class="row-title-with-icon">${ti(cardIcon, { size: 14, color: accent })}<strong>${esc(tSpecialProject(sp.kind))}</strong></span>
+      <span class="meta-pill ${isGateCipher ? 'cyan' : queue === 'research' ? 'pulsar-pill' : 'cyan'} row-title-with-icon">${ti(isGateCipher ? 'aperture' : queueIcon, { size: 11 })}${esc(isGateCipher ? t('sp.badge_gate_key') : queueLabel)}</span>
     </div>
     <div class="inspect-sp-progress">
       <div class="queue-progress-track"><span style="width:${pct}%;background:${accent}"></span></div>
@@ -1308,12 +1312,20 @@ export function renderDrawerPanel(
       const done = completedTechs.includes(spec);
       const active = ship.active_projects.includes(id);
       const available = canResearch(ship.completed_tech_mask, spec, catalog);
-      const status = done ? t('tech.completed') : active ? t('tech.researching')
-        : available ? t('tech.ready') : t('tech.blocked');
+      const specialOnly = !spec.researchable;
+      const status = done
+        ? t('tech.completed')
+        : active
+          ? t('tech.researching')
+          : specialOnly
+            ? t('tech.special_only')
+            : available
+              ? t('tech.ready')
+              : t('tech.blocked');
       const progress = done ? spec.cost : ship.tech_progress[index] ?? 0;
-      const pct = done ? 100 : Math.min(99, Math.floor(progress * 100 / spec.cost));
+      const pct = done ? 100 : spec.cost > 0 ? Math.min(99, Math.floor((progress * 100) / spec.cost)) : 0;
       const rem = Math.max(0, spec.cost - progress);
-      const eta = !done && ratePerProject > 0
+      const eta = !done && !specialOnly && ratePerProject > 0
         ? t('tech.eta', { dur: formatDurationYears(rem / ratePerProject) })
         : null;
       const parents: string[] = [];
@@ -1381,13 +1393,15 @@ export function renderDrawerPanel(
         </div>
         ${done
           ? `<div class="tech-detail-status is-done">${ti('circle-check', { size: 12, color: '#5ce0a0' })}<span>${esc(t('tech.completed'))}</span></div>`
-          : `<div class="tech-node-progress">
-              <span>${Math.floor(progress)}/${spec.cost}${eta ? ` · ${esc(eta)}` : ''}</span>
-              <span>${pct}%</span>
-            </div>
-            <div class="queue-progress-track"><span style="width:${pct}%;background:${active ? '#4fd1c5' : accent}"></span></div>`
+          : specialOnly
+            ? `<div class="tech-parents">${renderResourceTextHtml(t('tech.special_only_hint'), 13)}</div>`
+            : `<div class="tech-node-progress">
+                <span>${Math.floor(progress)}/${spec.cost}${eta ? ` · ${esc(eta)}` : ''}</span>
+                <span>${pct}%</span>
+              </div>
+              <div class="queue-progress-track"><span style="width:${pct}%;background:${active ? '#4fd1c5' : accent}"></span></div>`
         }
-        ${!done && !available && reqsPlain ? `<div class="tech-parents">${esc(reqsPlain)}</div>` : ''}
+        ${!done && !specialOnly && !available && reqsPlain ? `<div class="tech-parents">${esc(reqsPlain)}</div>` : ''}
         <div class="tech-badges">${benefitHtml.map((b) => `<span>${b}</span>`).join('')}</div>
         ${theoryOutlookHtml(spec, catalog)}
         ${actionBtnHtml ? `<div class="tech-detail-actions">${actionBtnHtml}</div>` : ''}
@@ -1398,7 +1412,6 @@ export function renderDrawerPanel(
       <div class="tech-viewport" tabindex="0" role="region" aria-label="${esc(t('tech.tree'))}">
         <div class="tech-canvas" style="width:${TECH_CANVAS_W}px;height:${canvasHeight}px">
           <svg aria-hidden="true" width="100%" height="100%">${edges}</svg>
-          <div class="tech-gate-band">${esc(t('tech.extraction_path'))}</div>
           ${nodes}
         </div>
       </div>
@@ -1542,7 +1555,12 @@ export function renderDrawerPanel(
      COMBAT (Stellaris Fire Control, Battery Grid & Contacts)
      ========================================================= */
   if (tab === 'combat') {
+    const entities = view.entities ?? [];
     const lockedContact = view.contacts.find((c) => c.id === ship.target_ship);
+    const lockedEntity = entities.find((e) => e.id === ship.target_entity);
+    const lockedName = lockedContact?.name ?? lockedEntity?.name ?? null;
+    const lockedColor = lockedContact?.color ?? lockedEntity?.color ?? null;
+    const hasLockedTarget = ship.target_ship !== null || ship.target_entity !== null;
     const weaponRows: string[] = [];
     const launcher = mineStatus(ship, catalog);
     const hasReadyMine = launcher === 'ready';
@@ -1579,11 +1597,50 @@ export function renderDrawerPanel(
         Math.hypot(a.pos.x - ship.pos.x, a.pos.y - ship.pos.y) -
         Math.hypot(b.pos.x - ship.pos.x, b.pos.y - ship.pos.y),
     );
+    const sortedEntities = [...entities].sort(
+      (a, b) =>
+        Math.hypot(a.pos.x - ship.pos.x, a.pos.y - ship.pos.y) -
+        Math.hypot(b.pos.x - ship.pos.x, b.pos.y - ship.pos.y),
+    );
+    const totalHostiles = sortedContacts.length + sortedEntities.length;
+
+    const entityCardsHtml = sortedEntities
+      .map((e) => {
+        const dist = Math.hypot(e.pos.x - ship.pos.x, e.pos.y - ship.pos.y);
+        const locked = ship.target_entity === e.id;
+        const inRange = maxWeaponRange > 0 && dist <= maxWeaponRange;
+        const hpPct = Math.max(0, Math.min(100, Math.round((e.hp / Math.max(1, e.max_hp)) * 100)));
+        return `<div class="contact-card ${locked ? 'is-locked-target' : ''}" style="--slot-accent:${esc(e.color)}" data-key="entity-${e.id}">
+          <div class="contact-top">
+            <span class="civ-dot" style="background:${esc(e.color)}"></span>
+            <strong>${esc(e.name)}</strong>
+            <span class="meta-pill danger-pill">${esc(t('combat.non_civ_badge'))}</span>
+            ${inRange ? `<span class="meta-pill danger-pill">${esc(t('combat.in_range'))}</span>` : ''}
+            <span class="mono-val">${Math.round(dist)} km</span>
+          </div>
+          <div class="contact-meta">
+            <span class="cost-chip">${ti('shield-half', { size: 12, color: hpPct < 35 ? '#ef6c72' : '#ff5e6c' })}${Math.round(e.hp)}/${Math.round(e.max_hp)}</span>
+            ${e.exposed_by_pulsar ? `<span class="pulsar-tag row-title-with-icon" data-key="pulsar">${ti('sparkles', { size: 12 })}${esc(t('combat.pulsar_tag'))}</span>` : ''}
+          </div>
+          <div class="mini-bar"><span style="width:${hpPct}%;background:${hpPct < 35 ? '#ffb469' : e.color}"></span></div>
+          <div class="contact-actions">
+            <button type="button" class="btn-sm icon-inline-btn ${locked ? 'danger' : 'primary'}" data-action="lock-entity" data-entity="${e.id}">
+              ${ti('target', { size: 12, color: locked ? '#ef6c72' : '#4fd1c5' })}
+              <span>${esc(t('combat.lock'))}</span>
+            </button>
+            <button type="button" class="btn-sm icon-inline-btn" data-action="locate-point" data-x="${Math.round(e.pos.x)}" data-y="${Math.round(e.pos.y)}" title="${esc(t('combat.locate'))}">
+              ${ti('eye', { size: 12 })}
+              <span>${esc(t('combat.locate'))}</span>
+            </button>
+          </div>
+        </div>`;
+      })
+      .join('');
 
     const contactsHtml =
-      sortedContacts.length === 0
+      totalHostiles === 0
         ? `<p class="muted-note" data-key="contacts-empty">${esc(t('combat.no_contacts', { range: Math.round(ship.sensor_range) }))}</p>`
-        : `<div class="contact-list" data-key="contacts-list">${sortedContacts
+        : `<div class="contact-list" data-key="contacts-list">${entityCardsHtml}${sortedContacts
             .map((c) => {
               const dist = Math.hypot(c.pos.x - ship.pos.x, c.pos.y - ship.pos.y);
               const locked = ship.target_ship === c.id;
@@ -1639,13 +1696,13 @@ export function renderDrawerPanel(
           <span>${esc(t('combat.auto_engage'))} <kbd class="inline-hotkey">N</kbd></span>
         </label>
 
-        <div class="metric-box ${lockedContact ? 'is-target-box' : ''}">
+        <div class="metric-box ${lockedName ? 'is-target-box' : ''}">
           <span class="row-title-with-icon">
-            ${lockedContact ? `<span class="civ-dot" style="background:${esc(lockedContact.color)}"></span>` : ''}
-            ${esc(lockedContact ? t('combat.target_locked', { name: lockedContact.name }) : t('combat.target_none'))}
+            ${lockedColor ? `<span class="civ-dot" style="background:${esc(lockedColor)}"></span>` : ''}
+            ${esc(lockedName ? t('combat.target_locked', { name: lockedName }) : t('combat.target_none'))}
           </span>
           ${
-            ship.target_ship !== null
+            hasLockedTarget
               ? `<button type="button" class="chip-btn" data-key="clear-target-btn" data-action="clear-target">${esc(t('combat.clear_target'))}</button>`
               : ''
           }
@@ -1665,7 +1722,7 @@ export function renderDrawerPanel(
 
       <section class="panel-block" data-key="combat-contacts">
         <div class="block-head">
-          <h3>${esc(t('combat.contacts_title', { count: view.contacts.length }))}</h3>
+          <h3>${esc(t('combat.contacts_title', { count: totalHostiles }))}</h3>
         </div>
         ${contactsHtml}
       </section>
@@ -1684,11 +1741,9 @@ export function theoryOutlookHtml(spec: TechSpec, catalog: StaticCatalog): strin
   return `<div class="muted-tiny">${esc(t('tech.leads_to', { techs: next.join(' · ') }))}</div>`;
 }
 
-export function techEffectBadges(spec: TechSpec, catalog: StaticCatalog): string[] {
-  const gatePath = gateResearchPath(catalog);
+export function techEffectBadges(spec: TechSpec, _catalog: StaticCatalog): string[] {
   const badges: string[] = [];
   if (spec.unlocks_gate_activation) badges.push(t('tech.gate_badge'));
-  else if (gatePath.includes(spec.id)) badges.push(t('tech.gate_path'));
   if (spec.unlocks_wormhole_travel) badges.push(t('tech.wormhole_badge'));
   if (spec.id === 'deep_scan_array') badges.push(t('tech.wormhole_vision_badge'));
   if (spec.unlocks_blueprint) badges.push(t('tech.bp_badge', { bp: tBlueprint(spec.unlocks_blueprint) }));
@@ -1704,55 +1759,6 @@ export function techEffectBadges(spec: TechSpec, catalog: StaticCatalog): string
 
 export function techEffectBadgesHtml(spec: TechSpec, catalog: StaticCatalog): string[] {
   return techEffectBadges(spec, catalog).map((b) => renderResourceTextHtml(b, 12));
-}
-
-const gatePaths = new WeakMap<StaticCatalog, readonly TechId[]>();
-
-export function gateResearchPath(catalog: StaticCatalog): readonly TechId[] {
-  const cached = gatePaths.get(catalog);
-  if (cached) return cached;
-  const required = new Set<TechSpec>();
-  function visit(spec: TechSpec): void {
-    if (required.has(spec)) return;
-    required.add(spec);
-    for (const id of [spec.prereq_a, spec.prereq_b]) {
-      if (!id) continue;
-      const parent = catalog.techs.find((tech) => tech.id === id);
-      if (parent) visit(parent);
-    }
-  }
-  for (const spec of catalog.techs) if (spec.unlocks_gate_activation) visit(spec);
-  const path = [...required].sort((a, b) => a.tier - b.tier).map((spec) => spec.id);
-  gatePaths.set(catalog, path);
-  return path;
-}
-
-function missionObjective(): string {
-  return `<div class="inspect-head">${ti('aperture', { size: 17, color: ICON_COLORS.aperture })}
-    <strong>${esc(t('mission.title'))}</strong></div>
-    <p class="inspect-desc">${esc(t('mission.goal', { crew: GATE_MIN_ACTIVE_CREW }))}</p>`;
-}
-
-export function renderMissionBriefing(el: HTMLElement, view: PlayerView): void {
-  const ship = view.self_ship;
-  let target: PlayerView['planets'][number] | undefined;
-  let best = Infinity;
-  for (const planet of view.planets) {
-    if (!planet.currently_visible || planet.kind !== 'habitable') continue;
-    const distance = (planet.pos.x - ship.pos.x) ** 2 + (planet.pos.y - ship.pos.y) ** 2;
-    if (distance < best) {
-      best = distance;
-      target = planet;
-    }
-  }
-  el.hidden = false;
-  patchHtml(el, `
-    <button type="button" class="close-x briefing-close" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 16 })}</button>
-    ${missionObjective()}
-    <p class="inspect-desc">${renderResourceTextHtml(t('mission.supply'), 13)}</p>
-    ${target ? `<button type="button" class="btn-sm primary supply-target" data-inspect-planet="${target.id}">
-      ${ti('leaf', { size: 15 })}${esc(t('mission.inspect', { name: target.name }))}</button>` : ''}
-  `);
 }
 
 function flightFeedback(view: PlayerView): string {
@@ -1856,11 +1862,11 @@ export function renderContextInspector(
     }
     const dist = Math.hypot(g.pos.x - ship.pos.x, g.pos.y - ship.pos.y);
     const status = g.status;
-    const docked = ship.rates.docking_gate === g.id;
     const hasGateTech = hasTech(ship.completed_tech_mask, 'warp_gate_activation', catalog);
     const hasCrew = ship.rates.active_population >= GATE_MIN_ACTIVE_CREW;
+    const visibleGuardians = (view.entities ?? []).filter((e) => e.anchor_gate_id === g.id).length;
     let desc = t('inspect.gate_unknown');
-    let guidance = '';
+    let hint = '';
     let progress = '';
     if (status?.state === 'active') {
       desc = t('inspect.gate_active', { duration: formatDurationYears((status.closes_at_tick - view.tick) / 60) });
@@ -1873,16 +1879,9 @@ export function renderContextInspector(
         progress = `<progress class="gate-progress" max="100" value="${pct}" aria-label="${esc(desc)}"></progress>`;
       }
 
-      if (!hasGateTech) guidance = t('inspect.gate_tech', { crew: GATE_MIN_ACTIVE_CREW });
-      else if (!hasCrew) {
-        guidance = t(ship.biomass_depleted ? 'inspect.gate_biomass' : 'inspect.gate_crew', { crew: GATE_MIN_ACTIVE_CREW });
-      } else if (status?.state === 'activating' && status.by_ship !== ship.id) {
-        guidance = t('inspect.gate_rival');
-      } else {
-        guidance = t(docked ? 'inspect.gate_hold' : 'inspect.gate_approach', {
-          duration: formatDurationYears(catalog.gate_activate_time),
-        });
-      }
+      if (!hasGateTech) hint = t('inspect.gate_hint_cipher');
+      else if (!hasCrew) hint = t('inspect.gate_hint_crew', { crew: GATE_MIN_ACTIVE_CREW });
+      else hint = t('inspect.gate_hint_ready', { duration: formatDurationYears(catalog.gate_activate_time) });
     }
 
     patchHtml(
@@ -1896,11 +1895,38 @@ export function renderContextInspector(
       </div>
       <p class="inspect-desc" data-key="inspect-desc">${esc(desc)}</p>
       ${progress}
-      ${guidance ? `<p class="inspect-desc" data-key="gate-guidance">${renderResourceTextHtml(guidance, 13)}</p>` : ''}
+      ${visibleGuardians > 0 ? `<p class="inspect-desc" data-key="gate-guardians">${esc(t('inspect.gate_hint_guardians', { count: visibleGuardians }))}</p>` : ''}
+      ${hint ? `<p class="inspect-desc" data-key="gate-guidance">${renderResourceTextHtml(hint, 13)}</p>` : ''}
       ${next?.kind === 'dock_gate' && next.gate_id === g.id ? flightFeedback(view) : ''}
       <div class="inspect-actions" data-key="inspect-actions-gate">
         <button type="button" class="btn-sm primary icon-inline-btn" data-action="order-dock-gate" data-id="${g.id}"><span>${esc(t(status?.state === 'active' ? 'inspect.gate_extract' : 'inspect.dock_gate'))}</span><kbd>O</kbd></button>
         <button type="button" class="btn-sm" data-action="queue-dock-gate" data-id="${g.id}">${esc(t('inspect.add_stop'))}</button>
+      </div>
+    `,
+    );
+    return;
+  }
+
+  if (selection.kind === 'entity') {
+    const e = (view.entities ?? []).find((en) => en.id === selection.entityId);
+    if (!e) {
+      el.hidden = true;
+      return;
+    }
+    const dist = Math.hypot(e.pos.x - ship.pos.x, e.pos.y - ship.pos.y);
+    const locked = ship.target_entity === e.id;
+    patchHtml(
+      el,
+      `
+      <div class="inspect-head" data-key="inspect-head">
+        ${ti('target', { size: 16, color: e.color })}
+        <strong>${esc(e.name)}</strong>
+        <span class="mono-val cost-row">${Math.round(dist)} km <span class="cost-chip">${ti('shield-half', { size: 12, color: e.color })}${Math.round(e.hp)}/${Math.round(e.max_hp)}</span></span>
+        <button type="button" class="close-x" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 15, color: '#9ab0c9' })}</button>
+      </div>
+      <p class="inspect-desc" data-key="inspect-desc">${esc(t('inspect.entity_gate_guardian'))}</p>
+      <div class="inspect-actions" data-key="inspect-actions-entity">
+        <button type="button" class="btn-sm ${locked ? 'primary' : 'danger'} icon-inline-btn" data-action="lock-entity" data-entity="${e.id}"><span>${esc(t(locked ? 'combat.clear_target' : 'inspect.lock_target'))}</span><kbd>L</kbd></button>
       </div>
     `,
     );
@@ -2103,6 +2129,12 @@ export function bindPanelActions(
         const sid = Number(btn.dataset['ship']);
         const next = view.self_ship.target_ship === sid ? null : sid;
         cb.send({ type: 'set_target_ship', target_id: next });
+        break;
+      }
+      case 'lock-entity': {
+        const eid = Number(btn.dataset['entity']);
+        const next = view.self_ship.target_entity === eid ? null : eid;
+        cb.send({ type: 'set_target_entity', target_id: next });
         break;
       }
       case 'clear-target':

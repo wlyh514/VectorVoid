@@ -12,7 +12,6 @@ import {
   formatSigned,
   renderContextInspector,
   renderGuideResourcesHtml,
-  renderMissionBriefing,
   setPanelReadOnly,
 } from '../ui/panels.ts';
 import {
@@ -187,10 +186,11 @@ export const ContextInspectors: StoryObj = {
     grid.className = 'sb-grid';
 
     const selections: ChartSelection[] = [
-      // Keep mixed research and population rewards side by side.
+      // Keep mixed research, cyan Gate Cipher, guardian entity, and gate cards side by side.
+      { kind: 'star', starId: 6 },
       { kind: 'star', starId: 1 },
       { kind: 'planet', planetId: 0 },
-      { kind: 'none' },
+      { kind: 'entity', entityId: 501 },
       { kind: 'star', starId: 0 },
       { kind: 'gate', gateId: 0 },
       { kind: 'gate', gateId: 1 },
@@ -206,8 +206,7 @@ export const ContextInspectors: StoryObj = {
       wrap.className = 'sb-inspector-wrap';
       const el = document.createElement('aside');
       el.className = 'context-inspector';
-      if (sel.kind === 'none') renderMissionBriefing(el, view);
-      else renderContextInspector(el, sel, view, MOCK_CATALOG);
+      renderContextInspector(el, sel, view, MOCK_CATALOG);
       wrap.appendChild(el);
       grid.appendChild(wrap);
     }

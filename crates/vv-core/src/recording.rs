@@ -353,6 +353,8 @@ fn valid_command(world: &GameWorld, command: &Command) -> bool {
         Command::SetRoute { stops } => stops.len() <= MAX_COMMAND_ITEMS && stops.iter().all(valid_stop),
         Command::PushRouteStop { stop } => valid_stop(stop),
         Command::SetTargetShip { target_id } => target_id.is_none_or(ship),
+        // Dynamic non-civ entity IDs may legitimately refer to an entity that has since been destroyed or respawned.
+        Command::SetTargetEntity { .. } => true,
         Command::SetManualThrust { x, y } => number(*x) && number(*y),
         Command::DeployMine { dir_x, dir_y } => number(*dir_x) && number(*dir_y),
         Command::Teleport { x, y } | Command::SpawnBlackhole { x, y } => number(*x) && number(*y),

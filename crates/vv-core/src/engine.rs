@@ -11,21 +11,24 @@ use crate::combat::{
 };
 use crate::history::WorldHistory;
 use crate::math::{Rng, Vec2, TAU};
+use crate::npc::{
+    NonCivEntity, NonCivId, GATE_GUARDIANS_PER_GATE, NON_CIV_ATTACKER_SENTINEL,
+};
 use crate::physics::{
     predict_route, step_ship_physics, DynamicTargets, GRAVITY_RANGE_SQ, FULL_GRAVITY_RANGE_SQ,
     SHIP_RADIUS, SIM_DT,
 };
 use crate::protocol::{
     CivSummary, Command, ContactShipView, DebrisView, GameEvent, MatchConfig, MatchState,
-    MineView, MiniBlackholeView, OwnShipView, PlanetView, PlayerView, SpecialProjectView, StarView,
-    WarpGateView, WormholeView,
+    MineView, MiniBlackholeView, NonCivEntityView, OwnShipView, PlanetView, PlayerView,
+    SpecialProjectView, StarView, WarpGateView, WormholeView,
 };
 use crate::ship::{
-    AiPersonality, DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode, OrbitFollowLock,
-    RouteStop, ShipCombat, ShipEconomy, ShipHull, ShipId, ShipIntel, ShipMeta, ShipNav,
-    ShipPhysics, ShipTech, BASE_BIOMASS_CAP, BASE_FUEL_CAP, BASE_MAX_HP, BASE_MINERAL_CAP,
-    BASE_POP_CAP, BASE_SENSOR_RANGE, FACILITY_SLOTS, LV2_SENSOR_MULTIPLIER, MAX_CRUISE_SPEED,
-    MIN_CRUISE_SPEED,
+    AiPersonality, CombatTarget, DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode,
+    OrbitFollowLock, RouteStop, ShipCombat, ShipEconomy, ShipHull, ShipId, ShipIntel, ShipMeta,
+    ShipNav, ShipPhysics, ShipTech, BASE_BIOMASS_CAP, BASE_FUEL_CAP, BASE_MAX_HP,
+    BASE_MINERAL_CAP, BASE_POP_CAP, BASE_SENSOR_RANGE, FACILITY_SLOTS, LV2_SENSOR_MULTIPLIER,
+    MAX_CRUISE_SPEED, MIN_CRUISE_SPEED,
 };
 use crate::world::{
     Galaxy, GateStatus, PlanetKind, ProjectHost, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS,
@@ -111,6 +114,7 @@ pub struct GameWorld {
     pub events: Vec<Vec<GameEvent>>,
 
     // Dynamic world objects
+    pub entities: Vec<NonCivEntity>,
     pub mines: Vec<Mine>,
     pub blackholes: Vec<MiniBlackhole>,
     pub tracers: Vec<CombatTracer>,
@@ -168,6 +172,7 @@ impl GameWorld {
             combats: Vec::with_capacity(total_ships),
             intels: Vec::with_capacity(total_ships),
             events: Vec::with_capacity(total_ships),
+            entities: Vec::new(),
             mines: Vec::new(),
             blackholes: Vec::new(),
             tracers: Vec::new(),
@@ -202,6 +207,12 @@ impl GameWorld {
             );
         }
 
+        // Spawn initial Gate Guardian drones patrolling every warp gate.
+        let gate_count = world.galaxy.gates.len();
+        for g_idx in 0..gate_count {
+            world.spawn_gate_guardians(g_idx as u8);
+        }
+
         // Initial sensor sweep so starting system planets are discovered at t=0.
         world.update_intel();
         world.history.record_tick(
@@ -218,6 +229,27 @@ impl GameWorld {
         // Keep the legacy roster for slots 1 and up. Slot 0 gets the initial
         // roster personality when it is not controlled by a player.
         AI_ROSTER[(ship_id as usize).saturating_sub(1) % AI_ROSTER.len()].2
+    }
+
+    fn alloc_entity_id(&mut self) -> NonCivId {
+        let id = self.next_entity_id;
+        self.next_entity_id += 1;
+        id
+    }
+
+    /// Ensure `gate_id` has a fresh pair of patrolling Gate Guardian drones.
+    pub(crate) fn spawn_gate_guardians(&mut self, gate_id: u8) {
+        let Some(gate) = self.galaxy.gates.get(gate_id as usize).cloned() else {
+            return;
+        };
+        // Remove any prior guardians for this gate before spawning a fresh pair.
+        self.entities
+            .retain(|e| e.anchor_gate_id() != Some(gate_id));
+        for slot in 0..GATE_GUARDIANS_PER_GATE {
+            let id = self.alloc_entity_id();
+            self.entities
+                .push(NonCivEntity::new_gate_guardian(id, &gate, slot as u8));
+        }
     }
 
     fn alloc_item(&mut self, blueprint: BlueprintId) -> ModuleItem {
@@ -257,7 +289,6 @@ impl GameWorld {
             BlueprintId::ResearchLab,
             BlueprintId::Fabricator,
             BlueprintId::CargoHold,
-            BlueprintId::LightArtillery,
             BlueprintId::DefenseDrones,
         ];
         for (i, &bp) in starter_equipped.iter().enumerate() {
@@ -333,7 +364,6 @@ impl GameWorld {
             TechId::WidebandSensors,
             TechId::IonInjectors,
             TechId::AncientCipher,
-            TechId::WarpGateActivation,
         ];
         if let Some(first_proj) = initial_pref
             .into_iter()
@@ -611,8 +641,20 @@ impl GameWorld {
                     if tid == ship_id || (tid as usize) >= self.metas.len() {
                         return;
                     }
+                    self.combats[idx].target = Some(CombatTarget::Ship { id: tid });
+                } else {
+                    self.combats[idx].target = None;
                 }
-                self.combats[idx].target_ship = target_id;
+            }
+            Command::SetTargetEntity { target_id } => {
+                if let Some(eid) = target_id {
+                    if !self.entities.iter().any(|e| e.id == eid && e.alive) {
+                        return;
+                    }
+                    self.combats[idx].target = Some(CombatTarget::Entity { id: eid });
+                } else {
+                    self.combats[idx].target = None;
+                }
             }
             Command::SetAutoEngage { enabled } => {
                 self.combats[idx].auto_engage = enabled;
@@ -886,10 +928,20 @@ impl GameWorld {
             .step(self.time, dt, self.galaxy.wall_min_half);
 
         // Expire before AI decisions and extraction on the closing tick.
+        // When an active gate closes and returns to dormant, respawn its Gate Guardian drones.
+        let mut respawn_gates: [Option<u8>; 12] = [None; 12];
+        let mut respawn_count = 0usize;
         for gate in &mut self.galaxy.gates {
             if matches!(gate.status, GateStatus::Active { closes_at_tick } if self.tick >= closes_at_tick) {
                 gate.status = GateStatus::Dormant;
+                if respawn_count < respawn_gates.len() {
+                    respawn_gates[respawn_count] = Some(gate.id);
+                    respawn_count += 1;
+                }
             }
+        }
+        for gate_id in respawn_gates[..respawn_count].iter().flatten() {
+            self.spawn_gate_guardians(*gate_id);
         }
 
         // Expire dynamic mini blackholes.
@@ -1013,6 +1065,9 @@ impl GameWorld {
             }
         }
 
+        // 4b. Step autonomous non-civ entities (e.g., Gate Guardian drones).
+        self.step_non_civ_entities(dt);
+
         // 5. Economy, facility equip timers, planet extraction, population, factories, research.
         self.step_economy_and_research(dt);
 
@@ -1071,6 +1126,7 @@ impl GameWorld {
                     navs: &self.navs,
                     combats: &self.combats,
                     intels: &self.intels,
+                    entities: &self.entities,
                     debris: &self.debris,
                     visible_blackholes: &self.visible_bh_buf,
                 };
@@ -1700,7 +1756,7 @@ impl GameWorld {
             self.physics[idx].engine_power = 0.0;
             self.navs[idx].route.clear();
             self.navs[idx].enter_manual();
-            self.combats[idx].target_ship = None;
+            self.combats[idx].target = None;
             self.broadcast_event(GameEvent::ShipExtracted {
                 time: self.time,
                 ship_name: self.metas[idx].name.clone(),
@@ -1766,6 +1822,56 @@ impl GameWorld {
         }
     }
 
+    fn step_non_civ_entities(&mut self, dt: f64) {
+        if self.entities.is_empty() {
+            return;
+        }
+        let mut destroyed: Vec<usize> = Vec::new();
+        for idx in 0..self.entities.len() {
+            let bh_dmg = self.entities[idx].step_motion(
+                dt,
+                &self.galaxy,
+                &self.physics,
+                &self.blackholes,
+            );
+            if bh_dmg > 0.0 {
+                self.entities[idx].hp -= bh_dmg;
+                if self.entities[idx].hp <= 0.0 {
+                    destroyed.push(idx);
+                }
+            }
+        }
+        for &idx in destroyed.iter().rev() {
+            self.destroy_non_civ_entity(idx);
+        }
+    }
+
+    fn destroy_non_civ_entity(&mut self, entity_idx: usize) {
+        if entity_idx >= self.entities.len() || !self.entities[entity_idx].alive {
+            return;
+        }
+        self.entities[entity_idx].alive = false;
+        self.entities[entity_idx].hp = 0.0;
+        let entity = self.entities.swap_remove(entity_idx);
+        // Clear any ship combat locks pointing at this destroyed entity.
+        for combat in &mut self.combats {
+            if combat.target == Some(CombatTarget::Entity { id: entity.id }) {
+                combat.target = None;
+            }
+        }
+        let deb_id = self.alloc_entity_id();
+        self.debris.push(DebrisField {
+            id: deb_id,
+            original_ship_name: entity.name,
+            color: entity.color,
+            pos: entity.pos,
+            vel: entity.vel * 0.35,
+            resources: ResourcePool::new(45.0, 0.0, 60.0),
+            modules: Vec::new(),
+            salvage_progress: 0.0,
+        });
+    }
+
     fn step_combat_and_loot(&mut self, dt: f64) {
         let ship_count = self.metas.len();
 
@@ -1776,7 +1882,8 @@ impl GameWorld {
         });
 
         // 2. Step ship weapons (Artillery & Drones fire automatically at locked target or nearest hostile if auto_engage).
-        let mut pending_damage: Vec<(ShipId, ShipId, f64, ProjectileKind)> = Vec::new();
+        let mut pending_ship_damage: Vec<(String, ShipId, f64, ProjectileKind)> = Vec::new();
+        let mut pending_entity_damage: Vec<(ShipId, NonCivId, f64)> = Vec::new();
         for i in 0..ship_count {
             if !self.physics[i].alive || self.physics[i].extracted {
                 continue;
@@ -1790,44 +1897,74 @@ impl GameWorld {
             let pos = self.physics[i].pos;
             let sensor = self.intels[i].sensor_range;
             let wh_vis = self.techs[i].has_wormhole_vision();
+            let can_see_pos = |p: Vec2| {
+                self.galaxy.can_see_lv1_ex(pos, p, sensor, wh_vis)
+                    || self.galaxy.is_pulsar_exposed(p)
+            };
 
-            // Validate current target; if none and auto_engage is on, pick nearest Lv1-visible ship in weapon range.
-            let mut target_id = self.combats[i].target_ship.filter(|&tid| {
-                let t = tid as usize;
-                t < ship_count
-                    && self.physics[t].alive
-                    && !self.physics[t].extracted
-                    && (self.galaxy.can_see_lv1_ex(pos, self.physics[t].pos, sensor, wh_vis)
-                        || self.galaxy.is_pulsar_exposed(self.physics[t].pos))
+            // Validate current locked target; if none and auto_engage is on, pick nearest Lv1-visible hostile.
+            let mut resolved_target = self.combats[i].target.filter(|target| match *target {
+                CombatTarget::Ship { id: tid } => {
+                    let t = tid as usize;
+                    t < ship_count
+                        && self.physics[t].alive
+                        && !self.physics[t].extracted
+                        && can_see_pos(self.physics[t].pos)
+                }
+                CombatTarget::Entity { id: eid } => self
+                    .entities
+                    .iter()
+                    .find(|e| e.id == eid && e.alive)
+                    .is_some_and(|e| can_see_pos(e.pos)),
             });
 
-            if target_id.is_none() && self.combats[i].auto_engage {
-                let mut best: Option<(ShipId, f64)> = None;
+            if resolved_target.is_none() && self.combats[i].auto_engage {
+                let mut best: Option<(CombatTarget, f64)> = None;
                 for j in 0..ship_count {
                     if i == j || !self.physics[j].alive || self.physics[j].extracted {
                         continue;
                     }
                     let d2 = pos.dist_sq(self.physics[j].pos);
-                    if d2 <= 1250.0 * 1250.0
-                        && (self.galaxy.can_see_lv1_ex(pos, self.physics[j].pos, sensor, wh_vis)
-                            || self.galaxy.is_pulsar_exposed(self.physics[j].pos))
-                    {
-                        if best.map(|(_, bd)| d2 < bd).unwrap_or(true) {
-                            best = Some((j as ShipId, d2));
+                    if d2 <= 1250.0 * 1250.0 && can_see_pos(self.physics[j].pos) {
+                        if best.is_none_or(|(_, bd)| d2 < bd) {
+                            best = Some((CombatTarget::Ship { id: j as ShipId }, d2));
                         }
                     }
                 }
-                target_id = best.map(|(id, _)| id);
+                for entity in &self.entities {
+                    if !entity.alive {
+                        continue;
+                    }
+                    let d2 = pos.dist_sq(entity.pos);
+                    if d2 <= 1250.0 * 1250.0 && can_see_pos(entity.pos) {
+                        if best.is_none_or(|(_, bd)| d2 < bd) {
+                            best = Some((CombatTarget::Entity { id: entity.id }, d2));
+                        }
+                    }
+                }
+                resolved_target = best.map(|(t, _)| t);
             }
 
-            let Some(tid) = target_id else {
+            let Some(target) = resolved_target else {
                 continue;
             };
-            let t_idx = tid as usize;
-            let t_pos = self.physics[t_idx].pos;
-            let t_vel = self.physics[t_idx].vel;
+            let (t_pos, t_vel, t_jamming) = match target {
+                CombatTarget::Ship { id: tid } => {
+                    let t_idx = tid as usize;
+                    (
+                        self.physics[t_idx].pos,
+                        self.physics[t_idx].vel,
+                        self.combats[t_idx].drone_jamming,
+                    )
+                }
+                CombatTarget::Entity { id: eid } => {
+                    let Some(ent) = self.entities.iter().find(|e| e.id == eid && e.alive) else {
+                        continue;
+                    };
+                    (ent.pos, ent.vel, ent.drone_jamming)
+                }
+            };
             let dist = pos.dist(t_pos);
-            let t_jamming = self.combats[t_idx].drone_jamming;
             let workers = self.economies[i].rates.workers_per_slot;
             if workers < 0.25 {
                 continue; // Unstaffed weapons cannot fire!
@@ -1901,12 +2038,97 @@ impl GameWorld {
                 });
 
                 if hit {
-                    pending_damage.push((i as ShipId, tid, w.damage, kind));
+                    match target {
+                        CombatTarget::Ship { id: tid } => {
+                            pending_ship_damage.push((
+                                self.metas[i].name.clone(),
+                                tid,
+                                w.damage,
+                                kind,
+                            ));
+                        }
+                        CombatTarget::Entity { id: eid } => {
+                            pending_entity_damage.push((i as ShipId, eid, w.damage));
+                        }
+                    }
                 }
             }
         }
 
-        // 3. Step Mines (drift, dynamic blackhole gravity, arm, trigger on non-owner ships).
+        // 2b. Step autonomous non-civ entity weapons (e.g. Gate Guardian pulse lance & interceptor beams).
+        for e_idx in 0..self.entities.len() {
+            if !self.entities[e_idx].alive {
+                continue;
+            }
+            let Some(tid) = self.entities[e_idx].target_ship else {
+                continue;
+            };
+            let t_idx = tid as usize;
+            if t_idx >= ship_count || !self.physics[t_idx].alive || self.physics[t_idx].extracted {
+                continue;
+            }
+            let e_pos = self.entities[e_idx].pos;
+            let e_vel = self.entities[e_idx].vel;
+            let t_pos = self.physics[t_idx].pos;
+            let t_vel = self.physics[t_idx].vel;
+            let t_jamming = self.combats[t_idx].drone_jamming;
+            let dist = e_pos.dist(t_pos);
+            let spec = self.entities[e_idx].spec();
+
+            for (w_slot, maybe_w) in spec.weapons.iter().enumerate() {
+                let Some(w) = maybe_w else {
+                    continue;
+                };
+                if self.entities[e_idx].weapon_cooldowns[w_slot] > 0.0 || dist > w.range {
+                    continue;
+                }
+                self.entities[e_idx].weapon_cooldowns[w_slot] = w.cooldown;
+
+                let rel_v = (t_vel - e_vel).len();
+                let speed_penalty = (rel_v / 320.0).min(0.22);
+                let hit_chance = match w.kind {
+                    ProjectileKind::Artillery => {
+                        (w.accuracy * (1.0 - t_jamming) - speed_penalty).clamp(0.14, 0.90)
+                    }
+                    ProjectileKind::DroneBeam => w.accuracy.clamp(0.40, 0.96),
+                    _ => w.accuracy,
+                };
+                let hit = self.rng.chance(hit_chance);
+                let aim_to = if hit {
+                    t_pos
+                } else {
+                    let miss_angle = self.rng.range_f64(0.0, TAU);
+                    t_pos + Vec2::from_angle(miss_angle) * self.rng.range_f64(24.0, 56.0)
+                };
+                let tracer_id = self.next_entity_id;
+                self.next_entity_id += 1;
+                let ttl = if w.kind == ProjectileKind::Artillery {
+                    0.45
+                } else {
+                    0.25
+                };
+                self.tracers.push(CombatTracer {
+                    id: tracer_id,
+                    kind: w.kind,
+                    attacker: NON_CIV_ATTACKER_SENTINEL,
+                    from: e_pos,
+                    to: aim_to,
+                    hit,
+                    ttl,
+                    max_ttl: ttl,
+                });
+                if hit {
+                    pending_ship_damage.push((
+                        self.entities[e_idx].name.clone(),
+                        tid,
+                        w.damage,
+                        w.kind,
+                    ));
+                }
+            }
+        }
+
+        // 3. Step Mines (drift, dynamic blackhole gravity, arm, trigger on non-owner ships & non-civ entities).
         let mut detonated_mines: Vec<usize> = Vec::new();
         for (m_idx, mine) in self.mines.iter_mut().enumerate() {
             if !self.blackholes.is_empty() {
@@ -1934,15 +2156,20 @@ impl GameWorld {
                 detonated_mines.push(m_idx);
                 continue;
             }
-            // Check proximity trigger against any living enemy ship.
-            let triggered = (0..ship_count).any(|s| {
+            // Check proximity trigger against any living enemy ship or non-civ entity.
+            let triggered_ship = (0..ship_count).any(|s| {
                 s as ShipId != mine.owner
                     && self.physics[s].alive
                     && !self.physics[s].extracted
                     && self.physics[s].pos.dist_sq(mine.pos)
                         <= MINE_TRIGGER_RADIUS * MINE_TRIGGER_RADIUS
             });
-            if triggered {
+            let triggered_entity = !triggered_ship
+                && self.entities.iter().any(|e| {
+                    e.alive
+                        && e.pos.dist_sq(mine.pos) <= MINE_TRIGGER_RADIUS * MINE_TRIGGER_RADIUS
+                });
+            if triggered_ship || triggered_entity {
                 detonated_mines.push(m_idx);
                 let tracer_id = self.next_entity_id;
                 self.next_entity_id += 1;
@@ -1956,18 +2183,26 @@ impl GameWorld {
                     ttl: 0.65,
                     max_ttl: 0.65,
                 });
+                let owner_name = self.metas[mine.owner as usize].name.clone();
                 for s in 0..ship_count {
                     if self.physics[s].alive
                         && !self.physics[s].extracted
                         && self.physics[s].pos.dist_sq(mine.pos)
                             <= MINE_BLAST_RADIUS * MINE_BLAST_RADIUS
                     {
-                        pending_damage.push((
-                            mine.owner,
+                        pending_ship_damage.push((
+                            owner_name.clone(),
                             s as ShipId,
                             MINE_DAMAGE,
                             ProjectileKind::MineBlast,
                         ));
+                    }
+                }
+                for e in &self.entities {
+                    if e.alive
+                        && e.pos.dist_sq(mine.pos) <= MINE_BLAST_RADIUS * MINE_BLAST_RADIUS
+                    {
+                        pending_entity_damage.push((mine.owner, e.id, MINE_DAMAGE));
                     }
                 }
             }
@@ -1977,8 +2212,8 @@ impl GameWorld {
             self.mines.swap_remove(m_idx);
         }
 
-        // Apply all combat damage cleanly.
-        for (attacker, victim, dmg, kind) in pending_damage {
+        // Apply all combat damage to civ ships cleanly.
+        for (atk_name, victim, dmg, kind) in pending_ship_damage {
             let v_idx = victim as usize;
             if !self.physics[v_idx].alive || self.physics[v_idx].extracted {
                 continue;
@@ -1988,10 +2223,9 @@ impl GameWorld {
             let recently_warned = self.events[v_idx].iter().rev().any(|event| {
                 matches!(event, GameEvent::UnderAttack { time, attacker_name, .. }
                     if self.time - time < ATTACK_NOTICE_INTERVAL
-                        && attacker_name == &self.metas[attacker as usize].name)
+                        && attacker_name == &atk_name)
             });
             if !recently_warned || kind == ProjectileKind::MineBlast {
-                let atk_name = self.metas[attacker as usize].name.clone();
                 self.push_event(
                     victim,
                     GameEvent::UnderAttack {
@@ -2003,6 +2237,19 @@ impl GameWorld {
             }
             if self.hulls[v_idx].hp <= 0.0 {
                 self.kill_ship(victim, DeathReason::HullDestroyed);
+            }
+        }
+
+        // Apply all combat damage to non-civ entities cleanly.
+        for (attacker_ship, entity_id, dmg) in pending_entity_damage {
+            let Some(e_idx) = self.entities.iter().position(|e| e.id == entity_id && e.alive) else {
+                continue;
+            };
+            let atk_pos = self.physics[attacker_ship as usize].pos;
+            self.entities[e_idx].hp -= dmg;
+            self.entities[e_idx].notify_damaged_by(attacker_ship, atk_pos, &self.galaxy);
+            if self.entities[e_idx].hp <= 0.0 {
+                self.destroy_non_civ_entity(e_idx);
             }
         }
 
@@ -2355,6 +2602,35 @@ impl GameWorld {
             }
         }
 
+        // Non-civ autonomous entities (e.g. Gate Guardians): strictly filtered by Lv1 vision / pulsar!
+        let mut entities = Vec::new();
+        for e in &self.entities {
+            if !e.alive {
+                continue;
+            }
+            let pulsar_exposed = self.galaxy.is_pulsar_exposed(e.pos);
+            if full_map
+                || self.galaxy.can_see_lv1_ex(phys.pos, e.pos, sensor_lv1, wh_vis)
+                || pulsar_exposed
+            {
+                entities.push(NonCivEntityView {
+                    id: e.id,
+                    kind: e.kind,
+                    name: e.name.clone(),
+                    color: e.color.clone(),
+                    pos: e.pos,
+                    vel: e.vel,
+                    heading: e.heading,
+                    engine_power: e.engine_power,
+                    hp: e.hp,
+                    max_hp: e.max_hp,
+                    drone_jamming: e.drone_jamming,
+                    exposed_by_pulsar: pulsar_exposed,
+                    anchor_gate_id: e.anchor_gate_id(),
+                });
+            }
+        }
+
         // Mines: own mines always visible; enemy mines only inside Lv1 vision.
         let mines: Vec<MineView> = self
             .mines
@@ -2563,7 +2839,8 @@ impl GameWorld {
                 cruise_speed: nav.cruise_speed,
                 route: nav.route.clone(),
                 orbit_captured: nav.orbit_captured,
-                target_ship: combat.target_ship,
+                target_ship: combat.target_ship(),
+                target_entity: combat.target_entity(),
                 auto_engage: combat.auto_engage,
                 drone_jamming: combat.drone_jamming,
             },
@@ -2572,6 +2849,7 @@ impl GameWorld {
             gates,
             wormholes,
             contacts,
+            entities,
             mines,
             blackholes,
             tracers,
@@ -2679,17 +2957,22 @@ mod tests {
         finish(&mut w);
         assert_eq!(w.economies[0].inventory.len(), 3);
 
+        let first_empty = w.economies[0]
+            .slots
+            .iter()
+            .position(|s| s.is_empty())
+            .unwrap();
         w.apply_command(0, Command::QueueFactory { blueprint });
         w.apply_command(0, Command::SetAutoEquip { enabled: true });
         finish(&mut w);
         assert!(matches!(
-            w.economies[0].slots[6],
+            w.economies[0].slots[first_empty],
             FacilitySlot::Equipping { module, remaining, .. }
                 if module.blueprint == blueprint && remaining == blueprint.spec().equip_time
         ));
         assert_eq!(w.economies[0].inventory.len(), 3);
 
-        for index in 7..FACILITY_SLOTS {
+        for index in (first_empty + 1)..FACILITY_SLOTS {
             let module = w.alloc_item(blueprint);
             w.economies[0].slots[index] = FacilitySlot::Active { module, enabled: false };
         }
@@ -3112,6 +3395,8 @@ mod tests {
     #[test]
     fn warp_gate_activation_and_extraction_wins_match() {
         let mut w = GameWorld::new(MatchConfig::default());
+        // Clear guardians to isolate gate activation & extraction timing.
+        w.entities.clear();
         w.techs[0].completed_mask |= TechId::WarpGateActivation.bit();
         let gate_pos = w.galaxy.gates[0].pos;
         w.physics[0].pos = gate_pos + Vec2::new(40.0, 0.0);
@@ -3336,6 +3621,11 @@ mod tests {
         }];
         w.economies[0].resources.biomass = 50.0;
         let inv_before = w.economies[0].inventory.len();
+        let first_empty = w.economies[0]
+            .slots
+            .iter()
+            .position(|s| s.is_empty())
+            .unwrap();
         w.apply_command(
             0,
             Command::QueueFactory {
@@ -3348,7 +3638,7 @@ mod tests {
         w.step_ticks(20 * 60);
         assert_eq!(w.economies[0].inventory.len(), inv_before);
         assert_eq!(
-            w.economies[0].slots[6].active_blueprint(),
+            w.economies[0].slots[first_empty].active_blueprint(),
             Some(BlueprintId::CargoHold)
         );
         assert!(w.economies[0].resources.biomass > 50.0);
@@ -3855,8 +4145,8 @@ mod tests {
         w.apply_command(0, Command::StartSpecialProject { project_id: sp.id });
         assert!(w.economies[0].active_special_project.is_none());
 
-        // Move into orbit of host and start the project.
-        w.physics[0].pos = host_pos + Vec2::new(140.0, 0.0);
+        // Move into orbit of host and start the project (90 km is inside both planet and star zones).
+        w.physics[0].pos = host_pos + Vec2::new(90.0, 0.0);
         w.physics[0].vel = Vec2::ZERO;
         w.navs[0].route.clear();
         w.navs[0].enter_manual();
@@ -3928,7 +4218,8 @@ mod tests {
             wall_close_speed: 10.0,
             ..MatchConfig::default()
         });
-        // Put ship 1 (AI) slightly outside the death wall right next to an ACTIVE gate!
+        // Put ship 1 (AI) slightly outside the death wall right next to an ACTIVE (already cleared) gate!
+        w.entities.clear();
         let gate_pos = w.galaxy.gates[0].pos;
         w.galaxy.gates[0].status = GateStatus::Active {
             closes_at_tick: 5000,
@@ -3947,6 +4238,217 @@ mod tests {
         assert!(
             w.physics[1].extracted,
             "AI with ample HP must dive into a nearby active gate to extract even outside the wall"
+        );
+    }
+
+    #[test]
+    fn gate_guardians_spawn_combat_intruders_and_respawn_when_gate_goes_dormant() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            gate_count: 2,
+            pulsar_count: 0,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        assert_eq!(w.entities.len(), 4, "2 guardian drones must spawn per gate");
+        assert!(w.entities.iter().all(|e| e.kind == crate::npc::NonCivKind::GateGuardian));
+
+        let gate0_pos = w.galaxy.gates[0].pos;
+        // Far away: Fog of War hides guardians.
+        w.physics[0].pos = gate0_pos + Vec2::new(4000.0, 0.0);
+        w.physics[0].vel = Vec2::ZERO;
+        w.navs[0].route.clear();
+        w.navs[0].enter_manual();
+        assert!(w.build_player_view(0).entities.is_empty());
+
+        // Enter gate 0 patrol region (within gate clearance ring): both guardians are visible and attack.
+        w.physics[0].pos = gate0_pos + Vec2::new(80.0, 0.0);
+        w.physics[0].vel = Vec2::ZERO;
+        let view_near = w.build_player_view(0);
+        let g0_ids: Vec<u32> = view_near
+            .entities
+            .iter()
+            .filter(|e| e.anchor_gate_id == Some(0))
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(g0_ids.len(), 2);
+
+        // Lock target onto the first guardian and engage.
+        w.apply_command(0, Command::SetTargetEntity { target_id: Some(g0_ids[0]) });
+        assert_eq!(w.build_player_view(0).self_ship.target_entity, Some(g0_ids[0]));
+        assert_eq!(w.build_player_view(0).self_ship.target_ship, None);
+
+        let initial_hp = w.hulls[0].hp;
+        w.step_ticks(300); // 5 seconds in combat against 2 guardians
+        assert!(
+            w.hulls[0].hp < initial_hp,
+            "guardians must engage and damage civ ships entering the gate region"
+        );
+
+        // Destroy both guardians around gate 0 via combat damage.
+        w.physics[0].alive = true;
+        w.hulls[0].hp = w.hulls[0].max_hp;
+        w.economies[0].resources.fuel = w.economies[0].caps.fuel;
+        w.apply_command(0, Command::SetTargetEntity { target_id: None });
+        for e in &mut w.entities {
+            if e.anchor_gate_id() == Some(0) {
+                e.hp = 1.0;
+            }
+        }
+        w.step_ticks(420);
+        assert_eq!(
+            w.entities.iter().filter(|e| e.anchor_gate_id() == Some(0)).count(),
+            0,
+            "cleared guardians must stay gone while gate is dormant/activating/active"
+        );
+        assert!(!w.debris.is_empty(), "destroyed guardians should leave salvage debris");
+
+        // Move ship away so auto-engage doesn't immediately shoot freshly respawned guardians,
+        // then advance past the gate's closing tick so it transitions Active -> Dormant.
+        w.physics[0].pos = gate0_pos + Vec2::new(2500.0, 0.0);
+        let closes_at = w.tick + 10;
+        w.galaxy.gates[0].status = GateStatus::Active {
+            closes_at_tick: closes_at,
+        };
+        w.step_ticks(12);
+        assert_eq!(w.galaxy.gates[0].status, GateStatus::Dormant);
+        let respawned: Vec<_> = w
+            .entities
+            .iter()
+            .filter(|e| e.anchor_gate_id() == Some(0) && e.alive)
+            .collect();
+        assert_eq!(respawned.len(), 2, "2 guardians must respawn when gate goes dormant");
+        assert!(respawned.iter().all(|e| (e.hp - e.max_hp).abs() < 1e-6));
+    }
+
+    #[test]
+    fn warp_gate_activation_is_special_project_only_and_spawns_half_civ_count() {
+        for ai_count in [1usize, 3, 6, 12] {
+            let total_civs = 1 + ai_count;
+            let w = GameWorld::new(MatchConfig {
+                ai_count,
+                ..MatchConfig::default()
+            });
+            let cipher_count = w
+                .galaxy
+                .special_projects
+                .iter()
+                .filter(|p| p.kind == crate::SpecialProjectKind::GateCipher)
+                .count();
+            assert_eq!(
+                cipher_count,
+                (total_civs / 2).max(1),
+                "expected half civ_count GateCipher projects for {total_civs} civs"
+            );
+        }
+
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 3,
+            pulsar_count: 0,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        // Even with AncientCipher completed, WarpGateActivation cannot be researched directly.
+        w.techs[0].completed_mask |= TechId::AncientCipher.bit();
+        assert!(!w.techs[0].can_research(TechId::WarpGateActivation));
+        w.apply_command(
+            0,
+            Command::SetResearchProjects {
+                projects: vec![TechId::WarpGateActivation],
+            },
+        );
+        assert!(!w.techs[0].active_projects.contains(&TechId::WarpGateActivation));
+
+        // Completing a GateCipher special project grants WarpGateActivation!
+        let cipher_idx = w
+            .galaxy
+            .special_projects
+            .iter()
+            .position(|p| p.kind == crate::SpecialProjectKind::GateCipher)
+            .expect("at least one GateCipher project");
+        let sp = w.galaxy.special_projects[cipher_idx].clone();
+        let host_pos = w.galaxy.project_host_position(sp.host, w.time);
+        w.physics[0].pos = host_pos + Vec2::new(80.0, 0.0);
+        w.physics[0].vel = Vec2::ZERO;
+        w.navs[0].route.clear();
+        w.navs[0].enter_manual();
+        w.apply_command(0, Command::StartSpecialProject { project_id: sp.id });
+        assert_eq!(w.economies[0].active_special_project, Some(sp.id));
+
+        for _ in 0..6000 {
+            w.economies[0].resources.fuel = w.economies[0].caps.fuel;
+            w.economies[0].resources.biomass = w.economies[0].caps.biomass;
+            let cur_host = w.galaxy.project_host_position(sp.host, w.time);
+            w.physics[0].pos = cur_host + Vec2::new(80.0, 0.0);
+            w.physics[0].vel = Vec2::ZERO;
+            w.step_ticks(1);
+            if w.galaxy.special_projects[cipher_idx].completed {
+                break;
+            }
+        }
+        assert!(w.galaxy.special_projects[cipher_idx].completed);
+        assert!(
+            w.techs[0].has(TechId::WarpGateActivation),
+            "completing GateCipher special project must grant WarpGateActivation"
+        );
+    }
+
+    #[test]
+    fn civs_start_with_only_one_defense_drone_weapon() {
+        let w = GameWorld::new(MatchConfig {
+            ai_count: 4,
+            ..MatchConfig::default()
+        });
+        for econ in &w.economies {
+            let weapons: Vec<FacilityKind> = econ
+                .slots
+                .iter()
+                .filter_map(|s| s.active_blueprint().map(|bp| bp.spec().kind))
+                .filter(|k| k.is_weapon())
+                .collect();
+            assert_eq!(
+                weapons,
+                vec![FacilityKind::Drones],
+                "every civ must start with only one defense drone as equipped weapon"
+            );
+        }
+    }
+
+    #[test]
+    fn ai_commits_to_and_finishes_discovered_special_project() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 2,
+            pulsar_count: 0,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        // Pick a GateCipher special project and place AI ship 1 nearby so it discovers and commits to it.
+        let sp_idx = w
+            .galaxy
+            .special_projects
+            .iter()
+            .position(|p| p.kind == crate::SpecialProjectKind::GateCipher)
+            .expect("GateCipher project exists");
+        let sp = w.galaxy.special_projects[sp_idx].clone();
+        let host_pos = w.galaxy.project_host_position(sp.host, w.time);
+        w.physics[1].pos = host_pos + Vec2::new(620.0, 0.0);
+        w.physics[1].vel = Vec2::ZERO;
+        w.navs[1].route.clear();
+        w.navs[1].enter_manual();
+        w.economies[1].resources.fuel = 100.0;
+        w.economies[1].resources.biomass = 100.0;
+        // Keep ship 0 & 2 far away so they don't interfere.
+        w.physics[0].pos = Vec2::new(-5000.0, -5000.0);
+        w.physics[2].pos = Vec2::new(5000.0, 5000.0);
+
+        w.step_ticks(60 * 140); // up to 140 game years
+        assert!(
+            w.galaxy.special_projects[sp_idx].completed,
+            "AI must commit to and finish a discovered special project"
+        );
+        assert!(
+            w.techs[1].has(TechId::WarpGateActivation),
+            "AI completing GateCipher must unlock WarpGateActivation"
         );
     }
 

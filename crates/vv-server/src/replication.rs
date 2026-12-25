@@ -61,6 +61,7 @@ pub fn diff(old: &wire::PlayerView, new: &wire::PlayerView) -> wire::ViewPatch {
         planets: sparse!(planets, PlanetsPatch, planet_update),
         gates: keyed!(gates, GatesPatch),
         contacts: sparse!(contacts, ContactsPatch, contact_update),
+        entities: sparse!(entities, NonCivEntitiesPatch, entity_update),
         mines: keyed!(mines, MinesPatch),
         tracers: keyed!(tracers, TracersPatch),
         debris: keyed!(debris, DebrisPatch),
@@ -131,6 +132,7 @@ fn own_ship_update(old: &wire::OwnShipView, new: &wire::OwnShipView) -> wire::Ow
         route: changed!(route, Route),
         orbit_captured: changed!(orbit_captured),
         target_ship: changed!(target_ship).map(|value| patch::TargetShipValue { value }),
+        target_entity: changed!(target_entity).map(|value| patch::TargetEntityValue { value }),
         auto_engage: changed!(auto_engage),
         drone_jamming: changed!(drone_jamming),
         sensor_range_lv2: changed!(sensor_range_lv2),
@@ -166,6 +168,28 @@ fn contact_update(old: &wire::ContactShipView, new: &wire::ContactShipView) -> w
         max_hp: replacement(&old.max_hp, &new.max_hp),
         drone_jamming: replacement(&old.drone_jamming, &new.drone_jamming),
         exposed_by_pulsar: replacement(&old.exposed_by_pulsar, &new.exposed_by_pulsar),
+    }
+}
+
+fn entity_update(
+    old: &wire::NonCivEntityView,
+    new: &wire::NonCivEntityView,
+) -> wire::NonCivEntityUpdate {
+    wire::NonCivEntityUpdate {
+        id: new.id,
+        kind: replacement(&old.kind, &new.kind),
+        name: replacement(&old.name, &new.name),
+        color: replacement(&old.color, &new.color),
+        pos: replacement(&old.pos, &new.pos).flatten(),
+        vel: replacement(&old.vel, &new.vel).flatten(),
+        heading: replacement(&old.heading, &new.heading),
+        engine_power: replacement(&old.engine_power, &new.engine_power),
+        hp: replacement(&old.hp, &new.hp),
+        max_hp: replacement(&old.max_hp, &new.max_hp),
+        drone_jamming: replacement(&old.drone_jamming, &new.drone_jamming),
+        exposed_by_pulsar: replacement(&old.exposed_by_pulsar, &new.exposed_by_pulsar),
+        anchor_gate_id: replacement(&old.anchor_gate_id, &new.anchor_gate_id)
+            .map(|value| wire::non_civ_entity_update::AnchorGateValue { value }),
     }
 }
 

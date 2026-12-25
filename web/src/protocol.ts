@@ -111,7 +111,10 @@ export type SpecialProjectKind =
   | 'precursor_relic'
   | 'solar_anomaly'
   | 'derelict_shipyard'
-  | 'bio_sanctuary';
+  | 'bio_sanctuary'
+  | 'gate_cipher';
+
+export type NonCivKind = 'gate_guardian';
 
 export type SpecialRewardKind =
   | { readonly kind: 'resources'; readonly fuel: number; readonly biomass: number; readonly mineral: number; readonly pop: number }
@@ -137,6 +140,7 @@ export interface TechSpec {
   readonly category: TechCategory;
   readonly cost: number;
   readonly tier: number;
+  readonly researchable: boolean;
   readonly prereq_a: TechId | null;
   readonly prereq_b: TechId | null;
   readonly sensor_bonus: number;
@@ -346,6 +350,7 @@ export interface OwnShipView {
   readonly route: readonly RouteStop[];
   readonly orbit_captured: boolean;
   readonly target_ship: number | null;
+  readonly target_entity: number | null;
   readonly auto_engage: boolean;
   readonly drone_jamming: number;
 }
@@ -362,6 +367,22 @@ export interface ContactShipView {
   readonly max_hp: number;
   readonly drone_jamming: number;
   readonly exposed_by_pulsar: boolean;
+}
+
+export interface NonCivEntityView {
+  readonly id: number;
+  readonly kind: NonCivKind;
+  readonly name: string;
+  readonly color: string;
+  readonly pos: Vec2;
+  readonly vel: Vec2;
+  readonly heading: number;
+  readonly engine_power: number;
+  readonly hp: number;
+  readonly max_hp: number;
+  readonly drone_jamming: number;
+  readonly exposed_by_pulsar: boolean;
+  readonly anchor_gate_id: number | null;
 }
 
 export interface MineView {
@@ -472,6 +493,7 @@ export interface PlayerView {
   readonly gates: readonly WarpGateView[];
   readonly wormholes: readonly WormholeView[];
   readonly contacts: readonly ContactShipView[];
+  readonly entities: readonly NonCivEntityView[];
   readonly mines: readonly MineView[];
   readonly blackholes: readonly MiniBlackholeView[];
   readonly tracers: readonly CombatTracer[];
@@ -544,6 +566,7 @@ export type Command =
   | { readonly type: 'cancel_factory_queue'; readonly queue_index: number }
   | { readonly type: 'set_research_projects'; readonly projects: readonly TechId[] }
   | { readonly type: 'set_target_ship'; readonly target_id: number | null }
+  | { readonly type: 'set_target_entity'; readonly target_id: number | null }
   | { readonly type: 'set_auto_engage'; readonly enabled: boolean }
   | { readonly type: 'deploy_mine'; readonly dir_x: number; readonly dir_y: number }
   | { readonly type: 'teleport'; readonly x: number; readonly y: number }
@@ -560,5 +583,6 @@ export type ChartSelection =
   | { readonly kind: 'planet'; readonly planetId: number }
   | { readonly kind: 'gate'; readonly gateId: number }
   | { readonly kind: 'contact'; readonly shipId: number }
+  | { readonly kind: 'entity'; readonly entityId: number }
   | { readonly kind: 'debris'; readonly debrisId: number }
   | { readonly kind: 'wormhole'; readonly wormholeId: number };

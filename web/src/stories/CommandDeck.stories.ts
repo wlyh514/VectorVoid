@@ -113,7 +113,10 @@ function applyMockCommand(view: PlayerView, cmd: Command): PlayerView {
     return { ...view, self_ship: { ...s, active_projects: cmd.projects.slice(0, 1) } };
   }
   if (cmd.type === 'set_target_ship') {
-    return { ...view, self_ship: { ...s, target_ship: cmd.target_id } };
+    return { ...view, self_ship: { ...s, target_ship: cmd.target_id, target_entity: null } };
+  }
+  if (cmd.type === 'set_target_entity') {
+    return { ...view, self_ship: { ...s, target_ship: null, target_entity: cmd.target_id } };
   }
   if (cmd.type === 'set_auto_engage') {
     return { ...view, self_ship: { ...s, auto_engage: cmd.enabled } };
