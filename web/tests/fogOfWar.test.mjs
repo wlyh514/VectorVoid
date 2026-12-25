@@ -319,3 +319,62 @@ test('cross-wormhole vision projects 80% remaining sensor range out of paired wo
   assert.equal(mem.classifyPoint(5200, 0, v, true), 'fov');
   assert.equal(mem.classifyPoint(5350, 0, v, true), 'unexplored');
 });
+
+test('wormhole traversal and phase blink do not stamp explored fog along the intervening line', () => {
+  const wormholes = [
+    { id: 0, partner_id: 1, name: 'WH-1A', pos: { x: -3000, y: 0 }, radius: 56 },
+    { id: 1, partner_id: 0, name: 'WH-1B', pos: { x: 3000, y: 0 }, radius: 56 },
+  ];
+  const stars = [];
+
+  // 1. Consecutive-tick wormhole traversal
+  const mem = new FogMemory();
+  const before = makeView({
+    tick: 100,
+    pos: { x: -2940, y: 0 },
+    sensor_range: 1250,
+    stars,
+    wormholes,
+  });
+  const after = makeView({
+    tick: 101,
+    pos: { x: 3070, y: 0 },
+    sensor_range: 1250,
+    stars,
+    wormholes,
+  });
+
+  mem.sync(before, false);
+  const res = mem.sync(after, false);
+
+  assert.equal(res.stamps.length, 1);
+  assert.equal(mem.isExplored(0, 0), false);
+  assert.equal(mem.classifyPoint(0, 0, after, false), 'unexplored');
+  assert.equal(mem.classifyPoint(3070, 0, after, false), 'fov');
+  assert.equal(mem.isExplored(-2940, 0), true);
+  assert.equal(mem.isExplored(3070, 0), true);
+
+  // 2. Throttled-frame wormhole traversal (large tick gap between frames)
+  const memThrottled = new FogMemory();
+  memThrottled.sync(makeView({ tick: 100, pos: { x: -2800, y: 120 }, sensor_range: 1250, stars, wormholes }), false);
+  const resThrottled = memThrottled.sync(
+    makeView({ tick: 500, pos: { x: 2850, y: -100 }, sensor_range: 1250, stars, wormholes }),
+    false,
+  );
+  assert.equal(resThrottled.stamps.length, 1);
+  assert.equal(memThrottled.isExplored(0, 0), false);
+
+  // 3. Phase Blink jump (1350 km in 1 tick, no wormholes)
+  const memBlink = new FogMemory();
+  memBlink.sync(makeView({ tick: 100, pos: { x: -2000, y: 0 }, sensor_range: 400, stars }), false);
+  const resBlink = memBlink.sync(makeView({ tick: 101, pos: { x: -650, y: 0 }, sensor_range: 400, stars }), false);
+  assert.equal(resBlink.stamps.length, 1);
+  assert.equal(memBlink.isExplored(-1325, 0), false);
+
+  // 4. Legitimate continuous flight over a frame skip still fills the corridor smoothly
+  const memFlight = new FogMemory();
+  memFlight.sync(makeView({ tick: 100, pos: { x: -2000, y: 0 }, sensor_range: 300, stars }), false);
+  const resFlight = memFlight.sync(makeView({ tick: 160, pos: { x: -1200, y: 0 }, sensor_range: 300, stars }), false);
+  assert.ok(resFlight.stamps.length > 1, 'continuous flight should interpolate corridor stamps');
+  assert.equal(memFlight.isExplored(-1600, 0), true);
+});
