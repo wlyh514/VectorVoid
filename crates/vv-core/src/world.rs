@@ -20,7 +20,7 @@ pub const DEFAULT_YEARS_PER_SECOND: f64 = 0.5;
 pub const MIN_YEARS_PER_SECOND: f64 = 0.1;
 pub const MAX_YEARS_PER_SECOND: f64 = 12.0;
 
-pub const WALL_MIN_HALF: f64 = 780.0;
+pub const WALL_MIN_HALF: f64 = 1100.0;
 pub const WALL_GRACE_TIME: f64 = 20.0;
 pub const WALL_CLOSE_SPEED: f64 = 8.5;
 pub const WALL_DPS: f64 = 16.0;
@@ -1659,7 +1659,7 @@ impl Galaxy {
         let pulsar_count = cfg.pulsar_count.min(MAX_PULSAR_COUNT);
         let gate_count = cfg.gate_count.clamp(MIN_GATE_COUNT, MAX_GATE_COUNT);
         let wall_close_speed = cfg.wall_close_speed.clamp(0.0, MAX_WALL_CLOSE_SPEED);
-        let wall_min_half = (map_half_size * (WALL_MIN_HALF / MAP_HALF_SIZE)).clamp(480.0, 2200.0);
+        let wall_min_half = (map_half_size * (WALL_MIN_HALF / MAP_HALF_SIZE)).clamp(650.0, 3000.0);
 
         let mut rng = Rng::new(seed);
         let structure = GalacticStructure::choose(&mut rng);
@@ -1667,15 +1667,21 @@ impl Galaxy {
         let mut planets = Vec::with_capacity((civ_count + 24) * 3);
         let mut spawn_star_ids = Vec::with_capacity(civ_count);
 
-        // 1. Place Warp Gates scattered around the central arena.
+        // 1. Place Warp Gates scattered around the central convergence arena.
         let mut gates = Vec::with_capacity(gate_count);
         let gate_base_angle = rng.range_f64(0.0, TAU);
-        let gate_min_r = (map_half_size * (820.0 / MAP_HALF_SIZE)).max(380.0);
-        let gate_max_r = (map_half_size * (1480.0 / MAP_HALF_SIZE)).max(gate_min_r + 180.0);
+        let gate_angle_step = TAU / gate_count as f64;
+        let gate_angle_jitter = (gate_angle_step * 0.25).min(0.24);
+        let mut gate_min_r = (wall_min_half * 0.35).max(260.0);
+        let gate_max_r = (wall_min_half * 1.12).max(gate_min_r + 180.0);
+        if gate_count > 1 {
+            let sep_r = (GATE_DOCK_RADIUS * 1.1) / sin(gate_angle_step * 0.5).max(1e-6);
+            gate_min_r = gate_min_r.max(sep_r.min(gate_max_r - 120.0));
+        }
         for i in 0..gate_count {
             let angle = gate_base_angle
-                + (i as f64) * (TAU / gate_count as f64)
-                + rng.range_f64(-0.24, 0.24);
+                + (i as f64) * gate_angle_step
+                + rng.range_f64(-gate_angle_jitter, gate_angle_jitter);
             let dist = rng.range_f64(gate_min_r, gate_max_r);
             gates.push(WarpGate {
                 id: i as u8,
@@ -2270,5 +2276,49 @@ mod tests {
         let expected = 100.0 + WORMHOLE_DETOUR_OVERHEAD + 100.0 + WORMHOLE_DETOUR_OVERHEAD + 100.0;
         assert!((dist[1] - expected).abs() < 1e-6, "got {} expected {}", dist[1], expected);
         assert!((dist[2] - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wall_convergence_usually_contains_a_warp_gate_across_map_sizes() {
+        let cases: &[(&str, f64, usize, f64)] = &[
+            ("min_single", MIN_MAP_HALF_SIZE, 1, 0.85),
+            ("default_single", MAP_HALF_SIZE, 1, 0.85),
+            ("large_single", 12_000.0, 1, 0.85),
+            ("max_single", MAX_MAP_HALF_SIZE, 1, 0.85),
+            ("default_multi", MAP_HALF_SIZE, 4, 0.98),
+            ("min_max_gates", MIN_MAP_HALF_SIZE, MAX_GATE_COUNT, 0.98),
+        ];
+
+        for &(label, map_half_size, gate_count, min_hit_rate) in cases {
+            let seeds = 200usize;
+            let mut hits = 0usize;
+            for s in 0..seeds {
+                let seed = 42_000 + (s as u64) * 6367 + gate_count as u64;
+                let g = Galaxy::generate(
+                    seed,
+                    4,
+                    GalaxyConfig {
+                        map_half_size,
+                        gate_count,
+                        ..GalaxyConfig::default()
+                    },
+                );
+                let mut converged = g.walls;
+                converged.step(WALL_GRACE_TIME + 1.0, 100_000.0, g.wall_min_half);
+                assert!((converged.max_x - g.wall_min_half).abs() < 1e-6);
+                assert!((converged.min_x + g.wall_min_half).abs() < 1e-6);
+
+                if g.gates.iter().any(|gate| !converged.is_outside(gate.pos)) {
+                    hits += 1;
+                }
+            }
+            let rate = hits as f64 / seeds as f64;
+            assert!(
+                rate >= min_hit_rate,
+                "{label}: expected at least {:.0}% of maps to converge around a gate, got {:.1}% ({hits}/{seeds})",
+                min_hit_rate * 100.0,
+                rate * 100.0
+            );
+        }
     }
 }

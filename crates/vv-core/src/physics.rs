@@ -2276,7 +2276,9 @@ pub fn _check_ship_id(_id: ShipId) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::{DeathWalls, GateStatus, PlanetKind, StarSpatialGrid, StarStyle, WarpGate};
+    use crate::world::{
+        DeathWalls, GateStatus, PlanetKind, StarSpatialGrid, StarStyle, WarpGate, WALL_MIN_HALF,
+    };
 
     fn system() -> Galaxy {
         let stars = vec![Star {
@@ -2296,7 +2298,7 @@ mod tests {
         Galaxy {
             seed: 0,
             map_half_size: 5600.0,
-            wall_min_half: 780.0,
+            wall_min_half: WALL_MIN_HALF,
             stars,
             planets: Vec::new(),
             gates: Vec::new(),
