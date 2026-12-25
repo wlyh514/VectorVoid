@@ -1762,6 +1762,18 @@ impl GameWorld {
                 ship_name: self.metas[idx].name.clone(),
             });
         }
+
+        // A lost operator must not permanently lock the remaining ships out.
+        // Never reset a race in progress or grant a replacement key for free.
+        if let Some(cipher) = self.galaxy.spent_convergence_cipher() {
+            let has_operator = self.physics.iter().zip(&self.techs).any(|(ship, tech)| {
+                ship.alive && !ship.extracted && tech.has(TechId::WarpGateActivation)
+            });
+            if !has_operator {
+                cipher.completed = false;
+                cipher.progress_by_ship.fill(0.0);
+            }
+        }
     }
 
     fn update_intel(&mut self) {
@@ -2901,6 +2913,60 @@ mod tests {
     }
 
     #[test]
+    fn large_ai_crew_rebuilds_biomass_instead_of_outspending_the_harvest() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        let star = &w.galaxy.stars[w.galaxy.spawn_star_ids[1] as usize];
+        let planet = &w.galaxy.star_planets(star.id)[0];
+        let pos = planet.position_at(star.pos, w.time) + Vec2::new(60.0, 0.0);
+        w.physics[1].pos = pos;
+        w.navs[1].route = vec![RouteStop::OrbitPlanet {
+            planet_id: planet.id,
+            radius: 60.0,
+            direction: 1,
+        }];
+        w.navs[1].mode = NavMode::Orbiting;
+        w.navs[1].lock = Some(crate::physics::build_planet_orbit_lock(
+            pos, planet, star, w.time, 60.0, 1,
+        ));
+        w.economies[1].population = w.economies[1].max_population;
+        w.economies[1].resources.biomass = 5.0;
+        w.step_ticks(15 * 60);
+        assert!(w.economies[1].resources.biomass > 20.0);
+        assert!(w.economies[1].rates.active_population >= 1.0);
+    }
+
+    #[test]
+    fn ai_can_refuel_with_a_full_bank_of_idle_labs() {
+        let mut w = GameWorld::new(MatchConfig { ai_count: 1, ..MatchConfig::default() });
+        w.techs[1].completed_mask = ALL_TECHS.iter().fold(0, |mask, t| mask | t.bit());
+        w.techs[1].active_projects.clear();
+        w.economies[1].inventory.clear();
+        w.economies[1].resources.fuel = 30.0;
+        // Start in a refueling orbit, not on the fuel-consuming approach.
+        let star = &w.galaxy.stars[w.galaxy.spawn_star_ids[1] as usize];
+        let radius = 228.0;
+        let pos = star.pos + Vec2::new(radius, 0.0);
+        w.physics[1].pos = pos;
+        w.navs[1].route = vec![RouteStop::OrbitStar { star_id: star.id, radius, direction: 1 }];
+        w.navs[1].mode = NavMode::Orbiting;
+        w.navs[1].lock = Some(crate::physics::build_star_orbit_lock(pos, star, radius, 1));
+        for slot in 0..12 {
+            w.economies[1].slots[slot] = FacilitySlot::Active {
+                module: w.alloc_item(BlueprintId::QuantumObservatory),
+                enabled: true,
+            };
+        }
+        w.economies[1].recompute_caps();
+        w.step_ticks(10 * 60);
+        let fuel = w.economies[1].resources.fuel;
+        assert!(fuel > 42.0, "must rebuild a combat reserve, got {fuel}");
+    }
+
+    #[test]
     fn starter_cargo_is_seeded_and_drawn_from_each_ships_unlocks() {
         let cargo = |seed| {
             let w = GameWorld::new(MatchConfig {
@@ -3275,6 +3341,34 @@ mod tests {
         w.economies[0].active_ratio = 1.0;
         w.step_economy_and_research(SIM_DT);
         assert_eq!(w.economies[0].rates.research_rate, rate);
+    }
+
+    #[test]
+    fn convergence_cipher_can_be_researched_again_only_after_the_last_operator_is_lost() {
+        let mut w = GameWorld::new(MatchConfig { ai_count: 2, ..MatchConfig::default() });
+        let idx = w.galaxy.special_projects.iter().position(|sp| {
+            sp.kind == crate::SpecialProjectKind::GateCipher
+        }).unwrap();
+        w.galaxy.special_projects[idx].progress_by_ship[0] = 10.0;
+        w.complete_special_project(1, idx);
+        w.kill_ship(1, DeathReason::HullDestroyed);
+        w.step_ticks(1);
+        assert!(w.galaxy.special_projects[idx].completed);
+
+        w.galaxy.walls.step(1000.0, 1000.0, w.galaxy.wall_min_half);
+        w.techs[2].completed_mask |= TechId::WarpGateActivation.bit();
+        w.step_ticks(1);
+        assert!(w.galaxy.special_projects[idx].completed);
+
+        w.physics[2].extracted = true;
+        w.galaxy.gates[0].status = GateStatus::Active { closes_at_tick: w.tick + 2 };
+        w.step_ticks(1);
+        assert!(w.galaxy.special_projects[idx].completed);
+        w.step_ticks(1);
+        let sp = &w.galaxy.special_projects[idx];
+        assert!(!sp.completed);
+        assert_eq!(sp.progress_by_ship[0], 0.0);
+        assert!(!w.techs[0].has(TechId::WarpGateActivation));
     }
 
     #[test]

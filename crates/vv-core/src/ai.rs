@@ -623,7 +623,7 @@ fn pick_best_special_project(
             continue;
         }
         let is_cipher = sp.kind == SpecialProjectKind::GateCipher;
-        if only_gate_cipher && !is_cipher {
+        if (only_gate_cipher && !is_cipher) || (is_cipher && !needs_gate_key) {
             continue;
         }
         let discovered = match sp.host {
@@ -650,7 +650,7 @@ fn pick_best_special_project(
         let remaining_frac = ((spec.work_required - progress) / spec.work_required.max(1.0)).clamp(0.0, 1.0);
         let host_pos = ctx.galaxy.project_host_position(sp.host, ctx.time);
         let (dist, _) = shortest_path_with_wormholes(ship.pos, host_pos, ctx.galaxy, wh_travel);
-        let effective_range = if is_cipher && needs_gate_key {
+        let effective_range = if is_cipher {
             // Gate Cipher projects are essential to unlock gate activation: pursue across the galaxy!
             ctx.galaxy.map_half_size * 2.8
         } else if progress > 1.0 {
@@ -693,10 +693,8 @@ fn pick_best_special_project(
         // Priority scoring: Gate Ciphers heavily outrank ordinary anomalies when we lack the key,
         // and any in-progress / partially worked special project is strongly favored to finish.
         let mut score = dist.max(120.0);
-        if is_cipher && needs_gate_key {
+        if is_cipher {
             score *= 0.18;
-        } else if is_cipher && !needs_gate_key {
-            score *= 1.35;
         }
         if is_active {
             score *= 0.12;
@@ -1049,12 +1047,12 @@ fn plan_navigation(
     };
     let gathering_food = matches!(current, Some(RouteStop::OrbitPlanet { planet_id, .. })
         if ctx.galaxy.planets[planet_id as usize].kind == PlanetKind::Habitable);
+    // More storage should not turn a quick supply run into a permanent orbit.
+    let food_target = econ.caps.biomass.min(140.0);
     let need_food = if working_sp {
-        bio_frac < 0.14 && econ.rates.biomass_net < -0.05
-    } else if can_activate {
-        econ.resources.biomass < 10.0
+        econ.resources.biomass < 10.0 && econ.rates.flows.biomass_in_planet == 0.0
     } else {
-        bio_frac < if gathering_food { 0.74 } else { 0.36 }
+        econ.resources.biomass < food_target * if gathering_food { 0.85 } else { 0.30 }
     };
 
     // Always check if we can extract through an active gate FIRST (even if currently outside the wall!).
@@ -1100,7 +1098,7 @@ fn plan_navigation(
     } else {
         gate(true, false)
             .or_else(|| {
-                if can_activate {
+                if can_activate && (!need_food || econ.rates.docking_gate.is_some()) {
                     gate(false, true)
                 } else {
                     None
@@ -1112,7 +1110,7 @@ fn plan_navigation(
                     planet_orbit(PlanetKind::Habitable)
                         .or_else(|| pick_best_debris(ctx, cruise, need_fuel, true))
                         .or_else(|| star_orbit(false, false, true))
-                        .or_else(|| star_orbit(false, true, false))
+                        .or_else(|| can_activate.then(|| gate(false, true)).flatten())
                 } else {
                     None
                 }
@@ -1453,31 +1451,21 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
     // 2. Active crew ratio management.
     let bio_frac = econ.resources.biomass / econ.caps.biomass.max(1.0);
     let can_activate = tech.has(TechId::WarpGateActivation);
-    let any_hostile_near = nearest_enemy.is_some() || nearest_guardian.is_some();
-    let working_sp_now = econ.active_special_project.is_some();
-    let desired_ratio = if can_activate {
-        let reserve = (econ.resources.biomass - 1.0).max(0.0);
-        let sustainable_crew =
-            reserve / (BIOMASS_PER_ACTIVE_POP_SEC * (GATE_ACTIVATE_TIME + 45.0));
-        (sustainable_crew.max(1.4) / econ.population.max(1.4)).min(0.88)
-    } else if bio_frac < 0.10 && econ.rates.flows.biomass_in_planet < 0.1 {
-        0.25
-    } else if working_sp_now && bio_frac >= 0.14 {
-        0.96
-    } else if bio_frac < 0.24 && econ.rates.flows.biomass_in_planet < 0.1 {
-        0.55
-    } else if any_hostile_near || econ.rates.pulsar_bonus > 0.3 {
-        0.95
+    // Budget workers, not a fraction of a growing population. Aim to bank
+    // 40% of a harvest; away from a planet allow for travel and a gate channel.
+    let harvest = econ.rates.flows.biomass_in_planet;
+    let burn_budget = if harvest > 0.0 {
+        harvest * 0.60
     } else {
-        0.88
+        (econ.resources.biomass - 1.0) / (45.0 + GATE_ACTIVATE_TIME)
     };
-    let ratio_tolerance = if can_activate { 0.015 } else { 0.10 };
-    if econ.resources.biomass > 0.5
-        && ((econ.active_ratio - desired_ratio).abs() > ratio_tolerance
-            || econ.active_ratio * econ.population < 1.0)
+    let sustainable = burn_budget / (BIOMASS_PER_ACTIVE_POP_SEC * tech.bio_efficiency_mult());
+    let desired_crew = sustainable.clamp(1.5, econ.population);
+    let crew = econ.active_ratio * econ.population;
+    if econ.resources.biomass > 0.5 && ((crew - desired_crew).abs() > 0.5 || crew < 1.0)
     {
         out.push(Command::SetActivePopRatio {
-            ratio: desired_ratio,
+            ratio: desired_crew / econ.population,
         });
     }
 
@@ -1532,7 +1520,11 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
             .galaxy
             .special_projects
             .iter()
-            .find(|p| !p.completed && is_orbiting_host(ctx, p.host))
+            .find(|p| {
+                !p.completed
+                    && !(can_activate && p.kind == SpecialProjectKind::GateCipher)
+                    && is_orbiting_host(ctx, p.host)
+            })
         {
             let queue = sp.kind.spec().queue;
             let can_run = match queue {
@@ -1560,6 +1552,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
 
     // 6. Research project planning (respects personality openings + wormhole strategy;
     // WarpGateActivation is unlocked exclusively via Gate Cipher special projects).
+    let mut research_needed = !tech.active_projects.is_empty();
     if active_sp_queue != Some(SpecialProjectQueue::Research) {
         // If a wormhole sits near us and cuts significant distance to a Warp Gate, prioritize
         // Wormhole Stabilization early even for combat/builder personalities.
@@ -1590,6 +1583,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                 .find(|&t| tech.can_research(t))
         });
         if let Some(project) = next {
+            research_needed = true;
             if tech.active_projects.as_slice() != [project] {
                 out.push(Command::SetResearchProjects {
                     projects: vec![project],
@@ -1804,7 +1798,10 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                 FacilityKind::Residential => res_needed && !running_res_sp && !running_mfg_sp,
                 FacilityKind::Artillery => combat_near && fuel_frac > 0.16,
                 FacilityKind::Drones => drones_near && fuel_frac > 0.14,
-                FacilityKind::Research => fuel_frac > if running_res_sp { 0.05 } else { 0.12 },
+                FacilityKind::Research => {
+                    (running_res_sp || research_needed)
+                        && fuel_frac > if running_res_sp { 0.05 } else { 0.12 }
+                }
                 FacilityKind::Storage => true,
                 FacilityKind::MineLauncher
                 | FacilityKind::Teleporter
