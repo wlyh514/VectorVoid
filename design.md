@@ -50,7 +50,7 @@ Theoretical Physics forms the inner tree. Each theory adds 1% to research output
 - Field Manipulation also builds on Gravitic Theory. Wideband Sensors lead to Swarm Guidance and Deep Scan Array (which also grants cross-wormhole vision at 80% remaining sensor distance). Combine the sensors with Ion Injectors for Phase Folding, then Singularity Forge.
 - Quantum Superposition follows Field Manipulation. Combine it with Deep Scan Array for Quantum Optics, or branch into Wormhole Stabilization to unlock wormhole transit and autopilot wormhole routing.
 
-Extraction has its own tree: Elder Cipher → Warp Gate Activation. Neither technology is granted at startup. Elder Cipher is available immediately, without physics or engineering prerequisites.
+Extraction: Elder Cipher is an independent technology available immediately (sensor & research bonus). Warp Gate Activation cannot be researched directly — it is awarded exclusively by completing cyan-coded Gate Activation Cipher special projects, which spawn across the map in count `floor(num_civs / 2)` (minimum 1).
 
 All civilizations share the same technology graph. Drag to pan between branches. Hover or focus a technology to inspect its requirements, progress and benefits, or click or tap to select it.
 
@@ -58,8 +58,9 @@ All civilizations share the same technology graph. Drag to pan between branches.
 
 The galaxy would look somewhat like in the gravity prototype. Some additions
 
+- On maps with closing walls, the final arena contains a warp gate and a resupply system. Its habitable planet hosts one of the match's Gate Activation Ciphers. Once the walls stop, if every gate is dormant and no surviving, unextracted civilization knows Warp Gate Activation, that cipher becomes available to research again from scratch.
 - Rare pulse star, staying near it grants bonus research multiplier, ~ 1/r^2 with cap. Does not grant fuel, and exposes all ships, planets within the system. These stars will be more noticible on player maps. 
-- Warp gates: To activate a dormant gate, complete Warp Gate Activation and keep at least one crew member active while docked. The current operator keeps control while eligible. If the channel is abandoned, progress decays; a different operator starts over. For 30 game years after activation, any number of civilizations can escape, even without the project. Extraction does not extend the window. Once the gate closes, a qualified crew must activate it again from scratch. Gate locations are public; status and time remaining require visibility.
+- Warp gates: To activate a dormant gate, unlock Warp Gate Activation (via a Gate Activation Cipher special project) and keep at least one crew member active while docked. Two formidable autonomous Guardian Drones (non-civilization entities) patrol the region around each gate and engage any civilization ship entering; they respawn whenever an active gate closes and returns to dormant. The current operator keeps control while eligible. If the channel is abandoned, progress decays; a different operator starts over. For 30 game years after activation, any number of civilizations can escape, even without the tech. Extraction does not extend the window. Once the gate closes, a qualified crew must clear the respawned guardians and activate it again from scratch. Gate locations are public; status and time remaining require visibility.
 - Wormholes: Generate randomly across the map in well-separated pairs connected by thin dotted lines. Locations are public to all civilizations like stars; double-clicking a wormhole moves the camera to its pair. Civilizations with Wormhole Stabilization can traverse between paired wormholes while preserving velocity, and autopilot automatically considers wormhole shortcuts. Deep Scan Array grants vision across wormholes at 80% remaining sensor distance.
 
 ## Navigating the galaxy
@@ -86,7 +87,9 @@ An observer has no ship controls. From session setup, or after their civilizatio
 
 ## Player AI
 
-AI Civs take control of ships that are homogenious to player owned ones, without significant resource advantage. They come in different 'personalities' - the blood thirsty, the researcher, the pacifist, the warp gate guardian that activates and guard warp gates etc. be creative here. 
+AI civilizations use the same ships, sensors and commands as human pilots. Navigation, targeting and abilities follow one mission. A ship can infer competition from recent sightings near a known cipher, but cannot see a rival’s research progress. Warlords can intercept researchers, Archivists favor finishing their own work, and Nomads avoid starting contested races.
+
+Combat-ready ships can scout gates before earning a key. Nearby pilots can cooperate against guardians, focus fire on a target they have seen a rival hit and hold back area weapons. This is temporary, not a formal alliance: a hit can provoke retaliation, and a strong Warlord with a key may turn on a weakened rival after the guardians fall. Once someone starts opening a gate, other pilots can protect the operator and race through without their own key.
 
 ## Techinical Requirements
 

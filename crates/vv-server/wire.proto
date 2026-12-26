@@ -122,6 +122,7 @@ message Command {
   message CancelFactoryQueue { uint32 queue_index = 1; }
   message SetResearchProjects { repeated TechId projects = 1; }
   message SetTargetShip { optional uint32 target_id = 1; }
+  message SetTargetEntity { optional uint32 target_id = 1; }
   message SetAutoEngage { bool enabled = 1; }
   message DeployMine { double dir_x = 1; double dir_y = 2; }
   message StartSpecialProject { uint32 project_id = 1; }
@@ -152,6 +153,7 @@ message Command {
     StartSpecialProject start_special_project = 21;
     Empty cancel_special_project = 22;
     SetAutoEquip set_auto_equip = 23;
+    SetTargetEntity set_target_entity = 24;
   }
 }
 
@@ -178,6 +180,7 @@ message PlayerView {
   repeated SpecialProjectView special_projects = 20;
   repeated DustCloud dust_clouds = 21;
   repeated WormholeView wormholes = 22;
+  repeated NonCivEntityView entities = 23;
 }
 
 // Absent fields keep the client's baseline values. Presence can replace a field
@@ -205,6 +208,7 @@ message ViewPatch {
   SpecialProjectsPatch special_projects = 20;
   DustCloudsPatch dust_clouds = 21;
   WormholesPatch wormholes = 22;
+  NonCivEntitiesPatch entities = 23;
 }
 
 // If order is absent, preserve surviving IDs' order and append new upserts in
@@ -233,6 +237,12 @@ message ContactsPatch {
   repeated uint32 removals = 2;
   Order order = 3;
   repeated ContactUpdate updates = 4;
+}
+message NonCivEntitiesPatch {
+  repeated NonCivEntityView upserts = 1;
+  repeated uint32 removals = 2;
+  Order order = 3;
+  repeated NonCivEntityUpdate updates = 4;
 }
 message MinesPatch {
   repeated MineView upserts = 1;
@@ -347,6 +357,7 @@ message OwnShipView {
   double sensor_range_lv2 = 42;
   optional uint32 active_special_project = 43;
   bool auto_equip = 44;
+  optional uint32 target_entity = 45;
 }
 
 // Omission preserves the prior field. List messages replace the whole list,
@@ -360,6 +371,7 @@ message OwnShipPatch {
   message Route { repeated RouteStop items = 1; }
   message DeathReasonValue { optional DeathReason value = 1; }
   message TargetShipValue { optional uint32 value = 1; }
+  message TargetEntityValue { optional uint32 value = 1; }
   message ActiveSpecialProjectValue { optional uint32 value = 1; }
 
   optional uint32 id = 1;
@@ -406,6 +418,7 @@ message OwnShipPatch {
   optional double sensor_range_lv2 = 42;
   ActiveSpecialProjectValue active_special_project = 43;
   optional bool auto_equip = 44;
+  TargetEntityValue target_entity = 45;
 }
 
 message ModuleItem {
@@ -581,6 +594,40 @@ message ContactUpdate {
   optional double max_hp = 10;
   optional double drone_jamming = 11;
   optional bool exposed_by_pulsar = 12;
+}
+
+message NonCivEntityView {
+  uint32 id = 1;
+  NonCivKind kind = 2;
+  string name = 3;
+  string color = 4;
+  Vec2 pos = 5;
+  Vec2 vel = 6;
+  double heading = 7;
+  double engine_power = 8;
+  double hp = 9;
+  double max_hp = 10;
+  double drone_jamming = 11;
+  bool exposed_by_pulsar = 12;
+  optional uint32 anchor_gate_id = 13;
+}
+
+message NonCivEntityUpdate {
+  message AnchorGateValue { optional uint32 value = 1; }
+
+  uint32 id = 1;
+  optional NonCivKind kind = 2;
+  optional string name = 3;
+  optional string color = 4;
+  Vec2 pos = 5;
+  Vec2 vel = 6;
+  optional double heading = 7;
+  optional double engine_power = 8;
+  optional double hp = 9;
+  optional double max_hp = 10;
+  optional double drone_jamming = 11;
+  optional bool exposed_by_pulsar = 12;
+  AnchorGateValue anchor_gate_id = 13;
 }
 
 message MineView {
@@ -801,6 +848,7 @@ message TechSpec {
   bool unlocks_gate_activation = 14;
   optional BlueprintId unlocks_blueprint = 15;
   bool unlocks_wormhole_travel = 16;
+  bool researchable = 17;
 }
 
 enum BlueprintId {
@@ -870,6 +918,11 @@ enum SpecialProjectKind {
   SPECIAL_PROJECT_KIND_SOLAR_ANOMALY = 2;
   SPECIAL_PROJECT_KIND_DERELICT_SHIPYARD = 3;
   SPECIAL_PROJECT_KIND_BIO_SANCTUARY = 4;
+  SPECIAL_PROJECT_KIND_GATE_CIPHER = 5;
+}
+
+enum NonCivKind {
+  NON_CIV_KIND_GATE_GUARDIAN = 0;
 }
 
 enum TechCategory {

@@ -82,6 +82,10 @@ const specialProjectKind = enumCodec<Domain.SpecialProjectKind, Wire.SpecialProj
   solar_anomaly: Wire.SpecialProjectKind.SOLAR_ANOMALY,
   derelict_shipyard: Wire.SpecialProjectKind.DERELICT_SHIPYARD,
   bio_sanctuary: Wire.SpecialProjectKind.BIO_SANCTUARY,
+  gate_cipher: Wire.SpecialProjectKind.GATE_CIPHER,
+});
+const nonCivKind = enumCodec<Domain.NonCivKind, Wire.NonCivKind>({
+  gate_guardian: Wire.NonCivKind.GATE_GUARDIAN,
 });
 const techCategory = enumCodec<Domain.TechCategory, Wire.TechCategory>({
   surveillance: Wire.TechCategory.SURVEILLANCE,
@@ -201,6 +205,7 @@ function fromSpecialProjectSpec(s: Wire.SpecialProjectSpec): Domain.SpecialProje
 function fromTech(t: Wire.TechSpec): Domain.TechSpec {
   return {
     id: tech.decode(t.id), category: techCategory.decode(t.category), cost: t.cost, tier: t.tier,
+    researchable: t.researchable,
     prereq_a: tech.optional(t.prereqA), prereq_b: tech.optional(t.prereqB), sensor_bonus: t.sensorBonus,
     fuel_efficiency_bonus: t.fuelEfficiencyBonus, solar_refuel_bonus: t.solarRefuelBonus,
     bio_efficiency_bonus: t.bioEfficiencyBonus, mining_bonus: t.miningBonus, max_hp_bonus: t.maxHpBonus,
@@ -340,6 +345,7 @@ function fromOwnShip(s: Wire.OwnShipView): Domain.OwnShipView {
     tech_progress: s.techProgress, active_projects: s.activeProjects.map(tech.decode),
     max_research_projects: s.maxResearchProjects, nav_mode: navMode.decode(s.navMode), cruise_speed: s.cruiseSpeed,
     route: s.route.map(fromRouteStop), orbit_captured: s.orbitCaptured, target_ship: s.targetShip ?? null,
+    target_entity: s.targetEntity ?? null,
     auto_engage: s.autoEngage, drone_jamming: s.droneJamming,
   };
 }
@@ -378,6 +384,7 @@ function applyOwnShip(s: Domain.OwnShipView, p: Wire.OwnShipPatch): Domain.OwnSh
     cruise_speed: p.cruiseSpeed ?? s.cruise_speed,
     route: p.route ? p.route.items.map(fromRouteStop) : s.route, orbit_captured: p.orbitCaptured ?? s.orbit_captured,
     target_ship: p.targetShip ? p.targetShip.value ?? null : s.target_ship,
+    target_entity: p.targetEntity ? p.targetEntity.value ?? null : s.target_entity,
     auto_engage: p.autoEngage ?? s.auto_engage, drone_jamming: p.droneJamming ?? s.drone_jamming,
   };
 }
@@ -437,6 +444,42 @@ function applyContact(c: Domain.ContactShipView, u: Wire.ContactUpdate): Domain.
     heading: u.heading ?? c.heading, engine_power: u.enginePower ?? c.engine_power,
     hp: u.hp ?? c.hp, max_hp: u.maxHp ?? c.max_hp,
     drone_jamming: u.droneJamming ?? c.drone_jamming, exposed_by_pulsar: u.exposedByPulsar ?? c.exposed_by_pulsar,
+  };
+}
+
+function fromEntity(e: Wire.NonCivEntityView): Domain.NonCivEntityView {
+  return {
+    id: e.id,
+    kind: nonCivKind.decode(e.kind),
+    name: e.name,
+    color: e.color,
+    pos: fromVec(required(e.pos, 'entity position')),
+    vel: fromVec(required(e.vel, 'entity velocity')),
+    heading: e.heading,
+    engine_power: e.enginePower,
+    hp: e.hp,
+    max_hp: e.maxHp,
+    drone_jamming: e.droneJamming,
+    exposed_by_pulsar: e.exposedByPulsar,
+    anchor_gate_id: e.anchorGateId ?? null,
+  };
+}
+
+function applyEntity(e: Domain.NonCivEntityView, u: Wire.NonCivEntityUpdate): Domain.NonCivEntityView {
+  return {
+    id: e.id,
+    kind: u.kind === undefined ? e.kind : nonCivKind.decode(u.kind),
+    name: u.name ?? e.name,
+    color: u.color ?? e.color,
+    pos: u.pos ? fromVec(u.pos) : e.pos,
+    vel: u.vel ? fromVec(u.vel) : e.vel,
+    heading: u.heading ?? e.heading,
+    engine_power: u.enginePower ?? e.engine_power,
+    hp: u.hp ?? e.hp,
+    max_hp: u.maxHp ?? e.max_hp,
+    drone_jamming: u.droneJamming ?? e.drone_jamming,
+    exposed_by_pulsar: u.exposedByPulsar ?? e.exposed_by_pulsar,
+    anchor_gate_id: u.anchorGateId ? u.anchorGateId.value ?? null : e.anchor_gate_id,
   };
 }
 
@@ -517,7 +560,9 @@ export function fromPlayerView(v: Wire.PlayerView): Domain.PlayerView {
     walls: fromWalls(required(v.walls, 'death walls')), self_ship: fromOwnShip(required(v.selfShip, 'own ship')),
     stars: v.stars.map(fromStar), planets: v.planets.map(fromPlanet), gates: v.gates.map(fromGate),
     wormholes: v.wormholes.map(fromWormhole),
-    contacts: v.contacts.map(fromContact), mines: v.mines.map(fromMine), blackholes: v.blackholes.map(fromBlackhole),
+    contacts: v.contacts.map(fromContact),
+    entities: v.entities.map(fromEntity),
+    mines: v.mines.map(fromMine), blackholes: v.blackholes.map(fromBlackhole),
     tracers: v.tracers.map(fromTracer), debris: v.debris.map(fromDebris),
     special_projects: v.specialProjects.map(fromSpecialProject),
     dust_clouds: v.dustClouds.map(fromDustCloud),
@@ -563,6 +608,7 @@ export function applyViewPatch(v: Domain.PlayerView, p: Wire.ViewPatch): Domain.
     gates: applyEntities(v.gates, p.gates, fromGate),
     wormholes: applyEntities(v.wormholes, p.wormholes, fromWormhole),
     contacts: applyEntities(v.contacts, p.contacts, fromContact, applyContact),
+    entities: applyEntities(v.entities, p.entities, fromEntity, applyEntity),
     mines: applyEntities(v.mines, p.mines, fromMine),
     blackholes: applyEntities(v.blackholes, p.blackholes, fromBlackhole),
     tracers: applyEntities(v.tracers, p.tracers, fromTracer),
@@ -606,6 +652,8 @@ export function toCommand(c: Domain.Command): MessageInitShape<typeof Wire.Comma
     case 'set_research_projects': return { action: { case: 'setResearchProjects', value: { projects: c.projects.map(tech.encode) } } };
     case 'set_target_ship':
       return { action: { case: 'setTargetShip', value: c.target_id === null ? {} : { targetId: c.target_id } } };
+    case 'set_target_entity':
+      return { action: { case: 'setTargetEntity', value: c.target_id === null ? {} : { targetId: c.target_id } } };
     case 'set_auto_engage': return { action: { case: 'setAutoEngage', value: { enabled: c.enabled } } };
     case 'deploy_mine': return { action: { case: 'deployMine', value: { dirX: c.dir_x, dirY: c.dir_y } } };
     case 'teleport': return { action: { case: 'teleport', value: { x: c.x, y: c.y } } };

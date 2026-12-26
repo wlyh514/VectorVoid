@@ -3,6 +3,7 @@ use crate::catalog::{
 };
 use crate::combat::{CombatTracer, ProjectileKind};
 use crate::math::Vec2;
+use crate::npc::{NonCivId, NonCivKind};
 use crate::physics::RoutePreview;
 use crate::ship::{
     DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode, RouteStop, ShipId, FACILITY_SLOTS,
@@ -168,6 +169,9 @@ pub enum Command {
     },
     SetTargetShip {
         target_id: Option<ShipId>,
+    },
+    SetTargetEntity {
+        target_id: Option<NonCivId>,
     },
     SetAutoEngage {
         enabled: bool,
@@ -341,6 +345,7 @@ pub struct OwnShipView {
     pub route: Vec<RouteStop>,
     pub orbit_captured: bool,
     pub target_ship: Option<ShipId>,
+    pub target_entity: Option<NonCivId>,
     pub auto_engage: bool,
     pub drone_jamming: f64,
 }
@@ -358,6 +363,23 @@ pub struct ContactShipView {
     pub max_hp: f64,
     pub drone_jamming: f64,
     pub exposed_by_pulsar: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NonCivEntityView {
+    pub id: NonCivId,
+    pub kind: NonCivKind,
+    pub name: String,
+    pub color: String,
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub heading: f64,
+    pub engine_power: f64,
+    pub hp: f64,
+    pub max_hp: f64,
+    pub drone_jamming: f64,
+    pub exposed_by_pulsar: bool,
+    pub anchor_gate_id: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -428,6 +450,7 @@ pub struct PlayerView {
     pub gates: Vec<WarpGateView>,
     pub wormholes: Vec<WormholeView>,
     pub contacts: Vec<ContactShipView>,
+    pub entities: Vec<NonCivEntityView>,
     pub mines: Vec<MineView>,
     pub blackholes: Vec<MiniBlackholeView>,
     pub tracers: Vec<CombatTracer>,

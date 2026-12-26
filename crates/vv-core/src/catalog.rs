@@ -634,6 +634,7 @@ pub struct TechSpec {
     pub category: TechCategory,
     pub cost: f64,
     pub tier: u8,
+    pub researchable: bool,
     pub prereq_a: Option<TechId>,
     pub prereq_b: Option<TechId>,
     pub sensor_bonus: f64,
@@ -654,6 +655,7 @@ const fn theory(id: TechId, cost: f64, tier: u8, prereq_a: Option<TechId>) -> Te
         category: TechCategory::TheoreticalPhysics,
         cost,
         tier,
+        researchable: true,
         prereq_a,
         prereq_b: None,
         sensor_bonus: 0.0,
@@ -675,6 +677,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Surveillance,
         cost: 28.0,
         tier: 3,
+        researchable: true,
         prereq_a: Some(TechId::FieldTheory),
         prereq_b: None,
         sensor_bonus: 650.0,
@@ -693,6 +696,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Surveillance,
         cost: 56.0,
         tier: 4,
+        researchable: true,
         prereq_a: Some(TechId::WidebandSensors),
         prereq_b: None,
         sensor_bonus: 950.0,
@@ -711,6 +715,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Surveillance,
         cost: 88.0,
         tier: 5,
+        researchable: true,
         prereq_a: Some(TechId::DeepScanArray),
         prereq_b: Some(TechId::QuantumTheory),
         sensor_bonus: 1100.0,
@@ -729,6 +734,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Efficiency,
         cost: 34.0,
         tier: 2,
+        researchable: true,
         prereq_a: Some(TechId::ClassicalMechanics),
         prereq_b: None,
         sensor_bonus: 0.0,
@@ -747,6 +753,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Efficiency,
         cost: 42.0,
         tier: 3,
+        researchable: true,
         prereq_a: Some(TechId::StatisticalMechanics),
         prereq_b: None,
         sensor_bonus: 0.0,
@@ -765,6 +772,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Efficiency,
         cost: 46.0,
         tier: 3,
+        researchable: true,
         prereq_a: Some(TechId::StatisticalMechanics),
         prereq_b: None,
         sensor_bonus: 0.0,
@@ -783,6 +791,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Efficiency,
         cost: 44.0,
         tier: 2,
+        researchable: true,
         prereq_a: Some(TechId::ClassicalMechanics),
         prereq_b: None,
         sensor_bonus: 0.0,
@@ -801,6 +810,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Efficiency,
         cost: 52.0,
         tier: 3,
+        researchable: true,
         prereq_a: Some(TechId::CoreDrills),
         prereq_b: None,
         sensor_bonus: 0.0,
@@ -819,6 +829,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Blueprints,
         cost: 62.0,
         tier: 3,
+        researchable: true,
         prereq_a: Some(TechId::CoreDrills),
         prereq_b: None,
         sensor_bonus: 0.0,
@@ -837,6 +848,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Blueprints,
         cost: 68.0,
         tier: 3,
+        researchable: true,
         prereq_a: Some(TechId::IonInjectors),
         prereq_b: None,
         sensor_bonus: 0.0,
@@ -855,6 +867,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Blueprints,
         cost: 64.0,
         tier: 4,
+        researchable: true,
         prereq_a: Some(TechId::WidebandSensors),
         prereq_b: None,
         sensor_bonus: 200.0,
@@ -873,6 +886,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Blueprints,
         cost: 48.0,
         tier: 3,
+        researchable: true,
         prereq_a: Some(TechId::CoreDrills),
         prereq_b: None,
         sensor_bonus: 0.0,
@@ -891,6 +905,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Extraction,
         cost: 76.0,
         tier: 1,
+        researchable: true,
         prereq_a: None,
         prereq_b: None,
         sensor_bonus: 250.0,
@@ -907,9 +922,10 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
     TechSpec {
         id: TechId::WarpGateActivation,
         category: TechCategory::Extraction,
-        cost: 135.0,
+        cost: 0.0,
         tier: 2,
-        prereq_a: Some(TechId::AncientCipher),
+        researchable: false,
+        prereq_a: None,
         prereq_b: None,
         sensor_bonus: 0.0,
         fuel_efficiency_bonus: 0.0,
@@ -927,6 +943,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Blueprints,
         cost: 64.0,
         tier: 4,
+        researchable: true,
         prereq_a: Some(TechId::IonInjectors),
         prereq_b: Some(TechId::WidebandSensors),
         sensor_bonus: 0.0,
@@ -945,6 +962,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Blueprints,
         cost: 96.0,
         tier: 5,
+        researchable: true,
         prereq_a: Some(TechId::PhaseFolding),
         prereq_b: None,
         sensor_bonus: 0.0,
@@ -967,6 +985,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         category: TechCategory::Efficiency,
         cost: 48.0,
         tier: 4,
+        researchable: true,
         prereq_a: Some(TechId::QuantumTheory),
         prereq_b: None,
         sensor_bonus: 0.0,
@@ -999,14 +1018,20 @@ pub enum SpecialProjectKind {
     SolarAnomaly = 2,
     DerelictShipyard = 3,
     BioSanctuary = 4,
+    GateCipher = 5,
 }
 
-pub const SPECIAL_PROJECT_KIND_COUNT: usize = 5;
+pub const SPECIAL_PROJECT_KIND_COUNT: usize = 6;
 
 impl SpecialProjectKind {
     #[inline]
     pub const fn index(self) -> usize {
         self as usize
+    }
+
+    #[inline]
+    pub const fn is_gate_key(self) -> bool {
+        matches!(self, Self::GateCipher)
     }
 
     #[inline]
@@ -1177,6 +1202,13 @@ const LOOT_BIO_SANCTUARY: &[LootTableEntry] = &[
     },
 ];
 
+const LOOT_GATE_CIPHER: &[LootTableEntry] = &[LootTableEntry {
+    probability: 1.0,
+    reward: SpecialRewardKind::CompleteTech {
+        preferred: Some(TechId::WarpGateActivation),
+    },
+}];
+
 pub const SPECIAL_PROJECTS: [SpecialProjectSpec; SPECIAL_PROJECT_KIND_COUNT] = [
     SpecialProjectSpec {
         id: SpecialProjectKind::AncientDataVault,
@@ -1207,6 +1239,12 @@ pub const SPECIAL_PROJECTS: [SpecialProjectSpec; SPECIAL_PROJECT_KIND_COUNT] = [
         queue: SpecialProjectQueue::Research,
         work_required: 38.0,
         loot: LOOT_BIO_SANCTUARY,
+    },
+    SpecialProjectSpec {
+        id: SpecialProjectKind::GateCipher,
+        queue: SpecialProjectQueue::Research,
+        work_required: 68.0,
+        loot: LOOT_GATE_CIPHER,
     },
 ];
 

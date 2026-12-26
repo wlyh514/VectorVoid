@@ -20,7 +20,7 @@ pub const DEFAULT_YEARS_PER_SECOND: f64 = 0.5;
 pub const MIN_YEARS_PER_SECOND: f64 = 0.1;
 pub const MAX_YEARS_PER_SECOND: f64 = 12.0;
 
-pub const WALL_MIN_HALF: f64 = 780.0;
+pub const WALL_MIN_HALF: f64 = 1100.0;
 pub const WALL_GRACE_TIME: f64 = 20.0;
 pub const WALL_CLOSE_SPEED: f64 = 8.5;
 pub const WALL_DPS: f64 = 16.0;
@@ -920,14 +920,119 @@ fn generate_special_projects(
     stars: &[Star],
     planets: &[Planet],
     spawn_star_ids: &[u16],
+    convergence_star: Option<u16>,
     civ_count: usize,
     rng: &mut Rng,
 ) -> Vec<SpecialProject> {
     let mut projects = Vec::new();
     let mut next_id = 1u32;
 
+    // 1. Spawn exactly (civ_count / 2).max(1) Gate Cipher projects well-dispersed across the map.
+    // Prefer non-starter systems first so no civ starts directly on top of a gate key.
+    let gate_cipher_target = (civ_count / 2).max(1);
+    let mut candidate_stars: Vec<u16> = stars
+        .iter()
+        .filter(|s| !spawn_star_ids.contains(&s.id))
+        .map(|s| s.id)
+        .collect();
+
+    // Reserve one of the existing ciphers for convergence, then spread the rest
+    // across the outer sectors by farthest-point dispersion.
+    let mut picked_star_ids: Vec<u16> = Vec::with_capacity(gate_cipher_target);
+    if !candidate_stars.is_empty() {
+        let first = convergence_star
+            .and_then(|id| candidate_stars.iter().position(|&sid| sid == id))
+            .unwrap_or_else(|| rng.range_usize(candidate_stars.len()));
+        picked_star_ids.push(candidate_stars.swap_remove(first));
+        while picked_star_ids.len() < gate_cipher_target && !candidate_stars.is_empty() {
+            let mut best_idx = 0usize;
+            let mut best_min_d2 = -1.0f64;
+            for (idx, &sid) in candidate_stars.iter().enumerate() {
+                let cand_pos = stars[sid as usize].pos;
+                let mut min_d2 = f64::MAX;
+                for &pid in &picked_star_ids {
+                    let d2 = cand_pos.dist_sq(stars[pid as usize].pos);
+                    if d2 < min_d2 {
+                        min_d2 = d2;
+                    }
+                }
+                if min_d2 > best_min_d2 {
+                    best_min_d2 = min_d2;
+                    best_idx = idx;
+                }
+            }
+            picked_star_ids.push(candidate_stars.swap_remove(best_idx));
+        }
+    }
+
+    let mut used_hosts: Vec<ProjectHost> = Vec::with_capacity(gate_cipher_target + 8);
+    let mut gate_cipher_stars: Vec<u16> = Vec::with_capacity(gate_cipher_target);
+
+    for sid in picked_star_ids {
+        let star = &stars[sid as usize];
+        let p_start = star.planet_start as usize;
+        let p_end = p_start + star.planet_count as usize;
+        let sys_planets = &planets[p_start..p_end];
+        let host = if Some(sid) == convergence_star {
+            ProjectHost::Planet { planet_id: star.planet_start }
+        } else if !sys_planets.is_empty() && rng.chance(0.55) {
+            let planet = &sys_planets[rng.range_usize(sys_planets.len())];
+            ProjectHost::Planet {
+                planet_id: planet.id,
+            }
+        } else {
+            ProjectHost::Star { star_id: star.id }
+        };
+        used_hosts.push(host);
+        gate_cipher_stars.push(star.id);
+        projects.push(SpecialProject {
+            id: next_id,
+            kind: SpecialProjectKind::GateCipher,
+            host,
+            completed: false,
+            progress_by_ship: vec![0.0; civ_count],
+        });
+        next_id += 1;
+    }
+
+    // Fallback on sparse galaxies with many civs: place remaining Gate Ciphers on unused planets
+    // or stars (still avoiding duplicate hosts).
+    if projects.len() < gate_cipher_target {
+        let mut fallback_hosts: Vec<(ProjectHost, Vec2)> = Vec::new();
+        for planet in planets {
+            let host = ProjectHost::Planet {
+                planet_id: planet.id,
+            };
+            if !used_hosts.contains(&host) {
+                let s = &stars[planet.star_id as usize];
+                fallback_hosts.push((host, s.pos));
+            }
+        }
+        for star in stars {
+            let host = ProjectHost::Star { star_id: star.id };
+            if !used_hosts.contains(&host) {
+                fallback_hosts.push((host, star.pos));
+            }
+        }
+        while projects.len() < gate_cipher_target && !fallback_hosts.is_empty() {
+            let pick = rng.range_usize(fallback_hosts.len());
+            let (host, _) = fallback_hosts.swap_remove(pick);
+            used_hosts.push(host);
+            projects.push(SpecialProject {
+                id: next_id,
+                kind: SpecialProjectKind::GateCipher,
+                host,
+                completed: false,
+                progress_by_ship: vec![0.0; civ_count],
+            });
+            next_id += 1;
+        }
+    }
+
+    // 2. Attach regular anomalies / precursor artifacts to remaining non-starter stars and planets.
+    let mut regular_count = 0usize;
     for star in stars {
-        if spawn_star_ids.contains(&star.id) {
+        if spawn_star_ids.contains(&star.id) || gate_cipher_stars.contains(&star.id) {
             continue;
         }
         // ~34% of non-starter systems host an ancient anomaly or precursor artifact.
@@ -957,7 +1062,12 @@ fn generate_special_projects(
                     _ => SpecialProjectKind::AncientDataVault,
                 },
             };
-            (ProjectHost::Planet { planet_id: planet.id }, kind)
+            (
+                ProjectHost::Planet {
+                    planet_id: planet.id,
+                },
+                kind,
+            )
         } else {
             let kind = if star.is_pulsar {
                 SpecialProjectKind::SolarAnomaly
@@ -971,6 +1081,10 @@ fn generate_special_projects(
             (ProjectHost::Star { star_id: star.id }, kind)
         };
 
+        if used_hosts.contains(&host) {
+            continue;
+        }
+        used_hosts.push(host);
         projects.push(SpecialProject {
             id: next_id,
             kind,
@@ -979,10 +1093,11 @@ fn generate_special_projects(
             progress_by_ship: vec![0.0; civ_count],
         });
         next_id += 1;
+        regular_count += 1;
     }
 
-    // Guarantee at least 2 special projects on sparse/small galaxies when non-starter stars exist.
-    if projects.len() < 2 {
+    // Guarantee at least 2 regular special projects on sparse/small galaxies when non-starter stars exist.
+    if regular_count < 2 {
         for star in stars {
             if spawn_star_ids.contains(&star.id) {
                 continue;
@@ -994,6 +1109,11 @@ fn generate_special_projects(
             if already {
                 continue;
             }
+            let host = ProjectHost::Star { star_id: star.id };
+            if used_hosts.contains(&host) {
+                continue;
+            }
+            used_hosts.push(host);
             projects.push(SpecialProject {
                 id: next_id,
                 kind: if next_id % 2 == 1 {
@@ -1001,12 +1121,13 @@ fn generate_special_projects(
                 } else {
                     SpecialProjectKind::PrecursorRelic
                 },
-                host: ProjectHost::Star { star_id: star.id },
+                host,
                 completed: false,
                 progress_by_ship: vec![0.0; civ_count],
             });
             next_id += 1;
-            if projects.len() >= 2 {
+            regular_count += 1;
+            if regular_count >= 2 {
                 break;
             }
         }
@@ -1543,7 +1664,7 @@ impl Galaxy {
         let pulsar_count = cfg.pulsar_count.min(MAX_PULSAR_COUNT);
         let gate_count = cfg.gate_count.clamp(MIN_GATE_COUNT, MAX_GATE_COUNT);
         let wall_close_speed = cfg.wall_close_speed.clamp(0.0, MAX_WALL_CLOSE_SPEED);
-        let wall_min_half = (map_half_size * (WALL_MIN_HALF / MAP_HALF_SIZE)).clamp(480.0, 2200.0);
+        let wall_min_half = (map_half_size * (WALL_MIN_HALF / MAP_HALF_SIZE)).clamp(650.0, 3000.0);
 
         let mut rng = Rng::new(seed);
         let structure = GalacticStructure::choose(&mut rng);
@@ -1551,20 +1672,35 @@ impl Galaxy {
         let mut planets = Vec::with_capacity((civ_count + 24) * 3);
         let mut spawn_star_ids = Vec::with_capacity(civ_count);
 
-        // 1. Place Warp Gates scattered around the central arena.
+        // 1. Place Warp Gates scattered around the central convergence arena.
         let mut gates = Vec::with_capacity(gate_count);
         let gate_base_angle = rng.range_f64(0.0, TAU);
-        let gate_min_r = (map_half_size * (820.0 / MAP_HALF_SIZE)).max(380.0);
-        let gate_max_r = (map_half_size * (1480.0 / MAP_HALF_SIZE)).max(gate_min_r + 180.0);
+        let gate_angle_step = TAU / gate_count as f64;
+        let gate_angle_jitter = (gate_angle_step * 0.25).min(0.24);
+        let mut gate_min_r = (wall_min_half * 0.35).max(260.0);
+        let gate_max_r = (wall_min_half * 1.12).max(gate_min_r + 180.0);
+        if gate_count > 1 {
+            let sep_r = (GATE_DOCK_RADIUS * 1.1) / sin(gate_angle_step * 0.5).max(1e-6);
+            gate_min_r = gate_min_r.max(sep_r.min(gate_max_r - 120.0));
+        }
         for i in 0..gate_count {
             let angle = gate_base_angle
-                + (i as f64) * (TAU / gate_count as f64)
-                + rng.range_f64(-0.24, 0.24);
+                + (i as f64) * gate_angle_step
+                + rng.range_f64(-gate_angle_jitter, gate_angle_jitter);
             let dist = rng.range_f64(gate_min_r, gate_max_r);
+            let mut pos = Vec2::from_angle(angle) * dist;
+            // Keep one extraction target in bounds, even on a single-gate map.
+            if i == 0 && wall_close_speed > 0.0 {
+                let limit = wall_min_half - GATE_DOCK_RADIUS;
+                let extent = pos.x.abs().max(pos.y.abs());
+                if extent > limit {
+                    pos = pos * (limit / extent);
+                }
+            }
             gates.push(WarpGate {
                 id: i as u8,
                 name: GATE_NAMES[i % GATE_NAMES.len()].to_string(),
-                pos: Vec2::from_angle(angle) * dist,
+                pos,
                 status: GateStatus::Dormant,
             });
         }
@@ -1669,6 +1805,36 @@ impl Galaxy {
             );
         }
 
+        // Give one non-spawn system the same guaranteed food and ore as a starter.
+        // Leave room for the innermost planet's full orbit and the cipher approach.
+        // Count it against the ordinary star budget, not as an extra spawn.
+        let convergence_star = (wall_close_speed > 0.0).then(|| {
+            let radius = (wall_min_half * 0.5).min(wall_min_half - 520.0);
+            let mut pos = Vec2::ZERO;
+            let mut best_clearance = 0.0;
+            for i in 0..12 {
+                let candidate = Vec2::from_angle(gate_base_angle + TAU * i as f64 / 12.0) * radius;
+                let clearance = gates.iter()
+                    .map(|g| g.pos.dist_sq(candidate))
+                    .fold(f64::INFINITY, f64::min);
+                if clearance > best_clearance {
+                    pos = candidate;
+                    best_clearance = clearance;
+                }
+            }
+            push_star_system(
+                &mut stars,
+                &mut planets,
+                &mut name_idx,
+                pos,
+                false,
+                SystemArchetype::Starter,
+                0,
+                planet_rarity,
+                &mut rng,
+            )
+        });
+
         // 4. Fill remaining galaxy with generally lower-density, non-uniform structured stars.
         let area_scale = (map_half_size / MAP_HALF_SIZE).powi(2);
         let extra_stars = (8.5 * area_scale.powf(0.82) * star_density)
@@ -1711,8 +1877,9 @@ impl Galaxy {
         let dust_clouds = generate_dust_clouds(structure, map_half_size, &stars, &gates, &mut rng);
 
         // 6. Attach ancient anomalies / special projects to non-starter stars and planets.
-        let special_projects =
-            generate_special_projects(&stars, &planets, &spawn_star_ids, civ_count, &mut rng);
+        let special_projects = generate_special_projects(
+            &stars, &planets, &spawn_star_ids, convergence_star, civ_count, &mut rng,
+        );
 
         // 7. Place paired wormholes with radial center-distance contrast and high pairwise star shortcut impact.
         let wormholes = generate_wormholes(map_half_size, &stars, &gates, &mut rng);
@@ -1734,6 +1901,19 @@ impl Galaxy {
             spawn_star_ids,
             star_grid,
         }
+    }
+
+    pub(crate) fn spent_convergence_cipher(&mut self) -> Option<&mut SpecialProject> {
+        if self.walls.max_x > self.wall_min_half {
+            return None;
+        }
+        // generate_special_projects seeds its dispersion with the convergence
+        // system, so the first project is the one reserved for the final arena.
+        let cipher = self.special_projects.first_mut()?;
+        (cipher.kind == SpecialProjectKind::GateCipher
+            && cipher.completed
+            && self.gates.iter().all(|g| g.status == GateStatus::Dormant))
+            .then_some(cipher)
     }
 
     #[inline]
@@ -2154,5 +2334,68 @@ mod tests {
         let expected = 100.0 + WORMHOLE_DETOUR_OVERHEAD + 100.0 + WORMHOLE_DETOUR_OVERHEAD + 100.0;
         assert!((dist[1] - expected).abs() < 1e-6, "got {} expected {}", dist[1], expected);
         assert!((dist[2] - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn scarce_maps_keep_a_habitable_cipher_orbit_and_gate_inside_the_final_walls() {
+        for seed in [613817, 456789, 202501] {
+            let g = Galaxy::generate(seed, 16, GalaxyConfig {
+                map_half_size: 13200.0,
+                star_density: 1.35,
+                planet_rarity: 2.0,
+                wall_close_speed: 30.0,
+                ..GalaxyConfig::default()
+            });
+            let mut walls = g.walls;
+            walls.step(500.0, 500.0, g.wall_min_half);
+            assert!(g.gates.iter().any(|gate| walls.distance_to_nearest(gate.pos) >= GATE_EXTRACT_RADIUS));
+            assert!(g.special_projects.iter().any(|sp| {
+                let ProjectHost::Planet { planet_id } = sp.host else { return false };
+                let p = &g.planets[planet_id as usize];
+                sp.kind == SpecialProjectKind::GateCipher
+                    && p.kind == PlanetKind::Habitable
+                    && !g.spawn_star_ids.contains(&p.star_id)
+                    && walls.distance_to_nearest(g.stars[p.star_id as usize].pos)
+                        >= p.orbit_range + p.extract_distance()
+            }), "no safe resupply and cipher for seed {seed}");
+        }
+    }
+
+    #[test]
+    fn wall_convergence_contains_a_warp_gate_across_map_sizes() {
+        let cases = [
+            (MIN_MAP_HALF_SIZE, 1),
+            (MAP_HALF_SIZE, 1),
+            (12_000.0, 1),
+            (MAX_MAP_HALF_SIZE, 1),
+            (MAP_HALF_SIZE, 4),
+            (MIN_MAP_HALF_SIZE, MAX_GATE_COUNT),
+        ];
+
+        for (map_half_size, gate_count) in cases {
+            for s in 0..200 {
+                let seed = 42_000 + (s as u64) * 6367 + gate_count as u64;
+                let g = Galaxy::generate(
+                    seed,
+                    4,
+                    GalaxyConfig {
+                        map_half_size,
+                        gate_count,
+                        ..GalaxyConfig::default()
+                    },
+                );
+                let mut converged = g.walls;
+                converged.step(WALL_GRACE_TIME + 1.0, 100_000.0, g.wall_min_half);
+                assert!((converged.max_x - g.wall_min_half).abs() < 1e-6);
+                assert!((converged.min_x + g.wall_min_half).abs() < 1e-6);
+
+                assert!(
+                    g.gates.iter().any(|gate| {
+                        converged.distance_to_nearest(gate.pos) >= GATE_DOCK_RADIUS - 1e-6
+                    }),
+                    "no safe docking area: seed={seed} size={map_half_size} gates={gate_count}"
+                );
+            }
+        }
     }
 }

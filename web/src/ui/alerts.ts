@@ -15,6 +15,7 @@ export type AlertAction =
   | { readonly kind: 'open-resources'; readonly focus: ResourceFocus }
   | { readonly kind: 'inspect-gate'; readonly gateId: number }
   | { readonly kind: 'focus-contact'; readonly shipId: number }
+  | { readonly kind: 'focus-entity'; readonly entityId: number }
   | { readonly kind: 'open-nav-center' }
   | { readonly kind: 'open-special-project-reward'; readonly event: SpecialProjectCompletedEvent };
 
@@ -45,6 +46,7 @@ function hasTech(mask: number, tech: TechId, catalog: StaticCatalog): boolean {
 }
 
 function canResearchTech(mask: number, spec: TechSpec, catalog: StaticCatalog): boolean {
+  if (!spec.researchable) return false;
   if (hasTech(mask, spec.id, catalog)) return false;
   if (spec.prereq_a && !hasTech(mask, spec.prereq_a, catalog)) return false;
   if (spec.prereq_b && !hasTech(mask, spec.prereq_b, catalog)) return false;
@@ -73,6 +75,9 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
   }
   if (recentAttack) {
     const attacker = view.contacts.find((c) => c.name === recentAttack.attacker_name);
+    const attackerEntity = !attacker
+      ? (view.entities ?? []).find((e) => e.name === recentAttack.attacker_name)
+      : undefined;
     alerts.push({
       id: `under-attack-${recentAttack.time}`,
       tone: 'danger',
@@ -84,7 +89,9 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       desc: t('alert.under_attack_desc', { attacker: recentAttack.attacker_name }),
       action: attacker
         ? { kind: 'focus-contact', shipId: attacker.id }
-        : { kind: 'open-window', windowId: 'combat' },
+        : attackerEntity
+          ? { kind: 'focus-entity', entityId: attackerEntity.id }
+          : { kind: 'open-window', windowId: 'combat' },
       urgent: true,
     });
   }
@@ -249,9 +256,11 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
     });
   }
 
-  // 9. Hostile contacts on sensors — separate imminent nearby threats (<1800km) from distant pulsar detections
-  if (view.contacts.length > 0 && !recentAttack) {
-    let closest = view.contacts[0]!;
+  // 9. Hostile contacts & non-civ entities on sensors — separate imminent nearby threats (<1800km) from distant pulsar detections
+  const entities = view.entities ?? [];
+  if ((view.contacts.length > 0 || entities.length > 0) && !recentAttack) {
+    let closestName = '';
+    let closestAction: AlertAction = { kind: 'open-window', windowId: 'combat' };
     let closestDist = Infinity;
     let nearbyCount = 0;
     for (const c of view.contacts) {
@@ -259,7 +268,17 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       if (d < 1800) nearbyCount += 1;
       if (d < closestDist) {
         closestDist = d;
-        closest = c;
+        closestName = c.name;
+        closestAction = { kind: 'focus-contact', shipId: c.id };
+      }
+    }
+    for (const e of entities) {
+      const d = Math.hypot(e.pos.x - s.pos.x, e.pos.y - s.pos.y);
+      if (d < 1800) nearbyCount += 1;
+      if (d < closestDist) {
+        closestDist = d;
+        closestName = e.name;
+        closestAction = { kind: 'focus-entity', entityId: e.id };
       }
     }
     if (nearbyCount > 0) {
@@ -271,13 +290,13 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
         badge: String(nearbyCount),
         title: t('alert.contact_nearby_title'),
         desc: t('alert.contact_nearby_desc', {
-          name: closest.name,
+          name: closestName,
           dist: Math.round(closestDist),
         }),
-        action: { kind: 'focus-contact', shipId: closest.id },
+        action: closestAction,
         urgent: closestDist < 1100,
       });
-    } else {
+    } else if (view.contacts.length > 0) {
       alerts.push({
         id: 'hostile-contacts-far',
         tone: 'info',
@@ -286,7 +305,7 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
         badge: String(view.contacts.length),
         title: t('alert.contact_distant_title'),
         desc: t('alert.contact_distant_desc', { count: view.contacts.length }),
-        action: { kind: 'focus-contact', shipId: closest.id },
+        action: closestAction,
         urgent: false,
       });
     }
@@ -391,11 +410,12 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
       if (r.kind === 'research_progress') return `{research}+${Math.round(r.amount)}`;
       return formatSpecialReward(r);
     })();
+    const isGateCipher = recentSp.project_kind === 'gate_cipher';
     alerts.push({
       id: `sp-done-${recentSp.project_kind}-${Math.floor(recentSp.time)}`,
-      tone: 'pulsar',
-      icon: 'flask-2',
-      iconColor: '#c084fc',
+      tone: isGateCipher ? 'info' : 'pulsar',
+      icon: isGateCipher ? 'aperture' : 'flask-2',
+      iconColor: isGateCipher ? '#38e8ff' : '#c084fc',
       badge: null,
       title: t('alert.sp_done_title'),
       desc: `${tSpecialProject(recentSp.project_kind)} · ${rewardSummary}`,

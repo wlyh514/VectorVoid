@@ -5,10 +5,11 @@ use vv_core::{
         SpecialProjectSpec, SpecialRewardKind, TechCategory, TechSpec, WeaponStats,
     },
     combat::{CombatTracer, ProjectileKind},
+    npc::NonCivKind,
     protocol::{
         CivSummary, CivTraceView, ContactShipView, DebrisView, FogStampView, MineView,
-        MiniBlackholeView, OwnShipView, PlanetView, SpecialProjectView, StarView, TracePointView,
-        TraceSegmentView, ViewHistory, WarpGateView, WormholeView,
+        MiniBlackholeView, NonCivEntityView, OwnShipView, PlanetView, SpecialProjectView, StarView,
+        TracePointView, TraceSegmentView, ViewHistory, WarpGateView, WormholeView,
     },
     ship::{EconomyRates, ResourceFlows},
     world::{DustCloud, DustLobe, ProjectHost},
@@ -70,8 +71,9 @@ wire_enum!(ProjectileKind { Artillery, DroneBeam, MineBlast, TeleportBlink });
 wire_enum!(NavMode { Manual, Autopilot, Orbiting, Following });
 wire_enum!(SpecialProjectQueue { Research, Manufacture });
 wire_enum!(SpecialProjectKind {
-    AncientDataVault, PrecursorRelic, SolarAnomaly, DerelictShipyard, BioSanctuary,
+    AncientDataVault, PrecursorRelic, SolarAnomaly, DerelictShipyard, BioSanctuary, GateCipher,
 });
+wire_enum!(NonCivKind { GateGuardian });
 
 impl From<PlayerView> for wire::PlayerView {
     fn from(v: PlayerView) -> Self {
@@ -88,6 +90,7 @@ impl From<PlayerView> for wire::PlayerView {
             planets: v.planets.into_iter().map(Into::into).collect(),
             gates: v.gates.into_iter().map(Into::into).collect(),
             contacts: v.contacts.into_iter().map(Into::into).collect(),
+            entities: v.entities.into_iter().map(Into::into).collect(),
             mines: v.mines.into_iter().map(Into::into).collect(),
             tracers: v.tracers.into_iter().map(Into::into).collect(),
             debris: v.debris.into_iter().map(Into::into).collect(),
@@ -232,6 +235,7 @@ impl From<OwnShipView> for wire::OwnShipView {
             route: v.route.into_iter().map(Into::into).collect(),
             orbit_captured: v.orbit_captured,
             target_ship: v.target_ship.map(Into::into),
+            target_entity: v.target_entity,
             auto_engage: v.auto_engage,
             drone_jamming: v.drone_jamming,
             sensor_range_lv2: v.sensor_range_lv2,
@@ -432,6 +436,26 @@ impl From<ContactShipView> for wire::ContactShipView {
             max_hp: v.max_hp,
             drone_jamming: v.drone_jamming,
             exposed_by_pulsar: v.exposed_by_pulsar,
+        }
+    }
+}
+
+impl From<NonCivEntityView> for wire::NonCivEntityView {
+    fn from(v: NonCivEntityView) -> Self {
+        Self {
+            id: v.id,
+            kind: wire::NonCivKind::from(v.kind) as i32,
+            name: v.name,
+            color: v.color,
+            pos: Some(v.pos.into()),
+            vel: Some(v.vel.into()),
+            heading: v.heading,
+            engine_power: v.engine_power,
+            hp: v.hp,
+            max_hp: v.max_hp,
+            drone_jamming: v.drone_jamming,
+            exposed_by_pulsar: v.exposed_by_pulsar,
+            anchor_gate_id: v.anchor_gate_id.map(Into::into),
         }
     }
 }
@@ -752,6 +776,7 @@ impl From<TechSpec> for wire::TechSpec {
             unlocks_gate_activation: v.unlocks_gate_activation,
             unlocks_blueprint: v.unlocks_blueprint.map(|id| wire::BlueprintId::from(id) as i32),
             unlocks_wormhole_travel: v.unlocks_wormhole_travel,
+            researchable: v.researchable,
         }
     }
 }
@@ -854,6 +879,9 @@ impl TryFrom<wire::Command> for Command {
             },
             Action::SetTargetShip(v) => Self::SetTargetShip {
                 target_id: v.target_id.map(|id| narrow(id, "target_id")).transpose()?,
+            },
+            Action::SetTargetEntity(v) => Self::SetTargetEntity {
+                target_id: v.target_id,
             },
             Action::SetAutoEngage(v) => Self::SetAutoEngage { enabled: v.enabled },
             Action::DeployMine(v) => Self::DeployMine { dir_x: finite(v.dir_x, "dir_x")?, dir_y: finite(v.dir_y, "dir_y")? },

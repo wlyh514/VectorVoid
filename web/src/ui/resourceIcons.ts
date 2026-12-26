@@ -1,7 +1,7 @@
 import { t, type MessageKey } from '../i18n/index.ts';
 import { ti, type TablerIconName } from './icons.ts';
 
-export type InlineResourceKey = 'fuel' | 'biomass' | 'mineral' | 'pop' | 'research';
+export type InlineResourceKey = 'fuel' | 'biomass' | 'mineral' | 'pop' | 'research' | 'gate_cipher';
 
 export interface InlineResourceSpec {
   readonly icon: TablerIconName;
@@ -15,6 +15,7 @@ export const INLINE_RESOURCE_META: Record<InlineResourceKey, InlineResourceSpec>
   mineral: { icon: 'diamond', color: '#df9b74', labelKey: 'telemetry.mineral' },
   pop: { icon: 'user', color: '#b38cf7', labelKey: 'telemetry.pop' },
   research: { icon: 'microscope', color: '#4fd1c5', labelKey: 'tab.tech' },
+  gate_cipher: { icon: 'aperture', color: '#38e8ff', labelKey: 'sp.kind.gate_cipher' },
 };
 
 const RESOURCE_KEYS: readonly InlineResourceKey[] = [
@@ -23,6 +24,7 @@ const RESOURCE_KEYS: readonly InlineResourceKey[] = [
   'mineral',
   'pop',
   'research',
+  'gate_cipher',
 ];
 
 function escHtml(text: string): string {

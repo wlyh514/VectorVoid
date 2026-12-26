@@ -98,7 +98,33 @@ const MASK_SIZE = 512;
 const FOG_RESOLUTION_SCALE = 0.5;
 const WORLD_EXTENT_FACTOR = 1.35;
 const MAX_SEGMENT_STEPS = 24;
+const JUMP_DISCONTINUITY_MIN_DIST = 240;
+const JUMP_DISCONTINUITY_KM_PER_TICK = 22;
 const VIS_RAY_COUNT = 144;
+
+function isWormholeJump(
+  fromX: number,
+  fromY: number,
+  toX: number,
+  toY: number,
+  wormholes: readonly WormholeView[],
+): boolean {
+  const direct = Math.hypot(toX - fromX, toY - fromY);
+  if (direct < JUMP_DISCONTINUITY_MIN_DIST || wormholes.length === 0) return false;
+  for (const entry of wormholes) {
+    const directPartner = wormholes[entry.partner_id];
+    const exit =
+      directPartner && directPartner.id === entry.partner_id
+        ? directPartner
+        : wormholes.find((w) => w.id === entry.partner_id);
+    if (!exit) continue;
+    const via =
+      Math.hypot(entry.pos.x - fromX, entry.pos.y - fromY) +
+      Math.hypot(toX - exit.pos.x, toY - exit.pos.y);
+    if (via < direct * 0.5) return true;
+  }
+  return false;
+}
 
 function segmentCircleInterval(
   ox: number,
@@ -363,6 +389,9 @@ export class FogMemory {
   private lastStampX = 0;
   private lastStampY = 0;
   private lastStampRadius = 0;
+  private hasPrevShip = false;
+  private prevShipX = 0;
+  private prevShipY = 0;
 
   getWorldExtent(): number {
     return this.worldExtent;
@@ -382,6 +411,9 @@ export class FogMemory {
     this.lastStampX = 0;
     this.lastStampY = 0;
     this.lastStampRadius = 0;
+    this.hasPrevShip = false;
+    this.prevShipX = 0;
+    this.prevShipY = 0;
   }
 
   private markGridCircle(
@@ -513,6 +545,9 @@ export class FogMemory {
         this.lastStampRadius = lv1;
       }
     }
+    this.hasPrevShip = ship.alive;
+    this.prevShipX = ship.pos.x;
+    this.prevShipY = ship.pos.y;
     this.stampSurveyedSystems(view, out);
     return { reset: true, stamps: out };
   }
@@ -520,6 +555,7 @@ export class FogMemory {
   sync(view: PlayerView, wormholeVision = false): FogSyncResult {
     const ship = view.self_ship;
     const clouds = view.dust_clouds ?? [];
+    const wormholes = view.wormholes ?? [];
     const layoutKey = computeLayoutFingerprint(view);
     const needsReset =
       !this.initialized ||
@@ -539,6 +575,7 @@ export class FogMemory {
       this.lastLayoutKey = layoutKey;
     }
 
+    const prevTick = this.lastTick;
     this.lastTick = view.tick;
 
     // Stamp only Lv1 flight corridor for the ship itself (space between systems stays uncharted).
@@ -556,7 +593,26 @@ export class FogMemory {
         const moveThresh = Math.max(20, lv1 * 0.04);
         const radiusGrowth = lv1 - this.lastStampRadius;
 
-        if (dist >= moveThresh || radiusGrowth >= 12) {
+        const dtTicks = prevTick >= 0 ? Math.max(1, view.tick - prevTick) : 1;
+        const prevStepDist = this.hasPrevShip
+          ? Math.hypot(ship.pos.x - this.prevShipX, ship.pos.y - this.prevShipY)
+          : dist;
+        const maxContinuousStep = Math.max(
+          JUMP_DISCONTINUITY_MIN_DIST,
+          dtTicks * JUMP_DISCONTINUITY_KM_PER_TICK,
+        );
+        const jumped =
+          prevStepDist > maxContinuousStep ||
+          isWormholeJump(this.lastStampX, this.lastStampY, ship.pos.x, ship.pos.y, wormholes);
+
+        if (jumped) {
+          // Discontinuous transit (wormhole or phase blink): stamp only at the arrival pose
+          // so the straight line across intervening uncharted space is never revealed.
+          this.pushStamp(stamps, ship.pos.x, ship.pos.y, lv1, clouds, DUST_LV1_MULT);
+          this.lastStampX = ship.pos.x;
+          this.lastStampY = ship.pos.y;
+          this.lastStampRadius = lv1;
+        } else if (dist >= moveThresh || radiusGrowth >= 12) {
           const stepDist = Math.max(32, lv1 * 0.16);
           if (dist > stepDist) {
             const steps = Math.min(MAX_SEGMENT_STEPS, Math.ceil(dist / stepDist));
@@ -591,6 +647,10 @@ export class FogMemory {
         }
       }
     }
+
+    this.hasPrevShip = ship.alive;
+    this.prevShipX = ship.pos.x;
+    this.prevShipY = ship.pos.y;
 
     // Stamp each star system revealed by Lv2 vision (up to furthest orbiting planet + grace).
     this.stampSurveyedSystems(view, stamps);

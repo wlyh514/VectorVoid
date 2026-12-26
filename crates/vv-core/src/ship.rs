@@ -1,5 +1,6 @@
 use crate::catalog::{BlueprintId, FacilityKind, ResourcePool, TechId, TECH_COUNT};
 use crate::math::Vec2;
+use crate::npc::NonCivId;
 use serde::{Deserialize, Serialize};
 
 pub type ShipId = u16;
@@ -270,6 +271,9 @@ impl ShipTech {
             return false;
         }
         let spec = id.spec();
+        if !spec.researchable {
+            return false;
+        }
         if let Some(a) = spec.prereq_a {
             if !self.has(a) {
                 return false;
@@ -526,23 +530,57 @@ impl Default for ShipNav {
     }
 }
 
+/// Tagged combat target so a ship can lock either a rival civilization or a non-civ entity, never both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CombatTarget {
+    Ship { id: ShipId },
+    Entity { id: NonCivId },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShipCombat {
-    pub target_ship: Option<ShipId>,
+    pub target: Option<CombatTarget>,
     pub auto_engage: bool,
     pub cooldowns: [f64; FACILITY_SLOTS],
     pub drone_jamming: f64,
 }
 
+impl ShipCombat {
+    #[inline]
+    pub fn target_ship(&self) -> Option<ShipId> {
+        match self.target {
+            Some(CombatTarget::Ship { id }) => Some(id),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn target_entity(&self) -> Option<NonCivId> {
+        match self.target {
+            Some(CombatTarget::Entity { id }) => Some(id),
+            _ => None,
+        }
+    }
+}
+
 impl Default for ShipCombat {
     fn default() -> Self {
         Self {
-            target_ship: None,
+            target: None,
             auto_engage: true,
             cooldowns: [0.0; FACILITY_SLOTS],
             drone_jamming: 0.0,
         }
     }
+}
+
+/// Private observations, indexed by rival. Never consult a rival's orders or target lock.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ContactHistory {
+    pub last_seen_at: f64,
+    pub hit_us_at: Option<f64>,
+    pub guardian_hit: Option<(NonCivId, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -555,9 +593,15 @@ pub struct ShipIntel {
     pub discovered_planets: Vec<bool>,
     /// Last known positions of enemy ships (for FollowShip fallback).
     pub last_seen_ships: Vec<Option<Vec2>>,
+    pub(crate) contacts: Vec<ContactHistory>,
 }
 
 impl ShipIntel {
+    /// Combat runs immediately after the sensor sweep for this tick.
+    pub(crate) fn saw_ship_at(&self, id: usize, time: f64) -> bool {
+        self.last_seen_ships[id].is_some() && self.contacts[id].last_seen_at == time
+    }
+
     pub fn new(star_count: usize, planet_count: usize, ship_count: usize) -> Self {
         Self {
             sensor_range: BASE_SENSOR_RANGE,
@@ -565,6 +609,7 @@ impl ShipIntel {
             discovered_stars: vec![false; star_count],
             discovered_planets: vec![false; planet_count],
             last_seen_ships: vec![None; ship_count],
+            contacts: vec![ContactHistory::default(); ship_count],
         }
     }
 }

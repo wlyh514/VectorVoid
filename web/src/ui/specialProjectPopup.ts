@@ -43,6 +43,7 @@ const PROJECT_ICONS: Record<SpecialProjectKind, TablerIconName> = {
   solar_anomaly: 'sun',
   derelict_shipyard: 'tool',
   bio_sanctuary: 'leaf',
+  gate_cipher: 'aperture',
 };
 
 function esc(text: string): string {
@@ -226,9 +227,14 @@ export function renderSpecialProjectPopupHtml(
 ): string {
   const spec = catalog.special_projects.find((item) => item.id === event.project_kind);
   const queue = spec?.queue ?? 'research';
-  const accent = queue === 'research' ? '#c084fc' : '#f2b66d';
+  const isGateCipher = event.project_kind === 'gate_cipher';
+  const accent = isGateCipher ? '#38e8ff' : queue === 'research' ? '#c084fc' : '#f2b66d';
   const queueIcon: TablerIconName = queue === 'research' ? 'microscope' : 'tool';
-  const queueLabel = queue === 'research' ? t('sp.queue_research') : t('sp.queue_manufacture');
+  const queueLabel = isGateCipher
+    ? t('sp.badge_gate_key')
+    : queue === 'research'
+      ? t('sp.queue_research')
+      : t('sp.queue_manufacture');
   const heroIcon = PROJECT_ICONS[event.project_kind];
   const shortcut = rewardShortcut(event.reward);
   const ackLabel =
@@ -336,7 +342,12 @@ export function createSpecialProjectPopup(
       return;
     }
     const spec = lastCatalog.special_projects.find((item) => item.id === current.project_kind);
-    const accent = spec?.queue === 'manufacture' ? '#f2b66d' : '#c084fc';
+    const accent =
+      current.project_kind === 'gate_cipher'
+        ? '#38e8ff'
+        : spec?.queue === 'manufacture'
+          ? '#f2b66d'
+          : '#c084fc';
     el.style.setProperty('--win-accent', accent);
     el.setAttribute('aria-label', `${t('sp.popup_title')}: ${tSpecialProject(current.project_kind)}`);
     el.innerHTML = renderSpecialProjectPopupHtml(current, lastCatalog, queue.remainingCount);

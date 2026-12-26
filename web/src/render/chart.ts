@@ -34,8 +34,10 @@ import type {
   ChartSelection,
   ContactShipView,
   DustCloud,
+  NonCivEntityView,
   PlanetKind,
   PlayerView,
+  SpecialProjectView,
   StarStyle,
   StaticCatalog,
   Vec2,
@@ -71,6 +73,26 @@ const SPECIAL_PROJECT_ACTIVE_ICON: MapResourceIcon = {
   icon: 'flask-2',
   color: '#5ce0a0',
 };
+const GATE_CIPHER_IDLE_ICON: MapResourceIcon = {
+  icon: 'aperture',
+  color: '#38e8ff',
+};
+const GATE_CIPHER_ACTIVE_ICON: MapResourceIcon = {
+  icon: 'aperture',
+  color: '#5ce0a0',
+};
+
+function specialProjectMapIcon(sp: SpecialProjectView): MapResourceIcon {
+  if (sp.kind === 'gate_cipher') {
+    return sp.active ? GATE_CIPHER_ACTIVE_ICON : GATE_CIPHER_IDLE_ICON;
+  }
+  return sp.active ? SPECIAL_PROJECT_ACTIVE_ICON : SPECIAL_PROJECT_IDLE_ICON;
+}
+
+function specialProjectBorderColor(sp: SpecialProjectView): string {
+  if (sp.active) return '#5ce0a0cc';
+  return sp.kind === 'gate_cipher' ? '#38e8ffdd' : '#f6d57acc';
+}
 const PLANET_RESOURCE_ICONS: Record<PlanetKind, readonly MapResourceIcon[]> = {
   habitable: [{ icon: 'leaf', color: ICON_COLORS.leaf }],
   rocky: [{ icon: 'diamond', color: ICON_COLORS.diamond }],
@@ -402,6 +424,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
   const damageFloats: DamageFloat[] = [];
   const hitSparks: HitSpark[] = [];
   const prevHpByShip = new Map<number, number>();
+  const prevHpByEntity = new Map<number, number>();
   let selfHitFlash = 0;
 
   function spawnImpactFx(wx: number, wy: number, dmg: number, isSelf: boolean): void {
@@ -565,6 +588,12 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     for (const c of view.contacts) {
       if (Math.hypot(pt.x - sx(c.pos.x), pt.y - sy(c.pos.y)) <= hitR) {
         return { kind: 'contact', shipId: c.id };
+      }
+    }
+    // 1b. Non-civ entities (e.g. Gate Guardian drones)
+    for (const e of view.entities ?? []) {
+      if (Math.hypot(pt.x - sx(e.pos.x), pt.y - sy(e.pos.y)) <= hitR) {
+        return { kind: 'entity', entityId: e.id };
       }
     }
     // 2. Debris
@@ -1761,7 +1790,9 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     if (!s.alive || s.extracted) return;
     const hasNearbyThreat =
       s.target_ship !== null ||
-      view.contacts.some((c) => Math.hypot(c.pos.x - s.pos.x, c.pos.y - s.pos.y) < 1650);
+      s.target_entity !== null ||
+      view.contacts.some((c) => Math.hypot(c.pos.x - s.pos.x, c.pos.y - s.pos.y) < 1650) ||
+      (view.entities ?? []).some((e) => Math.hypot(e.pos.x - s.pos.x, e.pos.y - s.pos.y) < 1650);
     if (!forceShow && !hasNearbyThreat) return;
 
     let maxArtillery = 0;
@@ -1862,6 +1893,12 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         drawEdgePointer(c.pos.x, c.pos.y, `${c.name} · ${Math.round(dist)} km`, '#ff7b82');
       }
     }
+    for (const e of view.entities ?? []) {
+      const dist = Math.hypot(e.pos.x - s.pos.x, e.pos.y - s.pos.y);
+      if (dist < 2200) {
+        drawEdgePointer(e.pos.x, e.pos.y, `${e.name} · ${Math.round(dist)} km`, e.color);
+      }
+    }
 
     // 3. Own ship when user panned far away
     if (s.alive && !s.extracted && !followShip) {
@@ -1905,6 +1942,14 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         hx = sx(c.pos.x);
         hy = sy(c.pos.y);
         hr = 21;
+        found = true;
+      }
+    } else if (hover.kind === 'entity') {
+      const e = (view.entities ?? []).find((item) => item.id === hover.entityId);
+      if (e) {
+        hx = sx(e.pos.x);
+        hy = sy(e.pos.y);
+        hr = 23;
         found = true;
       }
     } else if (hover.kind === 'debris') {
@@ -2307,6 +2352,11 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       if (!c) return null;
       return { x: sx(c.pos.x), y: sy(c.pos.y), radius: 22 };
     }
+    if (selection.kind === 'entity') {
+      const e = (view.entities ?? []).find((en) => en.id === selection.entityId);
+      if (!e) return null;
+      return { x: sx(e.pos.x), y: sy(e.pos.y), radius: 24 };
+    }
     if (selection.kind === 'debris') {
       const d = view.debris.find((db) => db.id === selection.debrisId);
       if (!d) return null;
@@ -2318,6 +2368,101 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       return { x: sx(w.pos.x), y: sy(w.pos.y), radius: Math.max(14, w.radius * zoom) };
     }
     return null;
+  }
+
+  function paintNonCivEntity(
+    e: NonCivEntityView,
+    isTargeted: boolean,
+    isSelected: boolean,
+  ): void {
+    const x = sx(e.pos.x);
+    const y = sy(e.pos.y);
+    if (x < -60 || x > width + 60 || y < -60 || y > height + 60) return;
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(e.heading);
+
+    // Subtle hostile drone aura
+    const pulse = 0.24 + 0.12 * Math.sin(exhaustTime * 4.5 + e.id);
+    ctx.strokeStyle = `rgba(255, 94, 108, ${pulse.toFixed(2)})`;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 17, 0, TAU);
+    ctx.stroke();
+
+    // Twin engine glow
+    if (e.engine_power > 0.05) {
+      const flame = 6 + e.engine_power * 9;
+      ctx.fillStyle = 'rgba(255, 134, 92, 0.78)';
+      ctx.beginPath();
+      ctx.moveTo(-9, -4.5);
+      ctx.lineTo(-9 - flame, -3.5);
+      ctx.lineTo(-9, -2);
+      ctx.moveTo(-9, 2);
+      ctx.lineTo(-9 - flame, 3.5);
+      ctx.lineTo(-9, 4.5);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Armored sentinel drone hull: angular twin-blade silhouette distinct from civ ships.
+    ctx.fillStyle = '#1b111a';
+    ctx.strokeStyle = e.color;
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(14, 0);
+    ctx.lineTo(5, -6);
+    ctx.lineTo(8, -12);
+    ctx.lineTo(-6, -11);
+    ctx.lineTo(-10, -5);
+    ctx.lineTo(-7, 0);
+    ctx.lineTo(-10, 5);
+    ctx.lineTo(-6, 11);
+    ctx.lineTo(8, 12);
+    ctx.lineTo(5, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Glowing crimson core
+    ctx.fillStyle = '#ff8a75';
+    ctx.beginPath();
+    ctx.arc(1.5, 0, 3.2, 0, TAU);
+    ctx.fill();
+    ctx.restore();
+
+    if (isTargeted || isSelected) {
+      ctx.save();
+      ctx.strokeStyle = isTargeted ? '#ff5e6c' : '#ffcc9c';
+      ctx.lineWidth = 1.6;
+      ctx.translate(x, y);
+      // Diamond target lock reticle to distinguish autonomous hostiles from civ ships
+      ctx.beginPath();
+      ctx.moveTo(0, -25);
+      ctx.lineTo(25, 0);
+      ctx.lineTo(0, 25);
+      ctx.lineTo(-25, 0);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Hull bar + name
+    ctx.save();
+    const hpFrac = Math.max(0, Math.min(1, e.hp / Math.max(1, e.max_hp)));
+    const bw = 40;
+    ctx.fillStyle = '#091322cc';
+    ctx.fillRect(x - bw / 2, y + 17, bw, 4);
+    ctx.fillStyle = hpFrac > 0.45 ? e.color : '#ffb469';
+    ctx.fillRect(x - bw / 2, y + 17, bw * hpFrac, 4);
+
+    if (zoom >= 0.16 || isSelected || isTargeted) {
+      ctx.font = '600 10.5px "Space Grotesk", sans-serif';
+      ctx.textAlign = 'center';
+      fillTextShadowed(e.name, x, y - 17, e.color, '#060c18');
+    }
+    ctx.restore();
   }
 
   function paintContact(c: ContactShipView, isTargeted: boolean, isSelected: boolean): void {
@@ -2369,6 +2514,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       damageFloats.length = 0;
       hitSparks.length = 0;
       prevHpByShip.clear();
+      prevHpByEntity.clear();
       selfHitFlash = 0;
       lastShipId = ship.id;
     }
@@ -2386,6 +2532,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         spawnImpactFx(c.pos.x, c.pos.y, prevC - c.hp, false);
       }
       prevHpByShip.set(c.id, c.hp);
+    }
+    for (const e of view.entities ?? []) {
+      const prevE = prevHpByEntity.get(e.id);
+      if (prevE !== undefined && prevE - e.hp >= 1.0) {
+        spawnImpactFx(e.pos.x, e.pos.y, prevE - e.hp, false);
+      }
+      prevHpByEntity.set(e.id, e.hp);
     }
     for (let i = damageFloats.length - 1; i >= 0; i -= 1) {
       const df = damageFloats[i]!;
@@ -2502,10 +2655,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
           (sp) => sp.host.kind === 'star' && sp.host.star_id === star.id,
         );
         const starIcons = starSp
-          ? [
-              ...baseStarIcons,
-              starSp.active ? SPECIAL_PROJECT_ACTIVE_ICON : SPECIAL_PROJECT_IDLE_ICON,
-            ]
+          ? [...baseStarIcons, specialProjectMapIcon(starSp)]
           : baseStarIcons;
         const starIconSize = zoom <= PLANET_ICON_ZOOM_THRESHOLD ? 10.5 : 12;
         const starBadgeH = resourceBadgeSize(starIcons.length, starIconSize).h;
@@ -2514,9 +2664,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
           iconSize: starIconSize,
           alpha: state === 'fov' ? 1 : 0.85,
           borderColor: starSp
-            ? starSp.active
-              ? '#5ce0a0cc'
-              : '#f6d57acc'
+            ? specialProjectBorderColor(starSp)
             : star.is_pulsar
               ? '#b38cf7aa'
               : `${ICON_COLORS.flame}99`,
@@ -2550,12 +2698,9 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       );
       const basePlanetIcons = PLANET_RESOURCE_ICONS[p.kind];
       const planetIcons = planetSp
-        ? [
-            ...basePlanetIcons,
-            planetSp.active ? SPECIAL_PROJECT_ACTIVE_ICON : SPECIAL_PROJECT_IDLE_ICON,
-          ]
+        ? [...basePlanetIcons, specialProjectMapIcon(planetSp)]
         : basePlanetIcons;
-      const spBorder = planetSp ? (planetSp.active ? '#5ce0a0cc' : '#f6d57acc') : undefined;
+      const spBorder = planetSp ? specialProjectBorderColor(planetSp) : undefined;
       const badgeAlpha = p.currently_visible ? 1 : 0.88;
 
       // Faint orbit ring around parent star
@@ -2715,12 +2860,19 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     paintCombatObjects(view, selection);
     paintAbilityTargeting(view, opts.abilityTarget);
 
-    // 8. Visible enemy contacts
+    // 8. Visible enemy contacts & non-civ entities
     for (const c of view.contacts) {
       paintContact(
         c,
         ship.target_ship === c.id,
         selection.kind === 'contact' && selection.shipId === c.id,
+      );
+    }
+    for (const e of view.entities ?? []) {
+      paintNonCivEntity(
+        e,
+        ship.target_entity === e.id,
+        selection.kind === 'entity' && selection.entityId === e.id,
       );
     }
 
