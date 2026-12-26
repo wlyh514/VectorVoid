@@ -575,6 +575,14 @@ impl Default for ShipCombat {
     }
 }
 
+/// Private observations, indexed by rival. Never consult a rival's orders or target lock.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ContactHistory {
+    pub last_seen_at: f64,
+    pub hit_us_at: Option<f64>,
+    pub guardian_hit: Option<(NonCivId, f64)>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ShipIntel {
     pub sensor_range: f64,
@@ -585,9 +593,15 @@ pub struct ShipIntel {
     pub discovered_planets: Vec<bool>,
     /// Last known positions of enemy ships (for FollowShip fallback).
     pub last_seen_ships: Vec<Option<Vec2>>,
+    pub(crate) contacts: Vec<ContactHistory>,
 }
 
 impl ShipIntel {
+    /// Combat runs immediately after the sensor sweep for this tick.
+    pub(crate) fn saw_ship_at(&self, id: usize, time: f64) -> bool {
+        self.last_seen_ships[id].is_some() && self.contacts[id].last_seen_at == time
+    }
+
     pub fn new(star_count: usize, planet_count: usize, ship_count: usize) -> Self {
         Self {
             sensor_range: BASE_SENSOR_RANGE,
@@ -595,6 +609,7 @@ impl ShipIntel {
             discovered_stars: vec![false; star_count],
             discovered_planets: vec![false; planet_count],
             last_seen_ships: vec![None; ship_count],
+            contacts: vec![ContactHistory::default(); ship_count],
         }
     }
 }

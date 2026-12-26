@@ -1815,6 +1815,7 @@ impl GameWorld {
             // Track Lv1-visible enemy ship positions (respecting cosmic dust, wormhole vision, + pulsar exposure).
             if self.intels[i].last_seen_ships.len() < ship_count {
                 self.intels[i].last_seen_ships.resize(ship_count, None);
+                self.intels[i].contacts.resize(ship_count, Default::default());
             }
             for j in 0..ship_count {
                 if i == j {
@@ -1829,6 +1830,7 @@ impl GameWorld {
                     || self.galaxy.is_pulsar_exposed(other_pos)
                 {
                     self.intels[i].last_seen_ships[j] = Some(other_pos);
+                    self.intels[i].contacts[j].last_seen_at = self.time;
                 }
             }
         }
@@ -2050,8 +2052,14 @@ impl GameWorld {
                 });
 
                 if hit {
+                    // A hit tracer identifies both endpoints. Remember it only for
+                    // observers who can also identify the shooter and its victim.
                     match target {
                         CombatTarget::Ship { id: tid } => {
+                            let t = tid as usize;
+                            if self.intels[t].saw_ship_at(i, self.time) {
+                                self.intels[t].contacts[i].hit_us_at = Some(self.time);
+                            }
                             pending_ship_damage.push((
                                 self.metas[i].name.clone(),
                                 tid,
@@ -2060,6 +2068,19 @@ impl GameWorld {
                             ));
                         }
                         CombatTarget::Entity { id: eid } => {
+                            for (j, observer) in self.physics.iter().enumerate() {
+                                if i == j || !observer.alive || observer.extracted {
+                                    continue;
+                                }
+                                let intel = &mut self.intels[j];
+                                if intel.saw_ship_at(i, self.time) && (
+                                    self.galaxy.can_see_lv1_ex(
+                                        observer.pos, t_pos, intel.sensor_range, self.techs[j].has_wormhole_vision(),
+                                    ) || self.galaxy.is_pulsar_exposed(t_pos)
+                                ) {
+                                    intel.contacts[i].guardian_hit = Some((eid, self.time));
+                                }
+                            }
                             pending_entity_damage.push((i as ShipId, eid, w.damage));
                         }
                     }
@@ -4302,6 +4323,189 @@ mod tests {
         // while Lv2 penetrates deeper (0.4x attenuation).
         assert!(!w.galaxy.can_see_lv1(Vec2::ZERO, Vec2::new(900.0, 0.0), lv1));
         assert!(w.galaxy.can_see_lv2(Vec2::ZERO, Vec2::new(900.0, 0.0), lv2));
+    }
+
+    fn gate_encounter() -> GameWorld {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 2,
+            gate_count: 1,
+            pulsar_count: 0,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        w.galaxy.stars.clear();
+        w.galaxy.planets.clear();
+        w.galaxy.special_projects.clear();
+        w.galaxy.star_grid = crate::world::StarSpatialGrid::build(&[], w.galaxy.map_half_size);
+        w.galaxy.wormholes.clear();
+        w.galaxy.dust_clouds.clear();
+        w.galaxy.gates[0].pos = Vec2::ZERO;
+        w.spawn_gate_guardians(0);
+        w.physics[0].pos = Vec2::new(4500.0, 0.0);
+        w.physics[1].pos = Vec2::new(500.0, 60.0);
+        w.physics[2].pos = Vec2::new(500.0, -60.0);
+        for i in 1..=2 {
+            w.physics[i].vel = Vec2::ZERO;
+            w.navs[i] = ShipNav::default();
+            for (slot, bp) in [(5, BlueprintId::RailArtillery), (6, BlueprintId::MineLauncher),
+                (7, BlueprintId::SingularityGenerator)] {
+                let module = w.alloc_item(bp);
+                w.economies[i].slots[slot] = FacilitySlot::Active { module, enabled: true };
+            }
+        }
+        w.update_intel();
+        w
+    }
+
+    #[test]
+    fn keyless_ships_kite_the_same_guard_and_dont_autofire_on_each_other_after_a_kill() {
+        let mut w = gate_encounter();
+        w.entities[1].hp = 40.0;
+        let target = w.entities[1].id;
+        w.run_ai_decisions();
+        for i in 1..=2 {
+            assert_eq!(w.combats[i].target_entity(), Some(target));
+            let Some(RouteStop::Waypoint { x, y }) = w.navs[i].route.last().copied() else {
+                panic!("both pilots should take up a firing position");
+            };
+            let range = Vec2::new(x, y).dist(w.entities[1].pos);
+            assert!((760.0..1220.0).contains(&range));
+        }
+        assert!(w.blackholes.is_empty() && w.mines.is_empty());
+        w.destroy_non_civ_entity(1);
+        w.destroy_non_civ_entity(0);
+        w.step_ticks(10);
+        assert!(w.tracers.is_empty(), "a lost lock must not break the truce");
+    }
+
+    #[test]
+    fn a_visible_hit_changes_focus_but_an_unseen_shooter_cannot_recruit_help() {
+        let mut w = gate_encounter();
+        w.metas[2].personality = None;
+        w.combats[1].auto_engage = false;
+        w.combats[2].target = Some(CombatTarget::Entity { id: w.entities[0].id });
+        w.entities[1].hp = 1.0;
+        w.step_economy_and_research(SIM_DT);
+        for _ in 0..12 {
+            w.combats[2].cooldowns.fill(0.0);
+            w.step_combat_and_loot(SIM_DT);
+            if w.entities[0].hp < w.entities[0].max_hp {
+                break;
+            }
+        }
+        assert!(w.entities[0].hp < w.entities[0].max_hp);
+        // Move the third observer into the same engagement after the volley.
+        w.physics[0].pos = Vec2::new(500.0, 100.0);
+        w.metas[0].personality = Some(AiPersonality::Sentinel);
+        w.economies[0].slots[5] = FacilitySlot::Active {
+            module: w.alloc_item(BlueprintId::RailArtillery), enabled: true,
+        };
+        w.update_intel();
+        w.run_ai_decisions();
+        assert_eq!(w.combats[1].target_entity(), Some(w.entities[0].id));
+        assert_eq!(w.combats[0].target_entity(), Some(w.entities[1].id));
+        w.time += 9.0;
+        w.run_ai_decisions();
+        assert_eq!(w.combats[1].target_entity(), Some(w.entities[1].id));
+    }
+
+    #[test]
+    fn a_partner_that_attacks_us_loses_protection() {
+        let mut w = gate_encounter();
+        w.metas[2].personality = None;
+        w.combats[2].target = Some(CombatTarget::Ship { id: 1 });
+        w.combats[1].auto_engage = false;
+        w.step_economy_and_research(SIM_DT);
+        for _ in 0..12 {
+            w.combats[2].cooldowns.fill(0.0);
+            w.step_combat_and_loot(SIM_DT);
+            if w.hulls[1].hp < w.hulls[1].max_hp {
+                break;
+            }
+        }
+        w.run_ai_decisions();
+        assert_eq!(w.combats[1].target_ship(), Some(2));
+    }
+
+    #[test]
+    fn warlord_can_turn_on_a_weak_rival_but_spares_the_gate_operator() {
+        let mut w = gate_encounter();
+        w.metas[2].personality = None;
+        w.combats[2].auto_engage = false;
+        w.techs[1].completed_mask |= TechId::WarpGateActivation.bit();
+        w.hulls[2].hp = 60.0;
+        w.run_ai_decisions();
+        assert!(w.combats[1].target_entity().is_some());
+        w.entities.clear();
+        w.run_ai_decisions();
+        assert_eq!(w.combats[1].target_ship(), Some(2));
+        assert!(matches!(w.navs[1].route.last(), Some(RouteStop::DockGate { gate_id: 0 })));
+        w.physics[2].pos = Vec2::ZERO;
+        w.techs[2].completed_mask |= TechId::WarpGateActivation.bit();
+        w.galaxy.gates[0].status = GateStatus::Activating { by_ship: 2, progress: 12.0 };
+        w.run_ai_decisions();
+        assert_eq!(w.combats[1].target, None);
+        assert!(!w.combats[1].auto_engage);
+        assert!(w.blackholes.is_empty() && w.mines.is_empty());
+        w.techs[1].completed_mask = 0;
+        w.step_ticks(60 * 25);
+        assert!(w.physics[1].extracted && w.physics[2].extracted);
+    }
+
+    #[test]
+    fn keyless_scout_uses_only_visible_gate_status_and_blinks_before_closure() {
+        let mut w = gate_encounter();
+        w.entities.clear();
+        w.physics[2].pos = Vec2::new(4500.0, 100.0);
+        w.physics[1].pos = Vec2::new(1300.0, 0.0);
+        w.galaxy.gates[0].status = GateStatus::Active { closes_at_tick: 60 };
+        w.economies[1].slots[8] = FacilitySlot::Active {
+            module: w.alloc_item(BlueprintId::PhaseTeleporter), enabled: true,
+        };
+        w.run_ai_decisions();
+        assert_eq!(w.physics[1].pos, Vec2::new(1300.0, 0.0));
+        w.physics[1].pos = Vec2::new(1100.0, 0.0);
+        w.run_ai_decisions();
+        w.step_ticks(1);
+        assert!(w.physics[1].extracted);
+    }
+
+    #[test]
+    fn cipher_interception_uses_visible_occupancy_not_rival_research_or_nearest_ship() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 2, wall_close_speed: 0.0, pulsar_count: 0, ..MatchConfig::default()
+        });
+        w.entities.clear();
+        w.galaxy.dust_clouds.clear();
+        w.galaxy.wormholes.clear();
+        w.galaxy.special_projects.truncate(1);
+        let star_id = w.galaxy.spawn_star_ids[1];
+        w.galaxy.special_projects[0].host = ProjectHost::Star { star_id };
+        let star = w.galaxy.stars[star_id as usize].pos;
+        w.physics[0].pos = star + Vec2::new(230.0, 0.0);
+        w.physics[1].pos = star + Vec2::new(920.0, 0.0);
+        w.physics[2].pos = star + Vec2::new(1050.0, 0.0);
+        w.physics[1].vel = Vec2::ZERO;
+        w.navs[1] = ShipNav::default();
+        w.metas[2].personality = None;
+        w.update_intel();
+        w.run_ai_decisions();
+        assert!(matches!(w.navs[1].route.last(), Some(RouteStop::FollowShip { target_id: 0, .. })));
+        assert_eq!(w.combats[1].target_ship(), Some(0));
+        w.metas[1].personality = Some(AiPersonality::Archivist);
+        w.run_ai_decisions();
+        assert!(matches!(w.navs[1].route.last(), Some(RouteStop::OrbitStar { star_id: s, .. }) if *s == star_id));
+        assert_eq!(w.combats[1].target_ship(), Some(0));
+        w.metas[1].personality = Some(AiPersonality::Nomad);
+        w.physics[0].pos = star + Vec2::new(4000.0, 0.0);
+        w.physics[2].pos = star + Vec2::new(5000.0, 0.0);
+        w.update_intel();
+        w.run_ai_decisions();
+        assert_eq!(w.combats[1].target, None);
+        assert!(!matches!(w.navs[1].route.last(), Some(RouteStop::OrbitStar { star_id: s, .. }) if *s == star_id));
+        w.time += 9.0;
+        w.run_ai_decisions();
+        assert!(matches!(w.navs[1].route.last(), Some(RouteStop::OrbitStar { star_id: s, .. }) if *s == star_id));
     }
 
     #[test]

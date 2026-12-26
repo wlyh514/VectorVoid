@@ -87,7 +87,9 @@ An observer has no ship controls. From session setup, or after their civilizatio
 
 ## Player AI
 
-AI Civs take control of ships that are homogenious to player owned ones, without significant resource advantage. They come in different 'personalities' - the blood thirsty, the researcher, the pacifist, the warp gate guardian that activates and guard warp gates etc. be creative here. 
+AI civilizations use the same ships, sensors and commands as human pilots. Navigation, targeting and abilities follow one mission. A ship can infer competition from recent sightings near a known cipher, but cannot see a rival’s research progress. Warlords can intercept researchers, Archivists favor finishing their own work, and Nomads avoid starting contested races.
+
+Combat-ready ships can scout gates before earning a key. Nearby pilots can cooperate against guardians, focus fire on a target they have seen a rival hit and hold back area weapons. This is temporary, not a formal alliance: a hit can provoke retaliation, and a strong Warlord with a key may turn on a weakened rival after the guardians fall. Once someone starts opening a gate, other pilots can protect the operator and race through without their own key.
 
 ## Techinical Requirements
 
