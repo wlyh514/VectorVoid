@@ -1,4 +1,5 @@
 /target
+/reports/
 /web/node_modules
 /web/dist
 /web/storybook-static
