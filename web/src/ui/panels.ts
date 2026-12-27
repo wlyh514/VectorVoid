@@ -15,6 +15,7 @@ import type {
   ChartSelection,
   Command,
   FacilityKind,
+  FacilityMode,
   FacilitySlot,
   PlayerView,
   RouteStop,
@@ -48,15 +49,8 @@ import { routePlan, type RoutePlan } from './routePlan.ts';
 
 export type WindowId = 'resources' | 'ship' | 'factory' | 'tech' | 'nav' | 'combat';
 export type DrawerTab = WindowId;
-export type BlueprintFilter = 'all' | 'econ' | 'combat' | 'util';
-export type FacilityCategory =
-  | 'residential'
-  | 'research'
-  | 'factory'
-  | 'weapons'
-  | 'abilities'
-  | 'storage'
-  | 'repair';
+export type BlueprintFilter = 'all' | 'combat' | 'util';
+export type FacilityCategory = 'research' | 'weapons' | 'repair' | 'abilities';
 
 export interface PanelUiState {
   readonly resourceFocus: ResourceFocus;
@@ -89,8 +83,9 @@ export const READONLY_CLASS = 'is-readonly';
  * inside read-only scopes.
  */
 export const GAMEPLAY_ACTIONS: Record<string, true> = {
-  'toggle-slot': true,
-  'toggle-category': true,
+  'set-slot-mode': true,
+  'set-category-mode': true,
+  'match-crew-jobs': true,
   'unequip-slot': true,
   'equip-item': true,
   'queue-bp': true,
@@ -140,38 +135,26 @@ export function setPanelReadOnly(root: HTMLElement, on: boolean): void {
 }
 
 const FACILITY_CATEGORY_ORDER: readonly FacilityCategory[] = [
-  'residential',
   'research',
-  'factory',
   'weapons',
-  'abilities',
-  'storage',
   'repair',
+  'abilities',
 ];
 
 const FACILITY_CATEGORY_META: Record<
   FacilityCategory,
   { readonly labelKey: MessageKey; readonly icon: TablerIconName; readonly accent: string }
 > = {
-  residential: { labelKey: 'ship.cat_residential', icon: 'home-2', accent: '#5ce0a0' },
   research: { labelKey: 'ship.cat_research', icon: 'microscope', accent: '#b38cf7' },
-  factory: { labelKey: 'ship.cat_factory', icon: 'tool', accent: '#df9b74' },
   weapons: { labelKey: 'ship.cat_weapons', icon: 'target', accent: '#ef6c72' },
-  abilities: { labelKey: 'ship.cat_abilities', icon: 'sparkles', accent: '#c084fc' },
-  storage: { labelKey: 'ship.cat_storage', icon: 'box', accent: '#c8a25a' },
   repair: { labelKey: 'kind.repair', icon: 'shield-half', accent: '#71aac9' },
+  abilities: { labelKey: 'ship.cat_abilities', icon: 'sparkles', accent: '#c084fc' },
 };
 
 function facilityCategoryOf(kind: FacilityKind): FacilityCategory {
   switch (kind) {
-    case 'residential':
-      return 'residential';
     case 'research':
       return 'research';
-    case 'factory':
-      return 'factory';
-    case 'storage':
-      return 'storage';
     case 'repair':
       return 'repair';
     case 'teleporter':
@@ -185,13 +168,10 @@ function facilityCategoryOf(kind: FacilityKind): FacilityCategory {
 }
 
 export const FACILITY_ACCENTS: Record<FacilityKind, string> = {
-  residential: '#5ce0a0',
   research: '#b38cf7',
   artillery: '#ef6c72',
   drones: '#4fd1c5',
   mine_launcher: '#f28c6d',
-  storage: '#c8a25a',
-  factory: '#df9b74',
   repair: FACILITY_CATEGORY_META.repair.accent,
   teleporter: '#c084fc',
   blackhole_generator: '#f472b6',
@@ -253,29 +233,27 @@ function blueprintMatchesFilter(bp: BlueprintSpec, filter: BlueprintFilter): boo
       bp.kind === 'blackhole_generator'
     );
   }
-  if (filter === 'econ') {
-    return bp.kind === 'residential' || bp.kind === 'research' || bp.kind === 'factory';
-  }
-  return bp.kind === 'storage' || bp.kind === 'repair';
+  return bp.kind === 'research' || bp.kind === 'repair';
 }
 
 export function blueprintStatChips(bp: BlueprintSpec): string[] {
   const stats: string[] = [];
-  if (bp.pop_cap_bonus > 0) stats.push(`+${bp.pop_cap_bonus} ${t('telemetry.pop')}`);
   if (bp.research_per_worker > 0) stats.push(`${bp.research_per_worker.toFixed(2)} ${t('tab.tech')}/w`);
-  if (bp.factory_work_per_worker > 0) stats.push(`${bp.factory_work_per_worker.toFixed(2)} Fab/w`);
   if (bp.hull_repair) {
-    const { hp_per_worker, workstations } = bp.hull_repair;
+    const { hp_per_worker, workstations, mineral_per_hp } = bp.hull_repair;
     stats.push(t('ship.repair_rate', {
       rate: ratePerYear(hp_per_worker * workstations).toFixed(2),
       crew: workstations,
     }));
-  }
-  if (bp.storage_bonus.fuel > 0 || bp.storage_bonus.biomass > 0 || bp.storage_bonus.mineral > 0) {
-    stats.push(`+${bp.storage_bonus.fuel}/${bp.storage_bonus.biomass}/${bp.storage_bonus.mineral}`);
+    if (mineral_per_hp > 0) {
+      stats.push(formatResourceTextPlain(t('ship.repair_mineral', { cost: mineral_per_hp.toFixed(1) })));
+    }
   }
   if (bp.weapon) {
     stats.push(`${Math.round(bp.weapon.range)}km · ${Math.round(bp.weapon.damage)} dmg`);
+    if (bp.weapon.mineral_per_shot > 0) {
+      stats.push(formatResourceTextPlain(t('ship.shot_mineral', { cost: bp.weapon.mineral_per_shot.toFixed(1) })));
+    }
   }
   if (bp.ability) {
     const base = `${Math.round(bp.ability.range)}km · ${Math.round(bp.ability.fuel_cost)} ${t('telemetry.fuel')} · ${formatDurationYears(bp.ability.cooldown)}`;
@@ -293,31 +271,24 @@ export function blueprintStatChips(bp: BlueprintSpec): string[] {
 
 export function blueprintStatChipsHtml(bp: BlueprintSpec): string[] {
   const stats: string[] = [];
-  if (bp.pop_cap_bonus > 0) {
-    stats.push(renderResourceAmount('pop', `+${bp.pop_cap_bonus}`, 11));
-  }
   if (bp.research_per_worker > 0) {
     stats.push(renderResourceAmount('research', `${bp.research_per_worker.toFixed(2)}/w`, 11));
   }
-  if (bp.factory_work_per_worker > 0) {
-    stats.push(`<span class="res-inline-val">${ti('tool', { size: 11, color: '#df9b74' })}${bp.factory_work_per_worker.toFixed(2)}/w</span>`);
-  }
   if (bp.hull_repair) {
-    const { hp_per_worker, workstations } = bp.hull_repair;
+    const { hp_per_worker, workstations, mineral_per_hp } = bp.hull_repair;
     stats.push(esc(t('ship.repair_rate', {
       rate: ratePerYear(hp_per_worker * workstations).toFixed(2),
       crew: workstations,
     })));
-  }
-  if (bp.storage_bonus.fuel > 0 || bp.storage_bonus.biomass > 0 || bp.storage_bonus.mineral > 0) {
-    const capParts: string[] = [];
-    if (bp.storage_bonus.fuel > 0) capParts.push(renderResourceAmount('fuel', `+${bp.storage_bonus.fuel}`, 11));
-    if (bp.storage_bonus.biomass > 0) capParts.push(renderResourceAmount('biomass', `+${bp.storage_bonus.biomass}`, 11));
-    if (bp.storage_bonus.mineral > 0) capParts.push(renderResourceAmount('mineral', `+${bp.storage_bonus.mineral}`, 11));
-    stats.push(`<span class="res-cap-group">${capParts.join('')}</span>`);
+    if (mineral_per_hp > 0) {
+      stats.push(renderResourceAmount('mineral', `${mineral_per_hp.toFixed(1)}/HP`, 11));
+    }
   }
   if (bp.weapon) {
     stats.push(esc(`${Math.round(bp.weapon.range)}km · ${Math.round(bp.weapon.damage)} dmg`));
+    if (bp.weapon.mineral_per_shot > 0) {
+      stats.push(renderResourceAmount('mineral', `-${bp.weapon.mineral_per_shot.toFixed(1)}/shot`, 11));
+    }
   }
   if (bp.ability) {
     const fuelPart = renderResourceAmount('fuel', String(Math.round(bp.ability.fuel_cost)), 11);
@@ -334,45 +305,77 @@ export function blueprintStatChipsHtml(bp: BlueprintSpec): string[] {
   return stats;
 }
 
-function slotCrewCap(spec: BlueprintSpec | undefined): number | null {
-  if (!spec) return null;
-  switch (spec.kind) {
-    case 'research':
-      return 7;
-    case 'repair':
-      return spec.hull_repair?.workstations ?? 5;
-    case 'drones':
-      return 5;
-    case 'artillery':
-      return 4;
-    default:
-      return null;
-  }
+function slotCrewCap(spec: BlueprintSpec | undefined): number {
+  return spec?.workstations ?? 5;
+}
+
+function renderSlotModeSegmented(
+  slotIndex: number,
+  mode: FacilityMode,
+  transferRate: number,
+  compact = false,
+): string {
+  const modes: ReadonlyArray<{ readonly id: FacilityMode; readonly labelKey: MessageKey; readonly tip: string }> = [
+    { id: 'off', labelKey: 'ship.mode_off', tip: t('ship.mode_off_tip', { rate: transferRate.toFixed(1) }) },
+    { id: 'normal', labelKey: 'ship.mode_normal', tip: t('ship.mode_normal_tip') },
+    { id: 'prioritized', labelKey: 'ship.mode_prioritized', tip: t('ship.mode_prioritized_tip') },
+  ];
+  const btns = modes
+    .map(
+      (m) => `<button
+        type="button"
+        class="mode-seg-btn is-${m.id} ${mode === m.id ? 'is-selected' : ''}"
+        data-action="set-slot-mode"
+        data-slot="${slotIndex}"
+        data-mode="${m.id}"
+        aria-pressed="${mode === m.id ? 'true' : 'false'}"
+        title="${esc(m.tip)}"
+      >${esc(t(m.labelKey))}</button>`,
+    )
+    .join('');
+  return `<div class="slot-mode-seg ${compact ? 'is-compact' : ''}" role="group">${btns}</div>`;
 }
 
 function renderSlotCrewGauge(
   spec: BlueprintSpec | undefined,
-  workersPerSlot: number,
-  enabled: boolean,
+  workers: number,
+  targetWorkers: number,
+  mode: FacilityMode,
   accent: string,
 ): string {
-  const cap = slotCrewCap(spec);
-  const eff = enabled ? Math.max(0, workersPerSlot) : 0;
-  const pct = cap !== null
-    ? Math.min(100, Math.round((eff / Math.max(1, cap)) * 100))
-    : Math.min(100, Math.round((eff / 8) * 100));
-  const label = cap !== null
-    ? t('ship.crew_gauge', { workers: eff.toFixed(1), cap })
-    : t('ship.crew_gauge_open', { workers: eff.toFixed(1) });
-  const stateCls = !enabled
-    ? 'is-off'
-    : cap !== null && eff >= cap - 0.05
-      ? 'is-full'
-      : eff < 1.0
-        ? 'is-low'
-        : '';
+  const cap = Math.max(1, slotCrewCap(spec));
+  const cur = Math.max(0, workers);
+  const tgt = Math.max(0, targetWorkers);
+  const curPct = Math.min(100, Math.round((cur / cap) * 100));
+  const tgtPct = Math.min(100, Math.round((tgt / cap) * 100));
+  const shifting = Math.abs(cur - tgt) > 0.08;
+  const staffingUp = shifting && cur < tgt;
+  const draining = shifting && cur > tgt;
+
+  const label = shifting
+    ? t('ship.crew_gauge_shifting', { workers: cur.toFixed(1), target: tgt.toFixed(1), cap })
+    : t('ship.crew_gauge', { workers: cur.toFixed(1), cap });
+
+  const stateCls =
+    mode === 'off' && !shifting
+      ? 'is-off'
+      : shifting
+        ? 'is-shifting'
+        : cur >= cap - 0.05
+          ? 'is-full'
+          : cur < 1.0
+            ? 'is-low'
+            : '';
+
+  const fillColor = mode === 'off' ? '#58708c' : mode === 'prioritized' ? '#f2b66d' : accent;
+  const trackInner = staffingUp
+    ? `<span class="slot-crew-target" style="width:${tgtPct}%;background:${fillColor}"></span><span class="slot-crew-fill" style="width:${curPct}%;background:${fillColor}"></span>`
+    : draining
+      ? `<span class="slot-crew-drain" style="width:${curPct}%"></span><span class="slot-crew-fill" style="width:${tgtPct}%;background:${fillColor}"></span>`
+      : `<span class="slot-crew-fill" style="width:${curPct}%;background:${fillColor}"></span>`;
+
   return `<div class="slot-crew-gauge ${stateCls}">
-    <div class="slot-crew-track"><span style="width:${pct}%;background:${enabled ? accent : '#4a607a'}"></span></div>
+    <div class="slot-crew-track">${trackInner}</div>
     <span class="slot-crew-val">${esc(label)}</span>
   </div>`;
 }
@@ -526,15 +529,7 @@ export function renderGuideResourcesHtml(): string {
 }
 
 function computeFactoryWorkRate(ship: PlayerView['self_ship'], catalog: StaticCatalog): number {
-  let factoryWorkRate = 0;
-  for (const slot of ship.slots) {
-    if (slot.state !== 'active' || !slot.enabled) continue;
-    const spec = blueprintSpec(catalog, slot.module.blueprint);
-    if (spec && spec.factory_work_per_worker > 0) {
-      factoryWorkRate += ship.rates.workers_per_slot * spec.factory_work_per_worker;
-    }
-  }
-  return factoryWorkRate;
+  return ship.resources.fuel >= 0.5 ? (catalog.base_factory_work_rate || 1.8) : 0;
 }
 
 function buildFactoryMarkup(
@@ -600,7 +595,7 @@ function buildFactoryMarkup(
     const itemsHtml = ship.factory_queue
       .map((bp, idx) => {
         const spec = blueprintSpec(catalog, bp);
-        const kind = spec?.kind ?? 'storage';
+        const kind = spec?.kind ?? 'research';
         const accent = FACILITY_ACCENTS[kind];
         if (!activeSp && idx === 0 && spec) {
           const remWork = Math.max(0, spec.build_work - ship.factory_progress);
@@ -647,7 +642,6 @@ function buildFactoryMarkup(
 
   const bpFilters: Array<{ id: BlueprintFilter; label: string }> = [
     { id: 'all', label: t('ship.bp_filter_all') },
-    { id: 'econ', label: t('ship.bp_filter_econ') },
     { id: 'combat', label: t('ship.bp_filter_combat') },
     { id: 'util', label: t('ship.bp_filter_util') },
   ];
@@ -746,10 +740,9 @@ const TECH_MAP: Record<TechId, [number, number, TablerIconName]> = {
   statistical_mechanics: [62, 7.75, 'chart-pie'],
   solar_collectors: [164, 7.25, 'sun'],
   closed_loop_bio: [164, 8.25, 'leaf'],
-  core_drills: [62, 10.25, 'tool'],
-  rapid_fab: [164, 9.25, 'server'],
-  composite_hull: [164, 10.25, 'shield-half'],
-  proximity_mines: [164, 11.25, 'bomb'],
+  core_drills: [62, 9.75, 'tool'],
+  composite_hull: [164, 9.25, 'shield-half'],
+  proximity_mines: [164, 10.25, 'bomb'],
 };
 
 function positionTechPopover(tree: HTMLElement): void {
@@ -1059,8 +1052,10 @@ export function renderDrawerPanel(
     const usedSlots = ship.slots.filter((s) => s.state !== 'empty').length;
     const freeSlots = Math.max(0, ship.slots.length - usedSlots);
     const popPct = Math.round(ship.active_ratio * 100);
+    const transferRate = catalog.crew_transfer_rate || 2.0;
     const factory = buildFactoryMarkup(view, catalog, bpFilter);
 
+    let openStationDemand = 0;
     // Group non-empty facility slots by category
     const groupedSlots = new Map<
       FacilityCategory,
@@ -1072,8 +1067,11 @@ export function renderDrawerPanel(
     ship.slots.forEach((slot, index) => {
       if (slot.state === 'empty') return;
       const spec = blueprintSpec(catalog, slot.module.blueprint);
-      const cat = spec ? facilityCategoryOf(spec.kind) : 'storage';
+      const cat = spec ? facilityCategoryOf(spec.kind) : 'research';
       groupedSlots.get(cat)?.push({ index, slot });
+      if (slot.state === 'active' && slot.mode !== 'off' && spec) {
+        openStationDemand += spec.workstations;
+      }
     });
 
     const categoryGroupsHtml: string[] = [];
@@ -1085,17 +1083,18 @@ export function renderDrawerPanel(
       const catLabel = t(meta.labelKey);
       const activeIndices: number[] = [];
       let enabledCount = 0;
+      let allOff = true;
+      let allNormal = true;
+      let allPrio = true;
       for (const entry of entries) {
         if (entry.slot.state === 'active') {
           activeIndices.push(entry.index);
-          if (entry.slot.enabled) enabledCount += 1;
+          if (entry.slot.mode !== 'off') enabledCount += 1;
+          if (entry.slot.mode !== 'off') allOff = false;
+          if (entry.slot.mode !== 'normal') allNormal = false;
+          if (entry.slot.mode !== 'prioritized') allPrio = false;
         }
       }
-      const anyEnabled = enabledCount > 0;
-      const allActiveEnabled = activeIndices.length > 0 && enabledCount === activeIndices.length;
-      const catToggleTitle = anyEnabled
-        ? t('ship.cat_disable_all', { cat: catLabel })
-        : t('ship.cat_enable_all', { cat: catLabel });
 
       const cardsHtml = entries
         .map(({ index: i, slot }) => {
@@ -1122,28 +1121,32 @@ export function renderDrawerPanel(
             </div>`;
           }
 
-          const statLine = spec ? blueprintStatChips(spec).slice(0, 2).join(' · ') : '';
           const statLineHtml = spec ? blueprintStatChipsHtml(spec).slice(0, 2).join('<span class="stat-sep">·</span>') : '';
-          const clickHint = slot.enabled ? t('ship.click_to_disable') : t('ship.click_to_enable');
-          const tooltip = statLine ? `${clickHint} · ${statLine}` : clickHint;
           const crewGaugeHtml = renderSlotCrewGauge(
             spec,
-            ship.rates.workers_per_slot,
-            slot.enabled,
+            slot.workers,
+            slot.target_workers,
+            slot.mode,
             accent,
           );
+          const dryMineral =
+            slot.mode !== 'off' &&
+            ((spec?.kind === 'repair' && ship.hp < ship.max_hp - 0.1 && ship.resources.mineral < 0.2) ||
+              (spec?.weapon && spec.weapon.mineral_per_shot > 0 && ship.resources.mineral < spec.weapon.mineral_per_shot));
+          const modeCls = slot.mode === 'off' ? 'is-off' : slot.mode === 'prioritized' ? 'is-prioritized' : 'is-on';
 
-          return `<div class="slot-card is-active ${slot.enabled ? 'is-on' : 'is-off'}" style="--slot-accent:${accent}" data-key="slot-${i}">
-            <button type="button" class="slot-card-main" data-action="toggle-slot" data-slot="${i}" data-enabled="${slot.enabled ? '0' : '1'}" aria-pressed="${slot.enabled ? 'true' : 'false'}" title="${esc(tooltip)}">
+          return `<div class="slot-card is-active ${modeCls}" style="--slot-accent:${accent}" data-key="slot-${i}">
+            <div class="slot-card-main is-static">
               <div class="slot-top">
-                ${ti(facIcon, { size: 14, color: slot.enabled ? accent : '#68809b' })}
+                ${ti(facIcon, { size: 14, color: slot.mode === 'off' ? '#68809b' : slot.mode === 'prioritized' ? '#f2b66d' : accent })}
                 <span class="slot-name">${esc(modName)}</span>
                 ${spec ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
-                <span class="slot-power-dot ${slot.enabled ? 'is-on' : 'is-off'}" aria-hidden="true"></span>
+                ${dryMineral ? `<span class="meta-pill warn-pill slot-warn-pill">${renderResourceTextHtml(t('ship.no_mineral_short'), 10)}</span>` : ''}
               </div>
               ${statLineHtml ? `<div class="slot-stat-line">${statLineHtml}</div>` : ''}
               ${crewGaugeHtml}
-            </button>
+              ${renderSlotModeSegmented(i, slot.mode, transferRate)}
+            </div>
             ${unequipColHtml}
           </div>`;
         })
@@ -1154,6 +1157,29 @@ export function renderDrawerPanel(
           ? `${enabledCount}/${activeIndices.length}`
           : `${enabledCount}/${entries.length}`;
 
+      const catBatchHtml =
+        activeIndices.length > 1
+          ? `<div class="cat-mode-seg" role="group">
+              ${(['off', 'normal', 'prioritized'] as const)
+                .map((m) => {
+                  const selected =
+                    (m === 'off' && allOff) ||
+                    (m === 'normal' && allNormal) ||
+                    (m === 'prioritized' && allPrio);
+                  const modeName = t(`ship.mode_${m}` as MessageKey);
+                  return `<button
+                    type="button"
+                    class="mode-seg-btn is-${m} ${selected ? 'is-selected' : ''}"
+                    data-action="set-category-mode"
+                    data-slots="${activeIndices.join(',')}"
+                    data-mode="${m}"
+                    title="${esc(t('ship.cat_set_mode', { cat: catLabel, mode: modeName }))}"
+                  >${esc(modeName)}</button>`;
+                })
+                .join('')}
+            </div>`
+          : '';
+
       categoryGroupsHtml.push(`<div class="fac-group" style="--cat-accent:${meta.accent}" data-key="fac-cat-${cat}">
         <div class="fac-group-head">
           <div class="fac-group-title">
@@ -1161,24 +1187,7 @@ export function renderDrawerPanel(
             <span>${esc(catLabel)}</span>
             <span class="fac-group-count">${countLabel}</span>
           </div>
-          <button
-            type="button"
-            class="cat-toggle-btn ${allActiveEnabled ? 'is-on' : anyEnabled ? 'is-partial' : 'is-off'}"
-            data-action="toggle-category"
-            data-category="${cat}"
-            data-slots="${activeIndices.join(',')}"
-            data-enabled="${anyEnabled ? '0' : '1'}"
-            ${activeIndices.length === 0 ? 'disabled' : ''}
-            aria-pressed="${anyEnabled ? 'true' : 'false'}"
-            title="${esc(catToggleTitle)}"
-            aria-label="${esc(catToggleTitle)}"
-          >
-            ${ti(anyEnabled ? 'toggle-right' : 'toggle-left', {
-              size: 14,
-              color: allActiveEnabled ? '#5ce0a0' : anyEnabled ? '#f2b66d' : '#68809b',
-            })}
-            <span>${esc(anyEnabled ? t('ship.slot_on') : t('ship.slot_off'))}</span>
-          </button>
+          ${catBatchHtml}
         </div>
         <div class="fac-group-grid">${cardsHtml}</div>
       </div>`);
@@ -1190,7 +1199,7 @@ export function renderDrawerPanel(
         : `<div class="item-list" data-key="inv-list">${ship.inventory
             .map((item) => {
               const spec = blueprintSpec(catalog, item.blueprint);
-              const kind = spec?.kind ?? 'storage';
+              const kind = spec?.kind ?? 'research';
               const statSummaryHtml = spec ? blueprintStatChipsHtml(spec)[0] ?? '' : '';
               const equipTitle = freeSlots > 0 ? t('ship.equip_prompt') : t('ship.slots_full');
               return `<div class="item-row" style="--slot-accent:${FACILITY_ACCENTS[kind]}" data-key="item-${item.item_id}">
@@ -1236,6 +1245,25 @@ export function renderDrawerPanel(
       </section>
     `;
 
+    const crewShifting = Math.abs(ship.rates.active_population - ship.rates.target_active_population) > 0.08;
+    const totalPop = Math.max(0, ship.population);
+    const awakePop = Math.max(0, ship.rates.active_population);
+    const limitPct = Math.max(0, Math.min(100, ship.active_ratio * 100));
+    const awakePct = totalPop > 0.01 ? Math.max(0, Math.min(100, (awakePop / totalPop) * 100)) : 0;
+    const jobsPct = totalPop > 0.01 ? Math.max(0, Math.min(100, (openStationDemand / totalPop) * 100)) : 0;
+    const jobsExceedPop = openStationDemand > totalPop + 0.05;
+    const matchRatio = totalPop > 0.01 ? Math.max(0, Math.min(1, openStationDemand / totalPop)) : 0;
+    const isMatched = totalPop > 0.01 && Math.abs(ship.active_ratio - matchRatio) < 0.012;
+    const canMatch = totalPop > 0.01 && (ship.resources.biomass > 0.5 || matchRatio === 0);
+    const sliderVal = Math.round(ship.active_ratio * 1000);
+    const awakeText = crewShifting
+      ? t('ship.crew_awake_shifting', {
+          awake: awakePop.toFixed(1),
+          target: ship.rates.target_active_population.toFixed(1),
+          rate: transferRate.toFixed(1),
+        })
+      : t('ship.crew_awake', { awake: awakePop.toFixed(1) });
+
     patchHtml(
       container,
       `
@@ -1243,16 +1271,50 @@ export function renderDrawerPanel(
         <section class="panel-block ship-crew-bar" data-key="ship-pop">
           <div class="ship-crew-head">
             <h3 class="row-title-with-icon">${ti('user', { size: 14 })}${esc(t('ship.pop_title'))}</h3>
-            <span class="ship-crew-detail">${esc(
-              t('ship.pop_active', {
-                active: ship.rates.active_population.toFixed(1),
-                total: ship.population.toFixed(1),
-                perSlot: ship.rates.workers_per_slot.toFixed(1),
-              }),
-            )}</span>
+            <button
+              type="button"
+              class="crew-match-btn ${isMatched ? 'is-matched' : ''}"
+              data-action="match-crew-jobs"
+              data-ratio="${matchRatio.toFixed(6)}"
+              ${canMatch ? '' : 'disabled'}
+              title="${esc(t('ship.crew_match_jobs_tip', { jobs: openStationDemand }))}"
+            >
+              ${ti(isMatched ? 'circle-check' : 'target', { size: 11, color: isMatched ? '#5ce0a0' : '#f2b66d' })}
+              <span>${esc(t(isMatched ? 'ship.crew_matched' : 'ship.crew_match_jobs', { jobs: openStationDemand }))}</span>
+            </button>
             <span class="mono-val">${popPct}%</span>
           </div>
-          <input class="range-input" type="range" min="0" max="100" step="5" value="${popPct}" data-range="pop-ratio" />
+          <div class="crew-slider-wrap" data-key="crew-slider">
+            <div class="crew-slider-rail" aria-hidden="true">
+              <div class="crew-slider-limit" style="width:${limitPct.toFixed(2)}%"></div>
+              <div class="crew-slider-awake" style="width:${awakePct.toFixed(2)}%"></div>
+              <span class="crew-slider-awake-pip" style="left:${awakePct.toFixed(2)}%"></span>
+              <span class="crew-slider-jobs-mark ${jobsExceedPop ? 'is-over' : ''}" style="left:${jobsPct.toFixed(2)}%"></span>
+            </div>
+            <input
+              class="crew-range-input"
+              aria-label="${esc(t('ship.pop_title'))}"
+              type="range"
+              min="0"
+              max="1000"
+              step="1"
+              value="${sliderVal}"
+              data-range="pop-ratio"
+            />
+          </div>
+          <div class="crew-slider-meta">
+            <span class="crew-meta-item is-awake ${crewShifting ? 'is-shifting' : ''}">
+              <span class="crew-swatch is-awake" aria-hidden="true"></span>
+              <span>${esc(awakeText)}</span>
+            </span>
+            <span class="crew-meta-item is-jobs ${jobsExceedPop ? 'is-over' : ''}">
+              <span class="crew-swatch is-jobs" aria-hidden="true"></span>
+              <span>${esc(t('ship.crew_jobs', { jobs: openStationDemand }))}</span>
+            </span>
+            <span class="crew-meta-item is-total">
+              <span>${esc(t('ship.crew_total', { total: totalPop.toFixed(1) }))}</span>
+            </span>
+          </div>
           ${ship.biomass_depleted ? `<div class="alert-banner danger row-title-with-icon" data-key="biomass-alert">${ti('alert-triangle', { size: 15 })}${renderResourceTextHtml(t('ship.biomass_depleted'), 13)}</div>` : ''}
         </section>
 
@@ -1566,29 +1628,39 @@ export function renderDrawerPanel(
     const hasReadyMine = launcher === 'ready';
     let maxWeaponRange = 0;
 
+    const transferRate = catalog.crew_transfer_rate || 2.0;
     ship.slots.forEach((slot, i) => {
       if (slot.state !== 'active') return;
       const spec = blueprintSpec(catalog, slot.module.blueprint);
       if (!spec?.weapon) return;
       const cd = ship.weapon_cooldowns[i] ?? 0;
       const pct = cd <= 0 ? 100 : Math.max(0, Math.round((1 - cd / spec.weapon.cooldown) * 100));
-      if (slot.enabled && spec.kind !== 'mine_launcher' && spec.weapon.range > maxWeaponRange) {
+      if (slot.mode !== 'off' && spec.kind !== 'mine_launcher' && spec.weapon.range > maxWeaponRange) {
         maxWeaponRange = spec.weapon.range;
       }
       const accent = FACILITY_ACCENTS[spec.kind];
+      const dryAmmo =
+        slot.mode !== 'off' &&
+        spec.weapon.mineral_per_shot > 0 &&
+        ship.resources.mineral < spec.weapon.mineral_per_shot;
+      const ammoChip =
+        spec.weapon.mineral_per_shot > 0
+          ? ` · ${renderResourceAmount('mineral', spec.weapon.mineral_per_shot.toFixed(1), 10)}`
+          : '';
+      const modeCls = slot.mode === 'off' ? 'is-off' : slot.mode === 'prioritized' ? 'is-prioritized' : '';
 
-      weaponRows.push(`<div class="weapon-card ${slot.enabled ? '' : 'is-off'}" style="--slot-accent:${accent}" data-key="weapon-${i}">
+      weaponRows.push(`<div class="weapon-card ${modeCls}" style="--slot-accent:${accent}" data-key="weapon-${i}">
         <div class="weapon-title">
           <strong class="row-title-with-icon">${ti(facilityIconName(spec.kind), { size: 14 })}${esc(tBlueprint(slot.module.blueprint))}</strong>
-          <button type="button" class="icon-chip-btn ${slot.enabled ? 'is-on' : ''}" data-action="toggle-slot" data-slot="${i}" data-enabled="${slot.enabled ? '0' : '1'}" title="${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}" aria-label="${esc(slot.enabled ? t('ship.slot_on') : t('ship.slot_off'))}">
-            ${ti(slot.enabled ? 'toggle-right' : 'toggle-left', { size: 15 })}
-          </button>
+          ${dryAmmo ? `<span class="meta-pill warn-pill slot-warn-pill">${renderResourceTextHtml(t('ship.no_mineral_short'), 10)}</span>` : ''}
         </div>
         <div class="weapon-sub">
-          <span>${Math.round(spec.weapon.range)}km · ${Math.round(spec.weapon.damage)} dmg</span>
+          <span class="weapon-sub-stats">${Math.round(spec.weapon.range)}km · ${Math.round(spec.weapon.damage)}dmg${ammoChip}</span>
           <span class="mono-val">${cd <= 0 ? ti('circle-check', { size: 13, title: t('combat.ready') }) : esc(formatDurationYears(cd))}</span>
         </div>
         <div class="mini-bar"><span style="width:${pct}%;background:${accent}"></span></div>
+        ${renderSlotCrewGauge(spec, slot.workers, slot.target_workers, slot.mode, accent)}
+        ${renderSlotModeSegmented(i, slot.mode, transferRate, true)}
       </div>`);
     });
 
@@ -2059,25 +2131,36 @@ export function bindPanelActions(
     if (action !== undefined && GAMEPLAY_ACTIONS[action] === true && btn.closest(`.${READONLY_CLASS}`)) return;
 
     switch (action) {
-      case 'toggle-slot': {
+      case 'set-slot-mode': {
         event.stopPropagation();
         const idx = Number(btn.dataset['slot']);
-        const enabled = btn.dataset['enabled'] === '1';
-        cb.send({ type: 'toggle_slot', slot_index: idx, enabled });
+        const mode = btn.dataset['mode'] as FacilityMode | undefined;
+        if (mode === 'off' || mode === 'normal' || mode === 'prioritized') {
+          cb.send({ type: 'set_slot_mode', slot_index: idx, mode });
+        }
         break;
       }
-      case 'toggle-category': {
+      case 'set-category-mode': {
         event.stopPropagation();
-        const enabled = btn.dataset['enabled'] === '1';
+        const mode = btn.dataset['mode'] as FacilityMode | undefined;
+        if (mode !== 'off' && mode !== 'normal' && mode !== 'prioritized') break;
         const slotList = (btn.dataset['slots'] ?? '')
           .split(',')
           .map((s) => Number(s))
           .filter((n) => Number.isInteger(n) && n >= 0);
         for (const idx of slotList) {
           const slot = view.self_ship.slots[idx];
-          if (slot && slot.state === 'active' && slot.enabled !== enabled) {
-            cb.send({ type: 'toggle_slot', slot_index: idx, enabled });
+          if (slot && slot.state === 'active' && slot.mode !== mode) {
+            cb.send({ type: 'set_slot_mode', slot_index: idx, mode });
           }
+        }
+        break;
+      }
+      case 'match-crew-jobs': {
+        event.stopPropagation();
+        const ratio = Number(btn.dataset['ratio']);
+        if (Number.isFinite(ratio)) {
+          cb.send({ type: 'set_active_pop_ratio', ratio: Math.max(0, Math.min(1, ratio)) });
         }
         break;
       }
@@ -2245,7 +2328,7 @@ export function bindPanelActions(
     const input = event.target as HTMLInputElement;
     if (input.closest(`.${READONLY_CLASS}`)) return;
     if (input.dataset['range'] === 'pop-ratio') {
-      cb.send({ type: 'set_active_pop_ratio', ratio: Number(input.value) / 100 });
+      cb.send({ type: 'set_active_pop_ratio', ratio: Number(input.value) / 1000 });
     } else if (input.dataset['range'] === 'cruise-speed') {
       cb.send({ type: 'set_cruise_speed', speed: Number(input.value) });
     }

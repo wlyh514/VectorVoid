@@ -256,8 +256,6 @@ export function setIconSlot(el: HTMLElement, name: TablerIconName, size = 16, co
 
 export function facilityIconName(kind: FacilityKind): TablerIconName {
   switch (kind) {
-    case 'residential':
-      return 'home-2';
     case 'research':
       return 'microscope';
     case 'artillery':
@@ -266,10 +264,6 @@ export function facilityIconName(kind: FacilityKind): TablerIconName {
       return 'radar';
     case 'mine_launcher':
       return 'bomb';
-    case 'storage':
-      return 'box';
-    case 'factory':
-      return 'tool';
     case 'repair':
       return 'shield-half';
     case 'teleporter':

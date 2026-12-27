@@ -349,11 +349,13 @@ function renderAbilityBar(view: PlayerView, cat: StaticCatalog): void {
       const statusHtml =
         ab.status === 'ready'
           ? `<span class="is-ready">${esc(t('ability.ready'))}</span>`
-          : ab.status === 'cooldown'
-            ? `<span>${esc(formatDurationYears(ab.cooldownRemaining))}</span>`
-            : ab.status === 'no_fuel'
-              ? `<span class="is-warn">${renderResourceTextHtml(t('ability.no_fuel', { amount: Math.round(ab.fuelCost) }), 11)}</span>`
-              : `<span>${esc(t('ship.slot_off'))}</span>`;
+          : ab.status === 'staffing'
+            ? `<span class="is-warn">${esc(t('ability.staffing'))}</span>`
+            : ab.status === 'cooldown'
+              ? `<span>${esc(formatDurationYears(ab.cooldownRemaining))}</span>`
+              : ab.status === 'no_fuel'
+                ? `<span class="is-warn">${renderResourceTextHtml(t('ability.no_fuel', { amount: Math.round(ab.fuelCost) }), 11)}</span>`
+                : `<span>${esc(t('ship.slot_off'))}</span>`;
       const rangePart = ab.range > 0 ? `<span>${Math.round(ab.range)}km</span>` : '';
       const costPart = ab.fuelCost > 0 ? renderResourceAmount('fuel', String(Math.round(ab.fuelCost)), 11) : '';
 

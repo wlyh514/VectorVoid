@@ -28,8 +28,8 @@ pub use protocol::{
 };
 pub use recording::{Playback, RecordedMatch, RecordingError};
 pub use ship::{
-    AiPersonality, CombatTarget, DeathReason, FacilitySlot, ModuleItem, NavMode, OrbitFollowLock,
-    RouteStop, ShipId,
+    AiPersonality, CombatTarget, DeathReason, FacilityMode, FacilitySlot, ModuleItem, NavMode,
+    OrbitFollowLock, RouteStop, ShipId,
 };
 pub use world::{
     DeathWalls, DustCloud, DustLobe, GalaxyConfig, GateStatus, PlanetKind, ProjectHost,

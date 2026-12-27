@@ -56,7 +56,7 @@ const emptyView = {
 };
 
 const welcome = (socket, shipId = 12, host = false) => socket.server({
-  case: 'welcome', value: { shipId, host, catalog: { facilitySlots: 16 } },
+  case: 'welcome', value: { shipId, host, catalog: { facilitySlots: 6 } },
 });
 const snapshot = (socket, epoch, seq, view = {}, viewer = {}, recording) => socket.server({
   case: 'snapshot', value: { epoch, seq, view: { ...emptyView, ...view }, viewer, recording },
@@ -73,7 +73,7 @@ async function connect(kernel, shipId = 12, onDisconnect, host = false) {
   welcome(socket, shipId, host);
   const session = await pending;
   assert.equal(session.shipId, shipId);
-  assert.equal(session.catalog.facility_slots, 16);
+  assert.equal(session.catalog.facility_slots, 6);
   return socket;
 }
 

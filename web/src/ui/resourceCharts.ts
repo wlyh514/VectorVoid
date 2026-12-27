@@ -96,6 +96,7 @@ function findBlueprint(catalog: StaticCatalog, id: string): BlueprintSpec | unde
 export function computeResourceProjection(
   view: PlayerView,
   horizonSec: ProjectionHorizon,
+  catalog?: StaticCatalog,
 ): ProjectionModel {
   const ship = view.self_ship;
   const flows = ship.rates.flows;
@@ -113,6 +114,7 @@ export function computeResourceProjection(
   let biomass = ship.resources.biomass;
   let mineral = ship.resources.mineral;
   let pop = ship.population;
+  let activePop = ship.rates.active_population;
 
   const fuelIn = flows.fuel_in_solar + flows.fuel_in_planet + flows.fuel_in_debris;
   const fuelOutSteady = flows.fuel_out_facilities + flows.fuel_out_weapons;
@@ -142,15 +144,24 @@ export function computeResourceProjection(
     ship.rates.active_population > 0.05
       ? flows.biomass_out_crew / ship.rates.active_population
       : 0.042;
-  const growthPerActivePop =
-    ship.rates.active_population > 0.05 && ship.rates.pop_growth > 0
-      ? ship.rates.pop_growth / ship.rates.active_population
-      : 0;
+  const basePopGrowth = catalog?.base_pop_growth_rate ?? (ship.rates.pop_growth > 0 ? ship.rates.pop_growth : 0.28);
+  const crewTransferRate = catalog?.crew_transfer_rate ?? 2.0;
+
+  // Total workstation cap of currently open (non-Off) facilities bounds awake demand.
+  let openWorkstations = 0;
+  for (const slot of ship.slots) {
+    if (slot.state === 'active' && slot.mode !== 'off') {
+      const spec = catalog ? findBlueprint(catalog, slot.module.blueprint) : undefined;
+      openWorkstations += spec?.workstations ?? Math.max(slot.target_workers, slot.workers);
+    }
+  }
 
   const minIn = flows.mineral_in_rocky + flows.mineral_in_ringed + flows.mineral_in_debris;
+  const minOut = flows.mineral_out_repair + flows.mineral_out_weapons;
 
   let fuelDepleteAt: number | null = fuel <= 0.01 ? 0 : null;
   let biomassDepleteAt: number | null = biomass <= 0.01 ? 0 : null;
+  let mineralDepleteAt: number | null = mineral <= 0.01 ? 0 : null;
   let fuelFullAt: number | null = fuel >= caps.fuel - 0.05 ? 0 : null;
   let biomassFullAt: number | null = biomass >= caps.biomass - 0.05 ? 0 : null;
   let mineralFullAt: number | null = mineral >= caps.mineral - 0.05 ? 0 : null;
@@ -175,9 +186,23 @@ export function computeResourceProjection(
       fuelFullAt = tCur;
     }
 
-    const effActive = biomass > 0.01 ? pop * ship.active_ratio : 0;
+    const desiredBudget = biomass > 0.01 ? pop * ship.active_ratio : 0;
+    const targetActive =
+      desiredBudget <= 0
+        ? 0
+        : openWorkstations > 0
+          ? Math.min(desiredBudget, openWorkstations)
+          : Math.min(desiredBudget, 1);
+    if (biomass <= 0.01) {
+      activePop = 0;
+    } else {
+      const diff = targetActive - activePop;
+      const step = Math.min(Math.abs(diff), crewTransferRate * dt);
+      activePop += Math.sign(diff) * step;
+    }
+
     const prevBio = biomass;
-    biomass = clamp(biomass + (bioIn - effActive * bioPerActivePop) * dt, 0, caps.biomass);
+    biomass = clamp(biomass + (bioIn - activePop * bioPerActivePop) * dt, 0, caps.biomass);
     if (biomassDepleteAt === null && prevBio > 0.01 && biomass <= 0.01) {
       biomassDepleteAt = tCur;
     }
@@ -186,14 +211,17 @@ export function computeResourceProjection(
     }
 
     const prevMin = mineral;
-    mineral = clamp(mineral + minIn * dt, 0, caps.mineral);
+    mineral = clamp(mineral + (minIn - minOut) * dt, 0, caps.mineral);
+    if (mineralDepleteAt === null && prevMin > 0.01 && mineral <= 0.01) {
+      mineralDepleteAt = tCur;
+    }
     if (mineralFullAt === null && prevMin < caps.mineral - 0.05 && mineral >= caps.mineral - 0.05) {
       mineralFullAt = tCur;
     }
 
     const prevPop = pop;
-    if (biomass > 1.0 && growthPerActivePop > 0) {
-      pop = clamp(pop + effActive * growthPerActivePop * dt, 0, caps.population);
+    if (biomass > 1.0 && basePopGrowth > 0) {
+      pop = clamp(pop + basePopGrowth * dt, 0, caps.population);
     }
     if (popFullAt === null && prevPop < caps.population - 0.05 && pop >= caps.population - 0.05) {
       popFullAt = tCur;
@@ -256,8 +284,8 @@ export function computeResourceProjection(
         ship.resources.mineral,
         mineral,
         caps.mineral,
-        ship.rates.mineral_net,
-        null,
+        ship.rates.mineral_net - flows.mineral_out_weapons,
+        mineralDepleteAt,
         mineralFullAt,
       ),
       population: mkRunway(
@@ -303,49 +331,35 @@ export function computeFlowBreakdown(
   const ship = view.self_ship;
   const flows = ship.rates.flows;
 
-  // Sub-bucket active facility fuel upkeep and active slot counts by FacilityKind
-  const upkeepByGroup = { research: 0, weapons: 0, factory: 0, habitat: 0, repair: 0 };
-  const slotsByKind: Record<FacilityKind, number> = {
-    residential: 0,
+  // Sub-bucket active facility fuel upkeep and actual staffed workers by FacilityKind
+  const upkeepByGroup = { research: 0, weapons: 0, repair: 0 };
+  const workersByKind: Record<FacilityKind, number> = {
     research: 0,
     artillery: 0,
     drones: 0,
     mine_launcher: 0,
-    storage: 0,
-    factory: 0,
     repair: 0,
     teleporter: 0,
     blackhole_generator: 0,
   };
-  let totalWorkingSlots = 0;
+  let totalSlotWorkers = 0;
 
   for (const slot of ship.slots) {
-    if (slot.state !== 'active' || !slot.enabled) continue;
+    if (slot.state !== 'active') continue;
     const spec = findBlueprint(catalog, slot.module.blueprint);
     if (!spec) continue;
-    totalWorkingSlots += 1;
-    slotsByKind[spec.kind] += 1;
-    if (spec.kind === 'research') upkeepByGroup.research += spec.fuel_upkeep;
-    else if (
-      spec.kind === 'artillery' ||
-      spec.kind === 'drones' ||
-      spec.kind === 'mine_launcher' ||
-      spec.kind === 'teleporter' ||
-      spec.kind === 'blackhole_generator'
-    ) {
-      upkeepByGroup.weapons += spec.fuel_upkeep;
-    } else if (spec.kind === 'factory') {
-      upkeepByGroup.factory += spec.fuel_upkeep;
-    } else if (spec.kind === 'repair') {
-      upkeepByGroup.repair += spec.fuel_upkeep;
-    } else {
-      upkeepByGroup.habitat += spec.fuel_upkeep;
+    if (slot.workers > 0.001) {
+      workersByKind[spec.kind] += slot.workers;
+      totalSlotWorkers += slot.workers;
     }
+    if (slot.mode === 'off' || slot.workers <= 0.05) continue;
+    if (spec.kind === 'research') upkeepByGroup.research += spec.fuel_upkeep;
+    else if (spec.kind === 'repair') upkeepByGroup.repair += spec.fuel_upkeep;
+    else upkeepByGroup.weapons += spec.fuel_upkeep;
   }
 
   // Scale facility upkeep buckets to match reported flows.fuel_out_facilities in case of mock fixture tweaks
-  const rawUpkeepSum =
-    upkeepByGroup.research + upkeepByGroup.weapons + upkeepByGroup.factory + upkeepByGroup.habitat + upkeepByGroup.repair;
+  const rawUpkeepSum = upkeepByGroup.research + upkeepByGroup.weapons + upkeepByGroup.repair;
   const upkeepScale = rawUpkeepSum > 0.001 ? flows.fuel_out_facilities / rawUpkeepSum : 0;
 
   const rawIncome: Array<{ id: string; label: string; value: number; color: string; icon: TablerIconName }> = [];
@@ -362,8 +376,6 @@ export function computeFlowBreakdown(
       { id: 'wfire', label: t('res.src_weapons_fire'), value: flows.fuel_out_weapons, color: '#f97393', icon: 'bolt' },
       { id: 'up-res', label: t('res.src_upkeep_research'), value: upkeepByGroup.research * upkeepScale, color: '#b38cf7', icon: 'microscope' },
       { id: 'up-wep', label: t('res.src_upkeep_weapons'), value: upkeepByGroup.weapons * upkeepScale, color: '#f28c6d', icon: 'target' },
-      { id: 'up-fac', label: t('res.src_upkeep_factory'), value: upkeepByGroup.factory * upkeepScale, color: '#df9b74', icon: 'tool' },
-      { id: 'up-hab', label: t('res.src_upkeep_habitat'), value: upkeepByGroup.habitat * upkeepScale, color: '#5ce0a0', icon: 'home-2' },
       { id: 'up-repair', label: t('res.src_upkeep_repair'), value: upkeepByGroup.repair * upkeepScale, color: '#71aac9', icon: 'shield-half' },
     );
   } else if (focus === 'biomass') {
@@ -371,21 +383,21 @@ export function computeFlowBreakdown(
       { id: 'habitable', label: t('res.src_habitable'), value: flows.biomass_in_planet, color: '#5ce0a0', icon: 'leaf' },
       { id: 'debris', label: t('res.src_debris'), value: flows.biomass_in_debris, color: '#4fd1c5', icon: 'package' },
     );
-    if (flows.biomass_out_crew > 0.004 && totalWorkingSlots > 0) {
-      const perSlotBio = flows.biomass_out_crew / totalWorkingSlots;
-      const weaponSlots =
-        slotsByKind.artillery +
-        slotsByKind.drones +
-        slotsByKind.mine_launcher +
-        slotsByKind.teleporter +
-        slotsByKind.blackhole_generator;
+    const totalCrew = Math.max(totalSlotWorkers, ship.rates.active_population);
+    if (flows.biomass_out_crew > 0.004 && totalCrew > 0.01) {
+      const perCrewBio = flows.biomass_out_crew / totalCrew;
+      const weaponWorkers =
+        workersByKind.artillery +
+        workersByKind.drones +
+        workersByKind.mine_launcher +
+        workersByKind.teleporter +
+        workersByKind.blackhole_generator;
+      const standbyWorkers = Math.max(0, ship.rates.active_population - totalSlotWorkers);
       rawExpense.push(
-        { id: 'crew-res', label: t('res.src_crew_research'), value: slotsByKind.research * perSlotBio, color: '#b38cf7', icon: 'microscope' },
-        { id: 'crew-wep', label: t('res.src_crew_weapons'), value: weaponSlots * perSlotBio, color: '#ef6c72', icon: 'target' },
-        { id: 'crew-fac', label: t('res.src_crew_factory'), value: slotsByKind.factory * perSlotBio, color: '#df9b74', icon: 'tool' },
-        { id: 'crew-hab', label: t('res.src_crew_habitat'), value: slotsByKind.residential * perSlotBio, color: '#5ce0a0', icon: 'home-2' },
-        { id: 'crew-sto', label: t('res.src_crew_storage'), value: slotsByKind.storage * perSlotBio, color: '#c8a25a', icon: 'box' },
-        { id: 'crew-repair', label: t('res.src_crew_repair'), value: slotsByKind.repair * perSlotBio, color: '#71aac9', icon: 'shield-half' },
+        { id: 'crew-res', label: t('res.src_crew_research'), value: workersByKind.research * perCrewBio, color: '#b38cf7', icon: 'microscope' },
+        { id: 'crew-wep', label: t('res.src_crew_weapons'), value: weaponWorkers * perCrewBio, color: '#ef6c72', icon: 'target' },
+        { id: 'crew-repair', label: t('res.src_crew_repair'), value: workersByKind.repair * perCrewBio, color: '#71aac9', icon: 'shield-half' },
+        { id: 'crew-standby', label: t('res.src_crew_standby'), value: standbyWorkers * perCrewBio, color: '#5ce0a0', icon: 'user' },
       );
     } else if (flows.biomass_out_crew > 0.004) {
       rawExpense.push({
@@ -402,21 +414,15 @@ export function computeFlowBreakdown(
       { id: 'ringed', label: t('res.src_ringed_min'), value: flows.mineral_in_ringed, color: '#4fd1c5', icon: 'world' },
       { id: 'debris', label: t('res.src_debris'), value: flows.mineral_in_debris, color: '#5ce0a0', icon: 'package' },
     );
-    rawExpense.push({
-      id: 'fab',
-      label: t('res.src_factory_draw'),
-      value: flows.factory_mineral_rate,
-      color: '#c8a25a',
-      icon: 'tool',
-    });
+    rawExpense.push(
+      { id: 'rep-min', label: t('res.src_repair_mineral'), value: flows.mineral_out_repair, color: '#71aac9', icon: 'shield-half' },
+      { id: 'wep-min', label: t('res.src_artillery_mineral'), value: flows.mineral_out_weapons, color: '#ef6c72', icon: 'bolt' },
+      { id: 'fab', label: t('res.src_factory_draw'), value: flows.factory_mineral_rate, color: '#c8a25a', icon: 'tool' },
+    );
   } else if (focus === 'population') {
-    rawIncome.push({
-      id: 'pop-growth',
-      label: t('res.src_pop_growth'),
-      value: Math.max(0, ship.rates.pop_growth),
-      color: '#b38cf7',
-      icon: 'home-2',
-    });
+    rawIncome.push(
+      { id: 'pop-growth', label: t('res.src_pop_growth'), value: Math.max(0, ship.rates.pop_growth), color: '#b38cf7', icon: 'user' },
+    );
     rawExpense.push({
       id: 'crew-bio',
       label: t('res.src_crew_bio'),
@@ -435,7 +441,8 @@ export function computeFlowBreakdown(
     rawExpense.push(
       { id: 'engines', label: t('res.src_engines'), value: flows.fuel_out_engines, color: '#ef6c72', icon: 'engine' },
       { id: 'upkeep', label: t('res.src_upkeep_all'), value: flows.fuel_out_facilities, color: '#f2b66d', icon: 'tool' },
-      { id: 'weapons', label: t('res.src_weapons_fire'), value: flows.fuel_out_weapons, color: '#f97393', icon: 'bolt' },
+      { id: 'weapons', label: t('res.src_weapons_fire'), value: flows.fuel_out_weapons + flows.mineral_out_weapons, color: '#f97393', icon: 'bolt' },
+      { id: 'repair', label: t('res.src_repair_mineral'), value: flows.mineral_out_repair, color: '#71aac9', icon: 'shield-half' },
       { id: 'crew', label: t('res.src_crew_bio'), value: flows.biomass_out_crew, color: '#5ce0a0', icon: 'user' },
       { id: 'factory', label: t('res.src_factory_draw'), value: flows.factory_mineral_rate, color: '#c8a25a', icon: 'box' },
     );
@@ -710,7 +717,7 @@ export function renderResourcesPanelHtml(
 ): string {
   const ship = view.self_ship;
   const perYear = t('time.per_year');
-  const model = computeResourceProjection(view, horizon);
+  const model = computeResourceProjection(view, horizon, catalog);
   const breakdown = computeFlowBreakdown(view, catalog, focus);
 
   const filterTabs: Array<{ id: ResourceFocus; label: string; color: string }> = [

@@ -395,9 +395,17 @@ pub(super) fn engage(ctx: &AiContext<'_>, contacts: &Contacts<'_>, plan: Plan, o
         && econ.resources.fuel > 12.0
         && econ.slots.iter().enumerate().any(|(s, slot)| {
             combat.cooldowns[s] <= 0.0
-                && slot
-                    .active_blueprint()
-                    .is_some_and(|bp| bp.spec().kind == FacilityKind::MineLauncher)
+                && matches!(
+                    slot,
+                    crate::ship::FacilitySlot::Active {
+                        module,
+                        mode,
+                        workers,
+                        ..
+                    } if *mode != crate::ship::FacilityMode::Off
+                        && *workers >= 1.0
+                        && module.blueprint.spec().kind == FacilityKind::MineLauncher
+                )
         })
     {
         let dir = (a.pos - pos).normalized_or_zero();

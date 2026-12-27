@@ -29,33 +29,76 @@ interface WindowStoryArgs {
   autoEquip: boolean;
 }
 
+function recomputeMockTargets(
+  slots: PlayerView['self_ship']['slots'],
+  budget: number,
+): { slots: PlayerView['self_ship']['slots']; targetActive: number } {
+  const caps = slots.map((sl) =>
+    sl.state === 'active'
+      ? (MOCK_CATALOG.blueprints.find((b) => b.id === sl.module.blueprint)?.workstations ?? 5)
+      : 0,
+  );
+  const targets = slots.map(() => 0);
+  const fill = (wantMode: 'prioritized' | 'normal', rem: number): number => {
+    let left = rem;
+    for (let iter = 0; iter < slots.length && left > 1e-9; iter++) {
+      const idxs = slots
+        .map((sl, i) => (sl.state === 'active' && sl.mode === wantMode && targets[i]! + 1e-9 < caps[i]! ? i : -1))
+        .filter((i) => i >= 0);
+      if (idxs.length === 0) break;
+      const share = left / idxs.length;
+      for (const i of idxs) {
+        const give = Math.min(caps[i]! - targets[i]!, share);
+        targets[i] = targets[i]! + give;
+        left -= give;
+      }
+    }
+    return left;
+  };
+  const rem = fill('prioritized', budget);
+  fill('normal', rem);
+  const nextSlots = slots.map((sl, i) =>
+    sl.state === 'active' ? { ...sl, target_workers: targets[i]! } : sl,
+  );
+  const targetActive = targets.reduce((a, b) => a + b, 0);
+  return { slots: nextSlots, targetActive };
+}
+
 function applyMockCommand(view: PlayerView, cmd: Command): PlayerView {
   const s = view.self_ship;
   if (cmd.type === 'set_active_pop_ratio') {
-    const activePop = s.population * cmd.ratio;
-    const activeSlots = s.slots.filter((sl) => sl.state === 'active' && sl.enabled).length || 1;
-    const bioOut = activePop * 0.042;
+    const budget = s.population * cmd.ratio;
+    const { slots, targetActive } = recomputeMockTargets(s.slots, budget);
+    const bioOut = s.rates.active_population * 0.042;
     return {
       ...view,
       self_ship: {
         ...s,
         active_ratio: cmd.ratio,
         biomass_depleted: cmd.ratio === 0 && s.resources.biomass <= 0,
+        slots,
         rates: {
           ...s.rates,
-          active_population: activePop,
-          workers_per_slot: activePop / activeSlots,
+          target_active_population: targetActive,
           biomass_net: s.rates.flows.biomass_in_planet - bioOut,
           flows: { ...s.rates.flows, biomass_out_crew: bioOut },
         },
       },
     };
   }
-  if (cmd.type === 'toggle_slot') {
-    const nextSlots = s.slots.map((sl, i) =>
-      i === cmd.slot_index && sl.state === 'active' ? { ...sl, enabled: cmd.enabled } : sl,
+  if (cmd.type === 'set_slot_mode') {
+    const updated = s.slots.map((sl, i) =>
+      i === cmd.slot_index && sl.state === 'active' ? { ...sl, mode: cmd.mode } : sl,
     );
-    return { ...view, self_ship: { ...s, slots: nextSlots } };
+    const { slots, targetActive } = recomputeMockTargets(updated, s.population * s.active_ratio);
+    return {
+      ...view,
+      self_ship: {
+        ...s,
+        slots,
+        rates: { ...s.rates, target_active_population: targetActive },
+      },
+    };
   }
   if (cmd.type === 'unequip_slot') {
     const cur = s.slots[cmd.slot_index];

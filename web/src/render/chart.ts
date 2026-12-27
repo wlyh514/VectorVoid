@@ -1799,7 +1799,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     let maxDrones = 0;
     if (catalog) {
       for (const slot of s.slots) {
-        if (slot.state !== 'active' || !slot.enabled) continue;
+        if (slot.state !== 'active' || slot.mode === 'off') continue;
         const spec = catalog.blueprints.find((b) => b.id === slot.module.blueprint);
         if (!spec?.weapon) continue;
         if (spec.kind === 'artillery') maxArtillery = Math.max(maxArtillery, spec.weapon.range);

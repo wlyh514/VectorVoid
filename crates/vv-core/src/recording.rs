@@ -366,7 +366,7 @@ fn valid_command(world: &GameWorld, command: &Command) -> bool {
         | Command::ClearRoute
         | Command::EquipModule { .. }
         | Command::UnequipSlot { .. }
-        | Command::ToggleSlot { .. }
+        | Command::SetSlotMode { .. }
         | Command::SetAutoEquip { .. }
         | Command::QueueFactory { .. }
         | Command::CancelFactoryQueue { .. }

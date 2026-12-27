@@ -24,11 +24,12 @@ use crate::protocol::{
     SpecialProjectView, StarView, WarpGateView, WormholeView,
 };
 use crate::ship::{
-    AiPersonality, CombatTarget, DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode,
-    OrbitFollowLock, RouteStop, ShipCombat, ShipEconomy, ShipHull, ShipId, ShipIntel, ShipMeta,
-    ShipNav, ShipPhysics, ShipTech, BASE_BIOMASS_CAP, BASE_FUEL_CAP, BASE_MAX_HP,
-    BASE_MINERAL_CAP, BASE_POP_CAP, BASE_SENSOR_RANGE, FACILITY_SLOTS, LV2_SENSOR_MULTIPLIER,
-    MAX_CRUISE_SPEED, MIN_CRUISE_SPEED,
+    AiPersonality, CombatTarget, DeathReason, EconomyRates, FacilityMode, FacilitySlot, ModuleItem,
+    NavMode, OrbitFollowLock, RouteStop, ShipCombat, ShipEconomy, ShipHull, ShipId, ShipIntel,
+    ShipMeta, ShipNav, ShipPhysics, ShipTech, BASE_BIOMASS_CAP, BASE_FACTORY_WORK_RATE,
+    BASE_FUEL_CAP, BASE_MAX_HP, BASE_MINERAL_CAP, BASE_POP_CAP, BASE_POP_GROWTH_RATE,
+    BASE_SENSOR_RANGE, CREW_TRANSFER_RATE, FACILITY_SLOTS, LV2_SENSOR_MULTIPLIER, MAX_CRUISE_SPEED,
+    MIN_CRUISE_SPEED,
 };
 use crate::world::{
     Galaxy, GateStatus, PlanetKind, ProjectHost, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS,
@@ -41,8 +42,6 @@ const PLANET_BIOMASS_EXTRACT_RATE: f64 = 4.6;
 const PLANET_MINERAL_EXTRACT_RATE: f64 = 4.2;
 const PLANET_RINGED_FUEL_RATE: f64 = 1.4;
 const WEAPON_FUEL_RATE_TAU: f64 = 4.0;
-// A lab has finite workstations. More throughput requires more labs or a better lab.
-const LAB_WORKSTATIONS: f64 = 7.0;
 const ATTACK_NOTICE_INTERVAL: f64 = 4.0;
 const AI_THINK_INTERVAL_TICKS: u64 = 30; // 0.5s decision cadence
 const MAX_EVENTS_PER_SHIP: usize = 32;
@@ -138,6 +137,9 @@ impl GameWorld {
             gate_activate_time: GATE_ACTIVATE_TIME,
             gate_dock_radius: GATE_DOCK_RADIUS,
             gate_extract_radius: GATE_EXTRACT_RADIUS,
+            base_factory_work_rate: BASE_FACTORY_WORK_RATE,
+            base_pop_growth_rate: BASE_POP_GROWTH_RATE,
+            crew_transfer_rate: CREW_TRANSFER_RATE,
             blueprints: &BLUEPRINTS,
             techs: &TECHS,
             special_projects: &SPECIAL_PROJECTS,
@@ -285,26 +287,21 @@ impl GameWorld {
 
         let mut slots = [FacilitySlot::Empty; FACILITY_SLOTS];
         let starter_equipped = [
-            BlueprintId::HabitatModule,
             BlueprintId::ResearchLab,
-            BlueprintId::Fabricator,
-            BlueprintId::CargoHold,
             BlueprintId::DefenseDrones,
         ];
         for (i, &bp) in starter_equipped.iter().enumerate() {
             let item = self.alloc_item(bp);
-            slots[i] = FacilitySlot::Active {
-                module: item,
-                enabled: true,
-            };
+            slots[i] = FacilitySlot::active(item, FacilityMode::Normal);
         }
 
         let mut econ = ShipEconomy {
             resources: ResourcePool::new(92.0, 80.0, 62.0),
             caps: ResourcePool::new(BASE_FUEL_CAP, BASE_BIOMASS_CAP, BASE_MINERAL_CAP),
-            population: 38.0,
+            population: 24.0,
             max_population: BASE_POP_CAP,
             active_ratio: 0.85,
+            standby_crew: 0.0,
             biomass_depleted: false,
             slots,
             inventory: Vec::with_capacity(2),
@@ -313,13 +310,6 @@ impl GameWorld {
             factory_progress: 0.0,
             active_special_project: None,
             rates: EconomyRates::default(),
-        };
-        let active_slots = econ.active_slot_count();
-        econ.rates.active_population = econ.population * econ.active_ratio;
-        econ.rates.workers_per_slot = if active_slots > 0 {
-            econ.rates.active_population / active_slots as f64
-        } else {
-            0.0
         };
 
         let mut tech = ShipTech::default();
@@ -342,9 +332,10 @@ impl GameWorld {
         }
 
         econ.upgrade_facilities(&tech);
+        econ.snap_workers_to_targets();
 
         // Draw two different cargo modules after applying the starting tech grants.
-        let mut unlocked = [BlueprintId::HabitatModule; BLUEPRINTS.len()];
+        let mut unlocked = [BlueprintId::ResearchLab; BLUEPRINTS.len()];
         let mut count = 0;
         for spec in &BLUEPRINTS {
             if tech.blueprint_unlocked(spec.id) {
@@ -514,6 +505,7 @@ impl GameWorld {
                         if clamped > 0.0 {
                             econ.biomass_depleted = false;
                         }
+                        econ.recompute_worker_targets();
                     }
                 }
             }
@@ -537,13 +529,7 @@ impl GameWorld {
                     }
                     econ.slots[slot_index] = FacilitySlot::equipping(item);
                     econ.recompute_caps();
-                    let active_slots = econ.active_slot_count();
-                    econ.rates.active_population = econ.population * econ.active_ratio;
-                    econ.rates.workers_per_slot = if active_slots > 0 {
-                        econ.rates.active_population / active_slots as f64
-                    } else {
-                        0.0
-                    };
+                    econ.recompute_worker_targets();
                 }
             }
             Command::UnequipSlot { slot_index } => {
@@ -558,29 +544,21 @@ impl GameWorld {
                         econ.inventory.push(module);
                         econ.slots[slot_index] = FacilitySlot::Empty;
                         econ.recompute_caps();
-                        let active_slots = econ.active_slot_count();
-                        econ.rates.active_population = econ.population * econ.active_ratio;
-                        econ.rates.workers_per_slot = if active_slots > 0 {
-                            econ.rates.active_population / active_slots as f64
-                        } else {
-                            0.0
-                        };
+                        econ.recompute_worker_targets();
                     }
                 }
             }
-            Command::ToggleSlot {
-                slot_index,
-                enabled,
-            } => {
+            Command::SetSlotMode { slot_index, mode } => {
                 if slot_index >= FACILITY_SLOTS {
                     return;
                 }
                 if let FacilitySlot::Active {
-                    enabled: ref mut flag,
+                    mode: ref mut slot_mode,
                     ..
                 } = self.economies[idx].slots[slot_index]
                 {
-                    *flag = enabled;
+                    *slot_mode = mode;
+                    self.economies[idx].recompute_worker_targets();
                 }
             }
             Command::SetAutoEquip { enabled } => {
@@ -660,14 +638,22 @@ impl GameWorld {
                 self.combats[idx].auto_engage = enabled;
             }
             Command::DeployMine { dir_x, dir_y } => {
-                // Find first ready active MineLauncher slot.
+                // Find first ready, staffed active MineLauncher slot.
                 let mut launcher_slot = None;
                 for s in 0..FACILITY_SLOTS {
-                    if let Some(bp) = self.economies[idx].slots[s].active_blueprint() {
-                        if bp.spec().kind == FacilityKind::MineLauncher
+                    if let FacilitySlot::Active {
+                        module,
+                        mode,
+                        workers,
+                        ..
+                    } = self.economies[idx].slots[s]
+                    {
+                        if mode != FacilityMode::Off
+                            && workers >= 1.0
+                            && module.blueprint.spec().kind == FacilityKind::MineLauncher
                             && self.combats[idx].cooldowns[s] <= 0.0
                         {
-                            launcher_slot = Some((s, bp));
+                            launcher_slot = Some((s, module.blueprint));
                             break;
                         }
                     }
@@ -704,11 +690,19 @@ impl GameWorld {
                 }
                 let mut ready_slot = None;
                 for s in 0..FACILITY_SLOTS {
-                    if let Some(bp) = self.economies[idx].slots[s].active_blueprint() {
-                        if bp.spec().kind == FacilityKind::Teleporter
+                    if let FacilitySlot::Active {
+                        module,
+                        mode,
+                        workers,
+                        ..
+                    } = self.economies[idx].slots[s]
+                    {
+                        if mode != FacilityMode::Off
+                            && workers >= 1.0
+                            && module.blueprint.spec().kind == FacilityKind::Teleporter
                             && self.combats[idx].cooldowns[s] <= 0.0
                         {
-                            ready_slot = Some((s, bp));
+                            ready_slot = Some((s, module.blueprint));
                             break;
                         }
                     }
@@ -759,11 +753,19 @@ impl GameWorld {
                 }
                 let mut ready_slot = None;
                 for s in 0..FACILITY_SLOTS {
-                    if let Some(bp) = self.economies[idx].slots[s].active_blueprint() {
-                        if bp.spec().kind == FacilityKind::BlackholeGenerator
+                    if let FacilitySlot::Active {
+                        module,
+                        mode,
+                        workers,
+                        ..
+                    } = self.economies[idx].slots[s]
+                    {
+                        if mode != FacilityMode::Off
+                            && workers >= 1.0
+                            && module.blueprint.spec().kind == FacilityKind::BlackholeGenerator
                             && self.combats[idx].cooldowns[s] <= 0.0
                         {
-                            ready_slot = Some((s, bp));
+                            ready_slot = Some((s, module.blueprint));
                             break;
                         }
                     }
@@ -1035,6 +1037,10 @@ impl GameWorld {
                 if econ.rates.flows.fuel_out_weapons < 1e-4 {
                     econ.rates.flows.fuel_out_weapons = 0.0;
                 }
+                econ.rates.flows.mineral_out_weapons *= (1.0 - dt / WEAPON_FUEL_RATE_TAU).max(0.0);
+                if econ.rates.flows.mineral_out_weapons < 1e-4 {
+                    econ.rates.flows.mineral_out_weapons = 0.0;
+                }
 
                 if out.star_impact {
                     self.kill_ship(i as ShipId, DeathReason::StarImpact);
@@ -1161,7 +1167,6 @@ impl GameWorld {
             }
             let damaged_hull = hull.hp < hull.max_hp;
 
-            let mut caps_dirty = false;
             let econ = &mut self.economies[i];
 
             // Advance equipping timers.
@@ -1172,11 +1177,7 @@ impl GameWorld {
                 {
                     let next_rem = remaining - dt;
                     if next_rem <= 0.0 {
-                        *slot = FacilitySlot::Active {
-                            module,
-                            enabled: true,
-                        };
-                        caps_dirty = true;
+                        *slot = FacilitySlot::active(module, FacilityMode::Normal);
                     } else if let FacilitySlot::Equipping {
                         remaining: ref mut r,
                         ..
@@ -1185,16 +1186,6 @@ impl GameWorld {
                         *r = next_rem;
                     }
                 }
-            }
-            if caps_dirty {
-                econ.recompute_caps();
-                let active_slots = econ.active_slot_count();
-                econ.rates.active_population = econ.population * econ.active_ratio;
-                econ.rates.workers_per_slot = if active_slots > 0 {
-                    econ.rates.active_population / active_slots as f64
-                } else {
-                    0.0
-                };
             }
 
             // Planet orbit resource extraction (Biomass from Habitable, Mineral from Rocky, trace Fuel from Ringed).
@@ -1248,8 +1239,11 @@ impl GameWorld {
             econ.rates.flows.mineral_in_ringed = ringed_mineral_gain;
             econ.rates.flows.fuel_in_planet = fuel_planet_gain;
 
+            // Step crew hibernation and inter-facility movement at fixed CREW_TRANSFER_RATE pop/yr.
+            econ.step_crew_transfer(dt);
+
             // Active population & biomass consumption.
-            let active_pop = econ.population * econ.active_ratio;
+            let active_pop = econ.rates.active_population;
             let bio_burn = active_pop * BIOMASS_PER_ACTIVE_POP_SEC * bio_eff;
             let bio_net = biomass_gain - bio_burn;
             let caps = econ.caps;
@@ -1264,49 +1258,54 @@ impl GameWorld {
             }
 
             let mut bio_just_depleted = false;
-            if econ.resources.biomass <= 0.001 && econ.active_ratio > 0.0 {
-                // Biomass depletion deactivates all active population on board!
+            if econ.resources.biomass <= 0.001 && (econ.active_ratio > 0.0 || active_pop > 0.0) {
+                // Biomass depletion forces immediate cryo-shutdown of all active population!
                 econ.active_ratio = 0.0;
                 econ.biomass_depleted = true;
                 bio_just_depleted = true;
+                econ.step_crew_transfer(0.0);
             }
 
-            let eff_active_pop = econ.population * econ.active_ratio;
-            let active_slots = econ.active_slot_count();
-            let workers_per_slot = if active_slots > 0 {
-                eff_active_pop / active_slots as f64
-            } else {
-                0.0
-            };
-
-            // Distribute active population evenly across all non-empty active facilities.
-            let mut pop_growth = 0.0;
+            // Evaluate per-slot facility outputs using each slot's actual staffed workers.
             let mut raw_research = 0.0;
-            let mut factory_work = 0.0;
-            let mut hull_repair = 0.0;
+            let mut hull_repair_hp_rate = 0.0;
+            let mut hull_repair_min_rate = 0.0;
             let mut fuel_upkeep = 0.0;
             let mut drone_jamming = 0.0;
             let mut research_stations = 0usize;
 
             for slot in &econ.slots {
-                if let Some(bp) = slot.active_blueprint() {
-                    let spec = bp.spec();
-                    fuel_upkeep += spec.fuel_upkeep;
-                    pop_growth += workers_per_slot * spec.pop_growth_per_worker;
-                    raw_research += workers_per_slot.min(LAB_WORKSTATIONS) * spec.research_per_worker;
-                    factory_work += workers_per_slot * spec.factory_work_per_worker;
+                if let FacilitySlot::Active {
+                    module,
+                    mode,
+                    workers,
+                    ..
+                } = *slot
+                {
+                    if mode == FacilityMode::Off {
+                        continue;
+                    }
+                    let spec = module.blueprint.spec();
+                    let cap = f64::from(spec.workstations);
+                    let staffed_workers = workers.min(cap);
+                    if staffed_workers > 0.05 {
+                        fuel_upkeep += spec.fuel_upkeep;
+                    }
+                    raw_research += staffed_workers * spec.research_per_worker;
                     if damaged_hull {
                         if let Some(repair) = spec.hull_repair {
-                            hull_repair += workers_per_slot.min(f64::from(repair.workstations))
-                                * repair.hp_per_worker;
+                            let r_cap = f64::from(repair.workstations);
+                            let hp_rate = workers.min(r_cap) * repair.hp_per_worker;
+                            hull_repair_hp_rate += hp_rate;
+                            hull_repair_min_rate += hp_rate * repair.mineral_per_hp;
                         }
                     }
                     if spec.kind == FacilityKind::Research {
                         research_stations += 1;
                     }
                     if let Some(w) = spec.weapon {
-                        if spec.kind == FacilityKind::Drones && workers_per_slot > 0.5 {
-                            let staff_factor = (workers_per_slot / 5.0).clamp(0.25, 1.0);
+                        if spec.kind == FacilityKind::Drones && staffed_workers > 0.5 {
+                            let staff_factor = (staffed_workers / cap.max(1.0)).clamp(0.25, 1.0);
                             drone_jamming += w.artillery_jamming * staff_factor;
                         }
                     }
@@ -1315,32 +1314,56 @@ impl GameWorld {
 
             // Leave a maneuvering reserve so weak solar flux can restart a stranded ship.
             let powered_facilities = econ.resources.fuel >= 0.5 + fuel_upkeep * dt;
+            let mut mineral_out_repair = 0.0;
             if powered_facilities {
-                econ.resources.add_clamped(ResourceKind::Fuel, -fuel_upkeep * dt, caps.fuel);
-                if hull_repair > 0.0 {
-                    hull.hp = (hull.hp + hull_repair * dt).min(hull.max_hp);
+                econ.resources
+                    .add_clamped(ResourceKind::Fuel, -fuel_upkeep * dt, caps.fuel);
+                if hull_repair_hp_rate > 0.0 && hull_repair_min_rate > 0.0 {
+                    let hp_needed = (hull.max_hp - hull.hp).max(0.0);
+                    let desired_hp = (hull_repair_hp_rate * dt).min(hp_needed);
+                    let min_per_hp = hull_repair_min_rate / hull_repair_hp_rate;
+                    let desired_min = desired_hp * min_per_hp;
+                    let scale = if desired_min > 1e-12 {
+                        (econ.resources.mineral / desired_min).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let actual_hp = desired_hp * scale;
+                    let actual_min = desired_min * scale;
+                    if actual_hp > 0.0 {
+                        hull.hp = (hull.hp + actual_hp).min(hull.max_hp);
+                        econ.resources.mineral = (econ.resources.mineral - actual_min).max(0.0);
+                        mineral_out_repair = actual_min / dt;
+                    }
                 }
             } else {
                 fuel_upkeep = 0.0;
             }
             econ.rates.fuel_net -= fuel_upkeep;
             econ.rates.biomass_net = bio_net;
-            econ.rates.mineral_net = mineral_gain;
-            econ.rates.active_population = eff_active_pop;
-            econ.rates.workers_per_slot = workers_per_slot;
+            econ.rates.mineral_net = mineral_gain - mineral_out_repair;
             econ.rates.flows.fuel_out_facilities = fuel_upkeep;
             econ.rates.flows.biomass_out_crew = bio_burn;
+            econ.rates.flows.mineral_out_repair = mineral_out_repair;
 
             self.combats[i].drone_jamming = drone_jamming.min(0.60);
 
-            // Population growth (Residential Districts).
-            if econ.resources.biomass > 1.0 && pop_growth > 0.0 {
+            // Constant population growth whenever biomass reserves exist.
+            if econ.resources.biomass > 1.0 && econ.population < econ.max_population {
                 let prev = econ.population;
-                econ.population = (econ.population + pop_growth * dt).min(econ.max_population);
+                econ.population =
+                    (econ.population + BASE_POP_GROWTH_RATE * dt).min(econ.max_population);
                 econ.rates.pop_growth = (econ.population - prev) / dt;
             } else {
                 econ.rates.pop_growth = 0.0;
             }
+
+            // Built-in ship fabricator runs at a constant rate while powered.
+            let factory_work = if powered_facilities {
+                BASE_FACTORY_WORK_RATE
+            } else {
+                0.0
+            };
 
             // Check active special project eligibility (must remain orbiting host while uncompleted).
             let mut active_sp_idx: Option<usize> = None;
@@ -1979,34 +2002,49 @@ impl GameWorld {
                 }
             };
             let dist = pos.dist(t_pos);
-            let workers = self.economies[i].rates.workers_per_slot;
-            if workers < 0.25 {
-                continue; // Unstaffed weapons cannot fire!
-            }
-            let crew_accuracy_factor = (0.55 + (workers / 8.0).min(0.45)).clamp(0.55, 1.0);
 
             for s in 0..FACILITY_SLOTS {
                 if self.combats[i].cooldowns[s] > 0.0 {
                     continue;
                 }
-                let Some(bp) = self.economies[i].slots[s].active_blueprint() else {
+                let FacilitySlot::Active {
+                    module,
+                    mode,
+                    workers,
+                    ..
+                } = self.economies[i].slots[s]
+                else {
                     continue;
                 };
-                let spec = bp.spec();
+                if mode == FacilityMode::Off || workers < 0.25 {
+                    continue; // Shut off or unstaffed weapons cannot fire!
+                }
+                let spec = module.blueprint.spec();
                 if !matches!(spec.kind, FacilityKind::Artillery | FacilityKind::Drones) {
                     continue;
                 }
                 let Some(w) = spec.weapon else {
                     continue;
                 };
-                if dist > w.range || self.economies[i].resources.fuel < w.fuel_per_shot {
+                if dist > w.range
+                    || self.economies[i].resources.fuel < w.fuel_per_shot
+                    || self.economies[i].resources.mineral < w.mineral_per_shot
+                {
                     continue;
                 }
+                let crew_cap = f64::from(spec.workstations).max(1.0);
+                let crew_accuracy_factor =
+                    (0.55 + 0.45 * (workers / crew_cap).min(1.0)).clamp(0.55, 1.0);
 
                 // Fire weapon!
                 self.economies[i].resources.fuel -= w.fuel_per_shot;
                 self.economies[i].rates.flows.fuel_out_weapons +=
                     w.fuel_per_shot / WEAPON_FUEL_RATE_TAU;
+                if w.mineral_per_shot > 0.0 {
+                    self.economies[i].resources.mineral -= w.mineral_per_shot;
+                    self.economies[i].rates.flows.mineral_out_weapons +=
+                        w.mineral_per_shot / WEAPON_FUEL_RATE_TAU;
+                }
                 self.combats[i].cooldowns[s] = w.cooldown;
 
                 // Compute hit chance (Drones reduce opponent artillery accuracy!).
@@ -2975,13 +3013,14 @@ mod tests {
         w.navs[1].route = vec![RouteStop::OrbitStar { star_id: star.id, radius, direction: 1 }];
         w.navs[1].mode = NavMode::Orbiting;
         w.navs[1].lock = Some(crate::physics::build_star_orbit_lock(pos, star, radius, 1));
-        for slot in 0..12 {
-            w.economies[1].slots[slot] = FacilitySlot::Active {
-                module: w.alloc_item(BlueprintId::QuantumObservatory),
-                enabled: true,
-            };
+        for slot in 0..FACILITY_SLOTS {
+            w.economies[1].slots[slot] = FacilitySlot::active(
+                w.alloc_item(BlueprintId::QuantumObservatory),
+                FacilityMode::Normal,
+            );
         }
         w.economies[1].recompute_caps();
+        w.economies[1].snap_workers_to_targets();
         w.step_ticks(10 * 60);
         let fuel = w.economies[1].resources.fuel;
         assert!(fuel > 42.0, "must rebuild a combat reserve, got {fuel}");
@@ -3011,7 +3050,7 @@ mod tests {
         let blueprint = BlueprintId::ResearchLab;
         let upgraded = BlueprintId::QuantumObservatory;
         let item = w.alloc_item(blueprint);
-        w.economies[0].slots[6] = FacilitySlot::equipping(item);
+        w.economies[0].slots[3] = FacilitySlot::equipping(item);
         let cargo = w.alloc_item(blueprint);
         w.economies[0].inventory.push(cargo);
         for _ in 0..2 {
@@ -3021,8 +3060,8 @@ mod tests {
         w.complete_tech(0, TechId::QuantumOptics);
         w.apply_command(0, Command::QueueFactory { blueprint });
         let econ = &w.economies[0];
-        assert_eq!(econ.slots[1].active_blueprint(), Some(upgraded));
-        assert!(matches!(econ.slots[6], FacilitySlot::Equipping { module, remaining, .. }
+        assert_eq!(econ.slots[0].active_blueprint(), Some(upgraded));
+        assert!(matches!(econ.slots[3], FacilitySlot::Equipping { module, remaining, .. }
             if module.item_id == item.item_id && module.blueprint == upgraded
                 && remaining == blueprint.spec().equip_time));
         assert_eq!(econ.inventory.last().unwrap().blueprint, upgraded);
@@ -3034,7 +3073,9 @@ mod tests {
     #[test]
     fn factory_uses_free_slots_at_completion_and_never_replaces_modules() {
         let mut w = GameWorld::new(MatchConfig::default());
-        let blueprint = BlueprintId::CargoHold;
+        w.economies[0].resources.mineral = BASE_MINERAL_CAP;
+        w.economies[0].resources.fuel = BASE_FUEL_CAP;
+        let blueprint = BlueprintId::ResearchLab;
         let finish = |w: &mut GameWorld| {
             w.economies[0].factory_progress = blueprint.spec().build_work;
             w.step_economy_and_research(SIM_DT);
@@ -3061,7 +3102,7 @@ mod tests {
 
         for index in (first_empty + 1)..FACILITY_SLOTS {
             let module = w.alloc_item(blueprint);
-            w.economies[0].slots[index] = FacilitySlot::Active { module, enabled: false };
+            w.economies[0].slots[index] = FacilitySlot::active(module, FacilityMode::Off);
         }
         w.apply_command(0, Command::QueueFactory { blueprint });
         finish(&mut w);
@@ -3092,7 +3133,10 @@ mod tests {
         w.step_ticks((item.blueprint.spec().equip_time / SIM_DT).ceil() as u32 + 1);
         assert!(matches!(
             w.economies[0].slots[empty_slot],
-            FacilitySlot::Active { enabled: true, .. }
+            FacilitySlot::Active {
+                mode: FacilityMode::Normal,
+                ..
+            }
         ));
     }
 
@@ -3100,7 +3144,9 @@ mod tests {
     fn repair_bay_must_be_unlocked_built_and_equipped_before_healing() {
         let mut w = GameWorld::new(MatchConfig::default());
         w.galaxy.planets.clear();
-        w.economies[0].population = 72.0;
+        w.economies[0].population = BASE_POP_CAP;
+        w.economies[0].resources.mineral = 120.0;
+        w.economies[0].resources.fuel = 120.0;
         w.techs[0] = ShipTech {
             completed_mask: TechId::ClassicalMechanics.bit() | TechId::CoreDrills.bit(),
             ..ShipTech::default()
@@ -3124,7 +3170,8 @@ mod tests {
         w.step_economy_and_research(SIM_DT);
         w.apply_command(0, Command::QueueFactory { blueprint });
         assert_eq!(w.economies[0].factory_queue[0].blueprint, blueprint);
-        for _ in 0..900 {
+        // Constant factory rate (1.8/yr) builds 32-work RepairBay in ~17.8 yr (~1068 ticks).
+        for _ in 0..1200 {
             w.step_economy_and_research(SIM_DT);
         }
 
@@ -3154,55 +3201,72 @@ mod tests {
             w.step_economy_and_research(SIM_DT);
         }
         assert_eq!(w.hulls[0].hp, damaged_hp); // Still equipping.
-        for _ in 0..420 {
+        // Equipping finishes after 7 yr (420 ticks), then crew transfers in at 2 pop/yr.
+        for _ in 0..540 {
             w.step_economy_and_research(SIM_DT);
         }
         assert!(w.hulls[0].hp > damaged_hp);
     }
 
     #[test]
-    fn repair_bays_scale_with_crew_and_stop_without_power_or_staff() {
+    fn repair_bays_scale_with_crew_consume_mineral_and_stop_without_resources_or_staff() {
         let mut w = GameWorld::new(MatchConfig::default());
         w.galaxy.planets.clear();
         w.economies[0].slots = [FacilitySlot::Empty; FACILITY_SLOTS];
         for slot_index in 0..2 {
             let module = w.alloc_item(BlueprintId::RepairBay);
-            w.economies[0].slots[slot_index] = FacilitySlot::Active {
-                module,
-                enabled: true,
-            };
+            w.economies[0].slots[slot_index] = FacilitySlot::active(module, FacilityMode::Normal);
         }
         w.economies[0].population = 4.0;
         w.economies[0].active_ratio = 1.0;
+        w.economies[0].snap_workers_to_targets();
+        w.economies[0].resources.mineral = 100.0;
         w.hulls[0].hp = 80.0;
         let fuel = w.economies[0].resources.fuel;
+        let mineral = w.economies[0].resources.mineral;
         w.step_economy_and_research(SIM_DT);
-        assert!((w.hulls[0].hp - (80.0 + 0.40 * SIM_DT)).abs() < 1e-9);
+        // 4 workers * 0.35 HP/worker/yr = 1.40 HP/yr; mineral cost = 0.40 mineral/HP.
+        let expected_hp = 1.40 * SIM_DT;
+        let expected_min = expected_hp * 0.40;
+        assert!((w.hulls[0].hp - (80.0 + expected_hp)).abs() < 1e-9);
         assert!((w.economies[0].resources.fuel - (fuel - 0.24 * SIM_DT)).abs() < 1e-9);
+        assert!((w.economies[0].resources.mineral - (mineral - expected_min)).abs() < 1e-9);
 
-        // Surplus crew cannot exceed the two bays' combined workstation capacity.
+        // Surplus crew cannot exceed the two bays' combined workstation capacity (10 workers -> 3.50 HP/yr).
         w.economies[0].population = 40.0;
+        w.economies[0].snap_workers_to_targets();
         w.hulls[0].hp = 80.0;
         w.step_economy_and_research(SIM_DT);
-        assert!((w.hulls[0].hp - (80.0 + SIM_DT)).abs() < 1e-9);
+        assert!((w.hulls[0].hp - (80.0 + 3.50 * SIM_DT)).abs() < 1e-9);
 
+        // Out of mineral: stops repairing even with fuel and crew.
         let damaged_hp = w.hulls[0].hp;
+        w.economies[0].resources.mineral = 0.0;
+        w.step_economy_and_research(SIM_DT);
+        assert_eq!(w.hulls[0].hp, damaged_hp);
+        w.economies[0].resources.mineral = 100.0;
+
+        // Out of fuel: stops repairing.
         w.economies[0].resources.fuel = 0.5;
         w.step_economy_and_research(SIM_DT);
         assert_eq!(w.hulls[0].hp, damaged_hp);
 
+        // Zero active crew (snapped): stops repairing.
         w.economies[0].resources.fuel = 10.0;
         w.economies[0].active_ratio = 0.0;
+        w.economies[0].snap_workers_to_targets();
         w.step_economy_and_research(SIM_DT);
         assert_eq!(w.hulls[0].hp, damaged_hp);
 
+        // Shut off slots: stops repairing immediately.
         w.economies[0].active_ratio = 1.0;
+        w.economies[0].snap_workers_to_targets();
         for slot_index in 0..2 {
             w.apply_command(
                 0,
-                Command::ToggleSlot {
+                Command::SetSlotMode {
                     slot_index,
-                    enabled: false,
+                    mode: FacilityMode::Off,
                 },
             );
         }
@@ -3211,15 +3275,127 @@ mod tests {
 
         w.apply_command(
             0,
-            Command::ToggleSlot {
+            Command::SetSlotMode {
                 slot_index: 0,
-                enabled: true,
+                mode: FacilityMode::Normal,
             },
         );
+        w.economies[0].snap_workers_to_targets();
         let max_hp = w.hulls[0].max_hp;
         w.hulls[0].hp = max_hp - 0.001;
         w.step_economy_and_research(SIM_DT);
         assert_eq!(w.hulls[0].hp, max_hp);
+    }
+
+    #[test]
+    fn facility_priority_and_timed_worker_transfer_work_as_specified() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.galaxy.planets.clear();
+        w.economies[0].slots = [FacilitySlot::Empty; FACILITY_SLOTS];
+        // Slot 0: ResearchLab (cap 7), Slot 1: LightArtillery (cap 6), Slot 2: RepairBay (cap 5).
+        w.economies[0].slots[0] =
+            FacilitySlot::active(w.alloc_item(BlueprintId::ResearchLab), FacilityMode::Normal);
+        w.economies[0].slots[1] =
+            FacilitySlot::active(w.alloc_item(BlueprintId::LightArtillery), FacilityMode::Normal);
+        w.economies[0].slots[2] =
+            FacilitySlot::active(w.alloc_item(BlueprintId::RepairBay), FacilityMode::Normal);
+        w.economies[0].population = 10.0;
+        w.economies[0].active_ratio = 1.0;
+        w.economies[0].snap_workers_to_targets();
+
+        // Equal split across 3 normal slots: 10 / 3 each.
+        for s in 0..3 {
+            assert!((w.economies[0].slots[s].workers() - 10.0 / 3.0).abs() < 1e-6);
+        }
+
+        // Prioritize RepairBay (cap 5): targets become Repair=5, Lab=2.5, Artillery=2.5.
+        w.apply_command(
+            0,
+            Command::SetSlotMode {
+                slot_index: 2,
+                mode: FacilityMode::Prioritized,
+            },
+        );
+        // Transfer takes time (not instantaneous!).
+        assert!((w.economies[0].slots[2].workers() - 10.0 / 3.0).abs() < 1e-6);
+
+        // Step 0.5 yr (30 ticks): at CREW_TRANSFER_RATE = 2.0 pop/yr, Repair gains 1.0 worker!
+        let before = w.economies[0].slots[2].workers();
+        for _ in 0..30 {
+            w.step_economy_and_research(SIM_DT);
+        }
+        let mid = w.economies[0].slots[2].workers();
+        assert!(
+            (mid - (before + 1.0)).abs() < 0.05,
+            "expected +1.0 worker after 0.5 yr, got {}",
+            mid - before
+        );
+
+        // Step another 1.0 yr -> reaches target 5.0!
+        for _ in 0..60 {
+            w.step_economy_and_research(SIM_DT);
+        }
+        assert!((w.economies[0].slots[2].workers() - 5.0).abs() < 1e-6);
+        // Normal slots share the remaining population equally.
+        let lab_w = w.economies[0].slots[0].workers();
+        let art_w = w.economies[0].slots[1].workers();
+        assert!((lab_w - art_w).abs() < 1e-6 && lab_w > 2.4);
+
+        // Shut off RepairBay -> workers drain gradually toward 0 at CREW_TRANSFER_RATE!
+        w.apply_command(
+            0,
+            Command::SetSlotMode {
+                slot_index: 2,
+                mode: FacilityMode::Off,
+            },
+        );
+        for _ in 0..60 {
+            w.step_economy_and_research(SIM_DT);
+        }
+        // After 1.0 yr: 5.0 - 2.0 = 3.0 remaining.
+        assert!((w.economies[0].slots[2].workers() - 3.0).abs() < 0.05);
+        for _ in 0..120 {
+            w.step_economy_and_research(SIM_DT);
+        }
+        assert!(w.economies[0].slots[2].workers() < 1e-6);
+    }
+
+    #[test]
+    fn artillery_consumes_mineral_per_shot_and_holds_fire_when_dry() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            ..MatchConfig::default()
+        });
+        w.galaxy.dust_clouds.clear();
+        w.economies[0].slots = [FacilitySlot::Empty; FACILITY_SLOTS];
+        w.economies[0].slots[0] = FacilitySlot::active(
+            w.alloc_item(BlueprintId::LightArtillery),
+            FacilityMode::Prioritized,
+        );
+        w.economies[0].snap_workers_to_targets();
+        w.physics[0].pos = Vec2::new(0.0, 0.0);
+        w.physics[1].pos = Vec2::new(500.0, 0.0);
+        w.update_intel();
+        w.combats[0].target = Some(CombatTarget::Ship { id: 1 });
+
+        let shot_min = BlueprintId::LightArtillery
+            .spec()
+            .weapon
+            .unwrap()
+            .mineral_per_shot;
+        assert!(shot_min > 0.0);
+
+        // Cannot fire when mineral < mineral_per_shot.
+        w.economies[0].resources.fuel = 100.0;
+        w.economies[0].resources.mineral = shot_min * 0.5;
+        w.step_combat_and_loot(SIM_DT);
+        assert!(w.tracers.is_empty());
+
+        // Fires and deducts exact mineral_per_shot when funded.
+        w.economies[0].resources.mineral = 10.0;
+        w.step_combat_and_loot(SIM_DT);
+        assert_eq!(w.tracers.len(), 1);
+        assert!((w.economies[0].resources.mineral - (10.0 - shot_min)).abs() < 1e-9);
     }
 
     #[test]
@@ -3272,10 +3448,11 @@ mod tests {
     #[test]
     fn multiple_labs_share_one_project_even_when_special_research_starts() {
         let mut w = GameWorld::new(MatchConfig::default());
-        w.economies[0].slots[6] = FacilitySlot::Active {
-            module: w.alloc_item(BlueprintId::ResearchLab),
-            enabled: true,
-        };
+        w.economies[0].slots[3] = FacilitySlot::active(
+            w.alloc_item(BlueprintId::ResearchLab),
+            FacilityMode::Normal,
+        );
+        w.economies[0].snap_workers_to_targets();
         w.techs[0] = ShipTech::default();
         w.techs[0].completed_mask = TechId::ClassicalMechanics.bit();
         let select = || Command::SetResearchProjects {
@@ -3351,15 +3528,26 @@ mod tests {
     fn lab_throughput_saturates_even_with_all_other_modules_offline() {
         let mut w = GameWorld::new(MatchConfig::default());
         for slot in &mut w.economies[0].slots {
-            if let FacilitySlot::Active { module, enabled } = slot {
-                *enabled = module.blueprint == BlueprintId::ResearchLab;
+            if let FacilitySlot::Active {
+                module,
+                ref mut mode,
+                ..
+            } = slot
+            {
+                *mode = if module.blueprint == BlueprintId::ResearchLab {
+                    FacilityMode::Normal
+                } else {
+                    FacilityMode::Off
+                };
             }
         }
         w.economies[0].active_ratio = 0.5;
+        w.economies[0].snap_workers_to_targets();
         w.step_economy_and_research(SIM_DT);
         let rate = w.economies[0].rates.research_rate;
         assert!(rate > 0.0);
         w.economies[0].active_ratio = 1.0;
+        w.economies[0].snap_workers_to_targets();
         w.step_economy_and_research(SIM_DT);
         assert_eq!(w.economies[0].rates.research_rate, rate);
     }
@@ -3677,10 +3865,8 @@ mod tests {
         let mut w = GameWorld::new(MatchConfig::default());
         w.techs[0].completed_mask |= TechId::ProximityMines.bit();
         let launcher = w.alloc_item(BlueprintId::MineLauncher);
-        w.economies[0].slots[6] = FacilitySlot::Active {
-            module: launcher,
-            enabled: true,
-        };
+        w.economies[0].slots[3] = FacilitySlot::active(launcher, FacilityMode::Normal);
+        w.economies[0].snap_workers_to_targets();
         // Position ship 0 and enemy ship 1 near origin in open space.
         w.physics[0].pos = Vec2::new(0.0, 0.0);
         w.physics[0].vel = Vec2::ZERO;
@@ -3744,17 +3930,18 @@ mod tests {
         w.apply_command(
             0,
             Command::QueueFactory {
-                blueprint: BlueprintId::CargoHold,
+                blueprint: BlueprintId::ResearchLab,
             },
         );
         assert_eq!(w.economies[0].factory_queue.len(), 1);
 
-        // Step 20 seconds -> factory finishes CargoHold & habitable planet replenishes biomass!
+        // Step 20 seconds -> built-in constant fabricator finishes ResearchLab (22/1.8 ≈ 12.2yr)
+        // + equips (5yr) & habitable planet replenishes biomass!
         w.step_ticks(20 * 60);
         assert_eq!(w.economies[0].inventory.len(), inv_before);
         assert_eq!(
             w.economies[0].slots[first_empty].active_blueprint(),
-            Some(BlueprintId::CargoHold)
+            Some(BlueprintId::ResearchLab)
         );
         assert!(w.economies[0].resources.biomass > 50.0);
     }
@@ -4154,10 +4341,8 @@ mod tests {
             ..MatchConfig::default()
         });
         let item = w.alloc_item(BlueprintId::PhaseTeleporter);
-        w.economies[0].slots[6] = FacilitySlot::Active {
-            module: item,
-            enabled: true,
-        };
+        w.economies[0].slots[3] = FacilitySlot::active(item, FacilityMode::Normal);
+        w.economies[0].snap_workers_to_targets();
         w.physics[0].pos = Vec2::new(0.0, 0.0);
         w.physics[0].vel = Vec2::new(15.0, 0.0);
         w.economies[0].resources.fuel = 80.0;
@@ -4167,7 +4352,7 @@ mod tests {
         w.apply_command(0, Command::Teleport { x: 2000.0, y: 0.0 });
         assert!((w.physics[0].pos.x - ab.range).abs() < 1e-6);
         assert!((w.economies[0].resources.fuel - (80.0 - ab.fuel_cost)).abs() < 1e-6);
-        assert!((w.combats[0].cooldowns[6] - ab.cooldown).abs() < 1e-6);
+        assert!((w.combats[0].cooldowns[3] - ab.cooldown).abs() < 1e-6);
         assert!(w
             .tracers
             .iter()
@@ -4206,10 +4391,8 @@ mod tests {
 
         // Give ship 0 a SingularityGenerator and spawn a mini blackhole near ship 1.
         let item = w.alloc_item(BlueprintId::SingularityGenerator);
-        w.economies[0].slots[6] = FacilitySlot::Active {
-            module: item,
-            enabled: true,
-        };
+        w.economies[0].slots[3] = FacilitySlot::active(item, FacilityMode::Normal);
+        w.economies[0].snap_workers_to_targets();
         w.physics[0].pos = w.physics[1].pos + Vec2::new(350.0, 0.0);
         w.economies[0].resources.fuel = 100.0;
         let target = w.physics[1].pos + Vec2::new(220.0, 0.0);
@@ -4347,11 +4530,14 @@ mod tests {
         for i in 1..=2 {
             w.physics[i].vel = Vec2::ZERO;
             w.navs[i] = ShipNav::default();
-            for (slot, bp) in [(5, BlueprintId::RailArtillery), (6, BlueprintId::MineLauncher),
-                (7, BlueprintId::SingularityGenerator)] {
+            w.economies[i].population = 40.0;
+            w.economies[i].active_ratio = 1.0;
+            for (slot, bp) in [(2, BlueprintId::RailArtillery), (3, BlueprintId::MineLauncher),
+                (4, BlueprintId::SingularityGenerator)] {
                 let module = w.alloc_item(bp);
-                w.economies[i].slots[slot] = FacilitySlot::Active { module, enabled: true };
+                w.economies[i].slots[slot] = FacilitySlot::active(module, FacilityMode::Normal);
             }
+            w.economies[i].snap_workers_to_targets();
         }
         w.update_intel();
         w
@@ -4397,9 +4583,9 @@ mod tests {
         // Move the third observer into the same engagement after the volley.
         w.physics[0].pos = Vec2::new(500.0, 100.0);
         w.metas[0].personality = Some(AiPersonality::Sentinel);
-        w.economies[0].slots[5] = FacilitySlot::Active {
-            module: w.alloc_item(BlueprintId::RailArtillery), enabled: true,
-        };
+        w.economies[0].slots[2] =
+            FacilitySlot::active(w.alloc_item(BlueprintId::RailArtillery), FacilityMode::Normal);
+        w.economies[0].snap_workers_to_targets();
         w.update_intel();
         w.run_ai_decisions();
         assert_eq!(w.combats[1].target_entity(), Some(w.entities[0].id));
@@ -4459,9 +4645,9 @@ mod tests {
         w.physics[2].pos = Vec2::new(4500.0, 100.0);
         w.physics[1].pos = Vec2::new(1300.0, 0.0);
         w.galaxy.gates[0].status = GateStatus::Active { closes_at_tick: 60 };
-        w.economies[1].slots[8] = FacilitySlot::Active {
-            module: w.alloc_item(BlueprintId::PhaseTeleporter), enabled: true,
-        };
+        w.economies[1].slots[5] =
+            FacilitySlot::active(w.alloc_item(BlueprintId::PhaseTeleporter), FacilityMode::Normal);
+        w.economies[1].snap_workers_to_targets();
         w.run_ai_decisions();
         assert_eq!(w.physics[1].pos, Vec2::new(1300.0, 0.0));
         w.physics[1].pos = Vec2::new(1100.0, 0.0);
