@@ -4942,127 +4942,324 @@ body[data-screen='game'] > #front-shell {
 }
 
 /* =========================================================
-   Star-Map Active Abilities Bar (Major Tactical Buttons)
+   Star-Map Active Abilities Rail (Tactile Keys + Hover Dossier)
    ========================================================= */
 .ability-bar {
   position: absolute;
-  left: 50%;
+  left: calc(50% + var(--dock-w) / 2);
   bottom: 46px;
   transform: translateX(-50%);
-  z-index: 34;
+  /* Keep strictly beneath floating windows (z: 30) and context inspector (z: 25) */
+  z-index: 24;
   display: flex;
-  align-items: stretch;
-  gap: 10px;
-  padding: 6px 8px;
-  border: 1px solid var(--line-strong);
-  border-top: 2px solid var(--brass);
-  border-radius: 8px;
-  background: rgba(8, 16, 28, 0.92);
-  box-shadow: 0 12px 34px rgba(2, 6, 14, 0.78);
-  backdrop-filter: blur(8px);
+  align-items: center;
+  gap: 8px;
+}
+
+.ability-slot {
+  position: relative;
+  display: flex;
 }
 
 .ability-btn {
   position: relative;
   overflow: hidden;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: 2px 10px;
-  min-width: 148px;
-  padding: 8px 12px 10px;
-  border: 1px solid var(--line-strong);
-  border-left: 3px solid var(--ab-accent, var(--cyan));
-  border-radius: 5px;
-  background: linear-gradient(180deg, rgba(19, 34, 54, 0.94), rgba(10, 20, 34, 0.96));
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--ab-accent, var(--cyan)) 38%, var(--line-strong));
+  border-radius: 4px;
+  background: linear-gradient(180deg, rgba(14, 27, 44, 0.92), rgba(8, 16, 28, 0.95));
   color: var(--text);
-  text-align: left;
+  box-shadow:
+    0 4px 16px rgba(2, 6, 14, 0.62),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  backdrop-filter: blur(8px);
   cursor: pointer;
-  transition: transform 0.12s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+  transition: transform 110ms ease, border-color 120ms ease, box-shadow 140ms ease, background-color 120ms ease;
 }
 
-@media (min-width: 721px) {
-  .ability-btn[data-ability="torpedo"] {
-    min-width: 218px;
-  }
-}
-
-.ability-btn:hover:not(:disabled) {
-  transform: translateY(-1px);
+.ability-btn.is-ready:hover {
+  transform: translateY(-2px);
   border-color: var(--ab-accent, var(--cyan));
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ab-accent, var(--cyan)) 14%, rgba(16, 30, 48, 0.95)),
+    rgba(9, 18, 30, 0.96)
+  );
+  box-shadow:
+    0 6px 20px rgba(2, 6, 14, 0.72),
+    0 0 14px color-mix(in srgb, var(--ab-accent, var(--cyan)) 22%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.ability-btn.is-ready:hover .ability-btn-icon {
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--ab-accent, var(--cyan)) 55%, transparent));
+}
+
+.ability-btn.is-ready:hover .ability-btn-key {
+  color: var(--text);
 }
 
 .ability-btn.is-targeting {
   border-color: var(--ab-accent, var(--cyan));
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ab-accent) 35%, transparent);
-  background: color-mix(in srgb, var(--ab-accent) 13%, var(--deck));
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--ab-accent, var(--cyan)) 24%, rgba(14, 27, 44, 0.96)),
+    color-mix(in srgb, var(--ab-accent, var(--cyan)) 12%, rgba(8, 16, 28, 0.96))
+  );
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--ab-accent, var(--cyan)) 48%, transparent),
+    0 6px 22px color-mix(in srgb, var(--ab-accent, var(--cyan)) 28%, rgba(2, 6, 14, 0.72)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
 }
 
-.ability-btn:disabled {
-  opacity: 0.56;
+.ability-btn.is-targeting .ability-btn-key {
+  color: var(--text);
+}
+
+.ability-btn.is-unavailable {
+  border-color: var(--line);
+  background: linear-gradient(180deg, rgba(11, 21, 35, 0.88), rgba(7, 14, 24, 0.92));
+  box-shadow: 0 3px 12px rgba(2, 6, 14, 0.5);
   cursor: not-allowed;
 }
 
-.ability-btn-icon {
-  grid-row: 1 / 3;
-  display: grid;
-  place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.05);
+.ability-btn.is-unavailable:hover {
+  border-color: var(--line-strong);
 }
 
-.ability-btn-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.ability-btn-name {
-  font-size: 13px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.ability-btn-meta {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  color: var(--muted);
-  font-family: var(--mono);
-  white-space: nowrap;
-}
-
-.ability-btn-meta .is-ready {
-  color: var(--bio);
-  font-weight: 600;
-}
-
-.ability-btn-meta .is-warn {
-  color: var(--amber);
-}
-
-.ability-btn-cd {
+.ability-btn-fill {
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 3px;
-  background: rgba(255, 255, 255, 0.06);
+  background: color-mix(in srgb, var(--ab-accent, var(--cyan)) 16%, transparent);
+  pointer-events: none;
+  transition: height 120ms linear;
 }
 
-.ability-btn-cd > span {
+.ability-btn-icon {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  transform: translateY(-1px);
+  transition: filter 120ms ease, opacity 120ms ease;
+}
+
+.ability-btn.status-cooldown .ability-btn-icon {
+  opacity: 0.24;
+}
+
+.ability-btn.status-disabled .ability-btn-icon {
+  opacity: 0.36;
+}
+
+.ability-btn.status-no_fuel .ability-btn-icon,
+.ability-btn.status-staffing .ability-btn-icon {
+  opacity: 0.52;
+}
+
+.ability-btn-label,
+.ability-btn-state {
+  display: none;
+}
+
+.ability-btn-cd {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  padding-bottom: 2px;
+  font: 700 11px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  text-shadow: 0 1px 6px rgba(2, 6, 14, 0.96);
+  pointer-events: none;
+}
+
+.ability-btn-dot {
+  display: none;
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  z-index: 2;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  box-shadow: 0 0 6px rgba(242, 182, 109, 0.65);
+  pointer-events: none;
+}
+
+.ability-btn.status-no_fuel .ability-btn-dot,
+.ability-btn.status-staffing .ability-btn-dot {
+  display: block;
+}
+
+.ability-btn-key {
+  position: absolute;
+  bottom: 4px;
+  right: 5px;
+  z-index: 2;
+  font: 600 9.5px/1 var(--mono);
+  color: rgba(164, 187, 212, 0.66);
+  pointer-events: none;
+  transition: color 110ms ease;
+}
+
+.ability-btn.is-unavailable .ability-btn-key {
+  color: rgba(132, 155, 181, 0.42);
+}
+
+.ability-btn-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.06);
+  pointer-events: none;
+}
+
+.ability-btn-bar > span {
   display: block;
   height: 100%;
   background: var(--ab-accent, var(--cyan));
-  transition: width 0.12s linear;
+  transition: width 120ms linear;
 }
 
-.ability-btn kbd,
+/* Gradual disclosure popover revealed on hover / keyboard focus (wide screen) */
+.ability-popover {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%) translateY(4px);
+  width: 272px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-top: 2px solid var(--ab-accent, var(--brass));
+  border-radius: 4px;
+  background: rgba(8, 16, 28, 0.97);
+  box-shadow: 0 14px 36px rgba(2, 5, 12, 0.86);
+  backdrop-filter: blur(10px);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  display: grid;
+  gap: 6px;
+  transition: opacity 110ms ease, transform 110ms ease;
+}
+
+.ability-popover::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 8px;
+  height: 8px;
+  transform: translateX(-50%) rotate(45deg);
+  background: rgba(8, 16, 28, 0.97);
+  border-right: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
+}
+
+.ability-slot:hover .ability-popover,
+.ability-slot:has(.ability-btn:focus-visible) .ability-popover {
+  opacity: 1;
+  visibility: visible;
+  transform: translateX(-50%) translateY(0);
+}
+
+.ability-pop-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ability-pop-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.ability-pop-key {
+  display: inline-grid;
+  place-items: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid rgba(132, 155, 181, 0.28);
+  background: rgba(4, 10, 18, 0.82);
+  font: 600 10px/1 var(--mono);
+  color: var(--muted);
+}
+
+.ability-pop-status {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font: 600 11px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ability-pop-status.is-ready {
+  color: var(--bio);
+}
+
+.ability-pop-status.is-targeting {
+  color: var(--ab-accent, var(--cyan));
+}
+
+.ability-pop-status.is-cooldown {
+  color: var(--text);
+}
+
+.ability-pop-status.is-warn {
+  color: var(--amber);
+}
+
+.ability-pop-status.is-muted {
+  color: var(--muted);
+}
+
+.ability-pop-desc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.ability-pop-specs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(33, 52, 76, 0.72);
+  font: 11px/1.2 var(--mono);
+  font-variant-numeric: tabular-nums;
+  color: #b7cce3;
+}
+
+.ability-spec {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
 .inspect-actions kbd,
 .inspect-sp-actions kbd {
   display: inline-grid;
@@ -5080,25 +5277,47 @@ body[data-screen='game'] > #front-shell {
 
 .ability-target-banner {
   position: absolute;
-  left: 50%;
-  bottom: 120px;
+  left: calc(50% + var(--dock-w) / 2);
+  bottom: 104px;
   transform: translateX(-50%);
-  z-index: 36;
-  padding: 6px 14px;
-  border-radius: 999px;
-  border: 1px solid var(--ab-accent);
-  background: var(--deck-glass);
+  /* Keep strictly beneath floating windows (z: 30) and hover popovers (z: 24) */
+  z-index: 23;
+  padding: 6px 12px;
+  border-radius: 4px;
+  border: 1px solid color-mix(in srgb, var(--ab-accent, var(--cyan)) 60%, var(--line-strong));
+  border-left: 3px solid var(--ab-accent, var(--cyan));
+  background: rgba(8, 16, 28, 0.94);
   color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
+  font-size: 11.5px;
+  font-weight: 500;
   white-space: nowrap;
   box-shadow: 0 8px 24px rgba(2, 6, 14, 0.7);
+  backdrop-filter: blur(8px);
   pointer-events: none;
 }
 
 .is-inspecting .ability-bar,
 .is-inspecting .ability-target-banner {
   display: none !important;
+}
+
+@media (hover: none) {
+  .ability-popover {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ability-btn,
+  .ability-popover,
+  .ability-btn-fill,
+  .ability-btn-bar > span {
+    transition: none;
+  }
+
+  .ability-btn.is-ready:hover {
+    transform: none;
+  }
 }
 
 /* =========================================================
@@ -5292,49 +5511,90 @@ body[data-screen='game'] > #front-shell {
 
 @media (max-width: 720px) {
   .ability-bar {
-    left: 8px;
-    right: 8px;
+    left: 50%;
     bottom: 62px;
-    transform: none;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: calc(100% - 16px);
     gap: 6px;
-    padding: 4px 5px;
-    max-width: none;
+  }
+
+  .ability-slot {
+    min-width: 0;
   }
 
   .ability-btn {
-    flex: 1 1 0;
-    min-width: 0;
-    padding: 6px 8px 8px;
-    gap: 1px 6px;
-  }
-
-  .ability-btn-head {
-    min-width: 0;
-  }
-
-  .ability-btn-name {
-    font-size: 11px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .ability-btn-meta {
-    font-size: 10px;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    width: auto;
+    height: 36px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 11px 2px;
+    max-width: 100%;
   }
 
   .ability-btn-icon {
-    width: 24px;
-    height: 24px;
+    transform: none;
+    flex: 0 0 auto;
+  }
+
+  .ability-btn.status-cooldown .ability-btn-icon {
+    opacity: 0.65;
+  }
+
+  .ability-btn-label {
+    display: inline;
+    position: relative;
+    z-index: 1;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .ability-btn-cd {
+    position: relative;
+    inset: auto;
+    display: inline;
+    padding-bottom: 0;
+    font: 600 10.5px/1 var(--mono);
+    color: var(--muted);
+    text-shadow: none;
+    flex: 0 0 auto;
+  }
+
+  .ability-btn-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    position: relative;
+    z-index: 1;
+    font: 600 10.5px/1 var(--mono);
+    white-space: nowrap;
+    flex: 0 0 auto;
+  }
+
+  .ability-btn-state.is-warn {
+    color: var(--amber);
+  }
+
+  .ability-btn-state.is-muted {
+    color: var(--muted);
+  }
+
+  .ability-btn-dot,
+  .ability-btn-key,
+  .ability-popover {
+    display: none;
   }
 
   .viewport:has(.ability-bar:not([hidden])) .context-inspector:not(.is-anchored) {
-    bottom: 122px;
+    bottom: 108px;
   }
 
   .viewport:has(.ability-bar:not([hidden])) .chart-footer {
-    bottom: 122px;
+    bottom: 108px;
   }
 
   .viewport:has(.ability-target-banner:not([hidden])) :is(.context-inspector, .chart-footer) {
@@ -5342,7 +5602,8 @@ body[data-screen='game'] > #front-shell {
   }
 
   .ability-target-banner {
-    bottom: 126px;
+    left: 50%;
+    bottom: 106px;
     width: max-content;
     max-width: calc(100% - 20px);
     white-space: normal;
@@ -5359,17 +5620,28 @@ body[data-screen='game'] > #front-shell {
     padding: 14px;
   }
 
+  .ability-bar {
+    gap: 5px;
+    max-width: calc(100% - 12px);
+  }
+
   .ability-btn {
-    grid-template-columns: auto minmax(0, 1fr);
-    padding: 5px 6px 7px;
+    padding: 0 7px 2px;
+    gap: 4px;
   }
 
-  .ability-btn:not(:only-child) .ability-btn-meta > span:nth-child(n + 3) {
-    display: none;
+  .ability-btn-icon .ti {
+    width: 15px !important;
+    height: 15px !important;
   }
 
-  .ability-btn kbd {
-    display: none;
+  .ability-btn-label {
+    font-size: 11px;
+  }
+
+  .ability-btn-cd,
+  .ability-btn-state {
+    font-size: 10px;
   }
 }
 

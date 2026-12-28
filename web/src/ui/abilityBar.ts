@@ -21,39 +21,102 @@ function esc(text: string): string {
     .replaceAll('"', '&quot;');
 }
 
-function abilityButton(ab: ActiveAbilityState, targeting: boolean): string {
+function statusMeta(ab: ActiveAbilityState, targeting: boolean): {
+  readonly html: string;
+  readonly tone: 'targeting' | 'ready' | 'cooldown' | 'warn' | 'muted';
+} {
+  if (targeting) {
+    return { html: esc(t('ability.targeting')), tone: 'targeting' };
+  }
+  switch (ab.status) {
+    case 'ready':
+      return { html: esc(t('ability.ready')), tone: 'ready' };
+    case 'cooldown':
+      return { html: esc(formatDurationYears(ab.cooldownRemaining)), tone: 'cooldown' };
+    case 'no_fuel':
+      return {
+        html: renderResourceTextHtml(t('ability.no_fuel', { amount: Math.round(ab.fuelCost) }), 11),
+        tone: 'warn',
+      };
+    case 'staffing':
+      return { html: esc(t('ability.staffing')), tone: 'warn' };
+    default:
+      return { html: esc(t('ship.slot_off')), tone: 'muted' };
+  }
+}
+
+function abilitySpecsHtml(ab: ActiveAbilityState): string {
+  const parts: string[] = [];
+  if (ab.fuelCost > 0) {
+    parts.push(`<span class="ability-spec">${renderResourceAmount('fuel', String(Math.round(ab.fuelCost)), 11)}</span>`);
+  }
+  if (ab.range > 0) {
+    const limit = ab.kind === 'torpedo'
+      ? formatSpeedPerYear(ab.range)
+      : t('ability.range', { range: Math.round(ab.range) });
+    parts.push(`<span class="ability-spec">${esc(limit)}</span>`);
+  }
+  parts.push(`<span class="ability-spec">${esc(t('ability.cooldown', { dur: formatDurationYears(ab.cooldownTotal) }))}</span>`);
+  if (ab.duration > 0) {
+    parts.push(`<span class="ability-spec">${esc(t('ability.duration', { dur: formatDurationYears(ab.duration) }))}</span>`);
+  }
+  return parts.join('');
+}
+
+function abilitySlot(ab: ActiveAbilityState, targeting: boolean, tipPrefix: string): string {
   const { icon, accent } = ABILITY_META[ab.kind];
   const label = esc(t(`ability.${ab.kind}`));
+  const desc = esc(t(`ability.desc_${ab.kind}`));
   const ready = ab.status === 'ready';
-  const cdPct = ab.status === 'cooldown'
+  const onCooldown = ab.status === 'cooldown';
+  const cdPct = onCooldown
     ? Math.max(0, Math.min(100, Math.round((1 - ab.cooldownRemaining / Math.max(0.1, ab.cooldownTotal)) * 100)))
     : ready ? 100 : 0;
-  const statusHtml = ready
-    ? `<span class="is-ready">${esc(t('ability.ready'))}</span>`
-    : ab.status === 'staffing'
-      ? `<span class="is-warn">${esc(t('ability.staffing'))}</span>`
-      : ab.status === 'cooldown'
-        ? `<span>${esc(formatDurationYears(ab.cooldownRemaining))}</span>`
-        : ab.status === 'no_fuel'
-          ? `<span class="is-warn">${renderResourceTextHtml(t('ability.no_fuel', { amount: Math.round(ab.fuelCost) }), 11)}</span>`
-          : `<span>${esc(t('ship.slot_off'))}</span>`;
-  const limit = ab.kind === 'torpedo' ? formatSpeedPerYear(ab.range) : `${Math.round(ab.range)}km`;
-  const cost = ab.fuelCost > 0 ? renderResourceAmount('fuel', String(Math.round(ab.fuelCost)), 11) : '';
-  return `<button
-    type="button"
-    class="ability-btn ${targeting ? 'is-targeting' : ''}"
-    style="--ab-accent:${accent}"
-    data-key="ab-${ab.kind}"
-    data-ability="${ab.kind}"
-    ${ready ? '' : 'disabled'}
-    aria-pressed="${targeting}"
-    title="${label} (${ab.hotkey})"
-  >
-    <span class="ability-btn-icon">${ti(icon, { size: 17, color: ready ? accent : '#68809b' })}</span>
-    <span class="ability-btn-head"><span class="ability-btn-name">${label}</span><kbd>${ab.hotkey}</kbd></span>
-    <span class="ability-btn-meta">${statusHtml}${cost}${ab.range > 0 ? `<span>${esc(limit)}</span>` : ''}</span>
-    <span class="ability-btn-cd"><span style="width:${cdPct}%"></span></span>
-  </button>`;
+  const fillPct = onCooldown ? cdPct : 0;
+  const status = statusMeta(ab, targeting);
+  const tipId = `${tipPrefix}-${ab.kind}`;
+  const cdText = onCooldown ? esc(formatDurationYears(ab.cooldownRemaining)) : '';
+  const inlineStatusHtml = onCooldown
+    ? `<span class="ability-btn-cd">${cdText}</span>`
+    : !ready
+      ? `<span class="ability-btn-state is-${status.tone}">${status.html}</span>`
+      : '';
+  const btnClasses = [
+    'ability-btn',
+    ready ? 'is-ready' : 'is-unavailable',
+    targeting ? 'is-targeting' : '',
+    `status-${ab.status}`,
+  ].filter(Boolean).join(' ');
+
+  return `<div class="ability-slot" data-key="ab-${ab.kind}" style="--ab-accent:${accent}">
+    <button
+      type="button"
+      class="${btnClasses}"
+      data-ability="${ab.kind}"
+      data-status="${ab.status}"
+      aria-disabled="${!ready}"
+      aria-pressed="${targeting}"
+      aria-describedby="${tipId}"
+      aria-label="${label} (${ab.hotkey})"
+    >
+      <span class="ability-btn-fill" style="height:${fillPct}%"></span>
+      <span class="ability-btn-icon">${ti(icon, { size: 20, color: ready || targeting ? accent : '#68809b' })}</span>
+      <span class="ability-btn-label">${label}</span>
+      ${inlineStatusHtml}
+      <span class="ability-btn-dot" aria-hidden="true"></span>
+      <kbd class="ability-btn-key">${ab.hotkey}</kbd>
+      <span class="ability-btn-bar"><span style="width:${cdPct}%"></span></span>
+    </button>
+    <div class="ability-popover" id="${tipId}" role="tooltip">
+      <div class="ability-pop-head">
+        <span class="ability-pop-title">${label}</span>
+        <kbd class="ability-pop-key">${ab.hotkey}</kbd>
+        <span class="ability-pop-status is-${status.tone}">${status.html}</span>
+      </div>
+      <p class="ability-pop-desc">${desc}</p>
+      <div class="ability-pop-specs">${abilitySpecsHtml(ab)}</div>
+    </div>
+  </div>`;
 }
 
 export function renderAbilityControls(
@@ -62,9 +125,10 @@ export function renderAbilityControls(
   abilities: readonly ActiveAbilityState[],
   mode: AbilityTargetMode,
 ): void {
+  const tipPrefix = bar.id ? `${bar.id}-tip` : 'ab-tip';
   let html = '';
   for (const ab of abilities) {
-    if (ab.status !== 'missing') html += abilityButton(ab, ab.kind === mode);
+    if (ab.status !== 'missing') html += abilitySlot(ab, ab.kind === mode, tipPrefix);
   }
   bar.hidden = !html;
   if (html) patchHtml(bar, html);

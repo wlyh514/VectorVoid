@@ -30,6 +30,7 @@ interface ConsoleStoryArgs {
   showTraces: boolean;
   lowFuel: boolean;
   torpedoCooldown: number;
+  allAbilities: boolean;
   aimTorpedo: boolean;
   readOnly: boolean;
 }
@@ -50,6 +51,7 @@ const meta: Meta<ConsoleStoryArgs> = {
     showVectors: { control: 'boolean' },
     showTraces: { control: 'boolean' },
     lowFuel: { control: 'boolean' },
+    allAbilities: { control: 'boolean' },
     readOnly: { control: 'boolean' },
   },
   args: {
@@ -62,11 +64,28 @@ const meta: Meta<ConsoleStoryArgs> = {
     showTraces: false,
     lowFuel: false,
     torpedoCooldown: 0,
+    allAbilities: false,
     aimTorpedo: false,
     readOnly: false,
   },
   render: (args) => {
-    const view = createMockPlayerView({ lowFuel: args.lowFuel, incomingAttack: true, torpedoCooldown: args.torpedoCooldown });
+    const baseView = createMockPlayerView({ lowFuel: args.lowFuel, incomingAttack: true, torpedoCooldown: args.torpedoCooldown });
+    const view = args.allAbilities
+      ? {
+          ...baseView,
+          self_ship: {
+            ...baseView.self_ship,
+            slots: baseView.self_ship.slots.map((slot, idx) =>
+              idx === 4
+                ? { state: 'active' as const, module: { item_id: 6, blueprint: 'phase_teleporter' as const }, mode: 'normal' as const, workers: 3, target_workers: 3 }
+                : idx === 5
+                  ? { state: 'active' as const, module: { item_id: 7, blueprint: 'singularity_generator' as const }, mode: 'normal' as const, workers: 4, target_workers: 4 }
+                  : slot,
+            ),
+            weapon_cooldowns: [0, 2.3, 0.4, args.torpedoCooldown, 0, 7.4],
+          },
+        }
+      : baseView;
     const s = view.self_ship;
     let uiState: PanelUiState = {
       resourceFocus: args.lowFuel ? 'fuel' : 'all',
@@ -346,7 +365,9 @@ const meta: Meta<ConsoleStoryArgs> = {
       renderAbilityControls(abilityBar, banner, abilities, 'none');
       abilityBar.onclick = (event) => {
         const button = (event.target as Element).closest<HTMLButtonElement>('[data-ability]');
-        if (button) triggerAbility(button.dataset['ability'] as ActiveAbilityKind);
+        if (button && button.getAttribute('aria-disabled') !== 'true') {
+          triggerAbility(button.dataset['ability'] as ActiveAbilityKind);
+        }
       };
       canvas.onpointermove = (event) => {
         if (abilityTarget) abilityTarget = { ...abilityTarget, cursorClient: { x: event.clientX, y: event.clientY } };
@@ -483,6 +504,15 @@ export const TorpedoAim: Story = {
 
 export const TorpedoAimMobile: Story = {
   ...TorpedoAim,
+  globals: { viewport: { value: 'mobile1', isRotated: false } },
+};
+
+export const AllAbilitiesReady: Story = {
+  args: { initialWindow: 'none', allAbilities: true },
+};
+
+export const AllAbilitiesMobile: Story = {
+  ...AllAbilitiesReady,
   globals: { viewport: { value: 'mobile1', isRotated: false } },
 };
 

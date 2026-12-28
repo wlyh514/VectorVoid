@@ -348,7 +348,7 @@ function positionContextInspector(view: PlayerView): void {
   const minLeft = 64;
   const maxLeft = Math.max(minLeft, vpW - boxW - 14);
   const left = Math.max(minLeft, Math.min(maxLeft, anchor.x - boxW / 2));
-  const bottomMargin = abilityBar.hidden ? 56 : 118;
+  const bottomMargin = abilityBar.hidden ? 56 : 106;
   const maxTop = Math.max(14, vpH - boxH - bottomMargin);
   const top = Math.max(14, Math.min(maxTop, anchor.y + anchor.radius + 16));
   const caretX = Math.max(20, Math.min(boxW - 20, anchor.x - left));
@@ -1272,7 +1272,7 @@ saveRecordingButton.addEventListener('click', () => {
 
 abilityBar.addEventListener('click', (event) => {
   const btn = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-ability]');
-  if (!btn || btn.disabled) return;
+  if (!btn || btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
   const kind = btn.dataset['ability'] as ActiveAbilityKind | undefined;
   if (kind) triggerAbility(kind);
 });
