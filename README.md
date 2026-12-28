@@ -4,7 +4,7 @@ Multiplayer PvPvE orbital extraction game built with a data-oriented **Rust** si
 
 ## Architecture
 
-- `crates/vv-core`: Deterministic 60Hz simulation engine (orbital physics & prograde drive penalty, enhanced multi-stop autopilot & route fuel predictor, extensible resource pool, 16-slot facilities with equip timers & active crew distribution, shared tech tree, Rare Pulse Stars, Warp Gates, 4 closing Walls of Death, Fog of War with planet memoization, Artillery/Drones/Mines combat, floating debris looting, and homogeneous personality-driven AI civilizations).
+- `crates/vv-core`: Deterministic 60Hz simulation engine (orbital physics & prograde drive penalty, enhanced multi-stop autopilot & route fuel predictor, extensible resource pool, 16-slot facilities with equip timers & active crew distribution, shared tech tree, Rare Pulse Stars, Warp Gates, 4 closing Walls of Death, Fog of War with planet memoization, Artillery/Drones/Torpedoes combat, floating debris looting, and homogeneous personality-driven AI civilizations).
 - `crates/vv-wasm`: `wasm32-unknown-unknown` `cdylib` exposing `vv-core` directly in the browser so single-player runs from any static host with zero backend.
 - `crates/vv-server`: Optional authoritative WebSocket server. The lobby uses JSON, live games use binary Protobuf frames, and local WASM retains its JSON ABI.
 - `web/`: Strict TypeScript + Vite frontend with pluggable `GameKernel` (`WasmKernel` / `RemoteWsKernel`), procedural Canvas 2D star chart, responsive desktop & mobile layout, and live i18n (`en`, `zh-CN`).
@@ -46,7 +46,7 @@ Rooms run independently: pausing or resetting one match does not affect another.
 
 Choose **Single player** instead to configure and launch a local match. Open the game menu from the top bar or press Esc after closing any panels. The menu freezes local play and replays; multiplayer continues unless the host pauses it.
 
-Deploy the web client and server together. Gameplay connections must negotiate the `vv.protobuf.v3` WebSocket subprotocol.
+Deploy the web client and server together. Gameplay connections must negotiate the `vv.protobuf.v4` WebSocket subprotocol.
 Each player gets a visibility-filtered snapshot, then 20 Hz patches against the last sent view. A match reset or a requested resync sends a full snapshot. Route previews refresh at 5 Hz during steady flight and on navigation changes.
 
 The first connection creates the match and controls its clock and reset, even if it joins as an inspector. Host control passes to the oldest remaining connection when the host leaves. A spectator does not occupy a pilot slot. Rejoining does not guarantee the original role or ship: this is a trusted-network lobby, not an authenticated account system.
@@ -70,6 +70,8 @@ node --experimental-transform-types web/tests/rooms.integration.mjs ws://127.0.0
 Select the inspector option in session setup to watch instead of piloting. After your ship is destroyed or extracts, you can also leave its result screen to inspect the remaining civilizations. Choose the full galaxy for a map without fog, or select a civilization to see its sensors, cargo, facilities and research in the normal read-only panels.
 
 A recording is ready when **no living, unextracted civilization remains**. Replay it immediately, or save the `.vvrec` file and choose **Open recording** from the main menu. Playback starts paused at the beginning; use the timeline to seek and switch viewpoints at any point.
+
+Recordings use version 2. Play older recordings with the game version that created them.
 
 Multiplayer downloads the recording automatically with the final state. A disconnected viewer can rejoin during the 15-second grace period to retrieve it. The server then releases the match; watching or seeking through a downloaded recording needs no server connection. Save the file before closing the tab if you want to keep it.
 

@@ -12,31 +12,24 @@ export interface ResourcePool {
 }
 
 export type FacilityKind =
-  | 'residential'
   | 'research'
   | 'artillery'
   | 'drones'
-  | 'mine_launcher'
-  | 'storage'
-  | 'factory'
+  | 'torpedo_launcher'
   | 'repair'
   | 'teleporter'
   | 'blackhole_generator';
 
+export type FacilityMode = 'off' | 'normal' | 'prioritized';
+
 export type BlueprintId =
-  | 'habitat_module'
-  | 'bio_arcology'
   | 'research_lab'
   | 'quantum_observatory'
   | 'light_artillery'
   | 'rail_artillery'
   | 'defense_drones'
   | 'swarm_drones'
-  | 'mine_launcher'
-  | 'cargo_hold'
-  | 'deep_vault'
-  | 'fabricator'
-  | 'heavy_fabricator'
+  | 'torpedo_launcher'
   | 'repair_bay'
   | 'phase_teleporter'
   | 'singularity_generator';
@@ -50,10 +43,9 @@ export type TechId =
   | 'closed_loop_bio'
   | 'core_drills'
   | 'composite_hull'
-  | 'rapid_fab'
   | 'rail_ballistics'
   | 'swarm_guidance'
-  | 'proximity_mines'
+  | 'proximity_torpedoes'
   | 'ancient_cipher'
   | 'warp_gate_activation'
   | 'phase_folding'
@@ -72,6 +64,7 @@ export interface WeaponStats {
   readonly damage: number;
   readonly cooldown: number;
   readonly fuel_per_shot: number;
+  readonly mineral_per_shot: number;
   readonly artillery_jamming: number;
 }
 
@@ -90,16 +83,14 @@ export interface BlueprintSpec {
   readonly build_cost: ResourcePool;
   readonly build_work: number;
   readonly fuel_upkeep: number;
+  readonly workstations: number;
   readonly unlock_tech: TechId | null;
-  readonly pop_growth_per_worker: number;
-  readonly pop_cap_bonus: number;
   readonly research_per_worker: number;
-  readonly factory_work_per_worker: number;
-  readonly storage_bonus: ResourcePool;
   readonly weapon: WeaponStats | null;
   readonly hull_repair?: {
     readonly hp_per_worker: number;
     readonly workstations: number;
+    readonly mineral_per_hp: number;
   };
   readonly ability?: AbilityStats;
 }
@@ -161,6 +152,9 @@ export interface StaticCatalog {
   readonly gate_activate_time: number;
   readonly gate_dock_radius: number;
   readonly gate_extract_radius: number;
+  readonly base_factory_work_rate: number;
+  readonly base_pop_growth_rate: number;
+  readonly crew_transfer_rate: number;
   readonly blueprints: readonly BlueprintSpec[];
   readonly techs: readonly TechSpec[];
   readonly special_projects: readonly SpecialProjectSpec[];
@@ -169,7 +163,7 @@ export interface StaticCatalog {
 export type StarStyle = 'ember' | 'gold' | 'blue' | 'pulsar';
 export type PlanetKind = 'habitable' | 'rocky' | 'ringed';
 export type DeathReason = 'hull_destroyed' | 'star_impact' | 'death_wall';
-export type ProjectileKind = 'artillery' | 'drone_beam' | 'mine_blast' | 'teleport_blink';
+export type ProjectileKind = 'artillery' | 'drone_beam' | 'torpedo_blast' | 'teleport_blink';
 export type NavMode = 'manual' | 'autopilot' | 'orbiting' | 'following';
 
 export interface ModuleItem {
@@ -188,7 +182,9 @@ export type FacilitySlot =
   | {
       readonly state: 'active';
       readonly module: ModuleItem;
-      readonly enabled: boolean;
+      readonly mode: FacilityMode;
+      readonly workers: number;
+      readonly target_workers: number;
     };
 
 /** Coordinates are flybys. Star and planet stops capture only at the end of a route. */
@@ -286,6 +282,8 @@ export interface ResourceFlows {
   readonly mineral_in_rocky: number;
   readonly mineral_in_ringed: number;
   readonly mineral_in_debris: number;
+  readonly mineral_out_repair: number;
+  readonly mineral_out_weapons: number;
   readonly factory_mineral_rate: number;
   readonly factory_fuel_rate: number;
   readonly factory_biomass_rate: number;
@@ -299,6 +297,7 @@ export interface EconomyRates {
   readonly research_rate: number;
   readonly pulsar_bonus: number;
   readonly active_population: number;
+  readonly target_active_population: number;
   readonly workers_per_slot: number;
   readonly refueling_star: number | null;
   readonly extracting_planet: number | null;
@@ -385,12 +384,12 @@ export interface NonCivEntityView {
   readonly anchor_gate_id: number | null;
 }
 
-export interface MineView {
+export interface TorpedoView {
   readonly id: number;
   readonly owner: number;
   readonly is_friendly: boolean;
   readonly pos: Vec2;
-  readonly armed: boolean;
+  readonly vel: Vec2;
 }
 
 export interface CombatTracer {
@@ -494,7 +493,7 @@ export interface PlayerView {
   readonly wormholes: readonly WormholeView[];
   readonly contacts: readonly ContactShipView[];
   readonly entities: readonly NonCivEntityView[];
-  readonly mines: readonly MineView[];
+  readonly torpedoes: readonly TorpedoView[];
   readonly blackholes: readonly MiniBlackholeView[];
   readonly tracers: readonly CombatTracer[];
   readonly debris: readonly DebrisView[];
@@ -560,7 +559,7 @@ export type Command =
   | { readonly type: 'set_active_pop_ratio'; readonly ratio: number }
   | { readonly type: 'equip_module'; readonly slot_index: number; readonly item_id: number }
   | { readonly type: 'unequip_slot'; readonly slot_index: number }
-  | { readonly type: 'toggle_slot'; readonly slot_index: number; readonly enabled: boolean }
+  | { readonly type: 'set_slot_mode'; readonly slot_index: number; readonly mode: FacilityMode }
   | { readonly type: 'set_auto_equip'; readonly enabled: boolean }
   | { readonly type: 'queue_factory'; readonly blueprint: BlueprintId }
   | { readonly type: 'cancel_factory_queue'; readonly queue_index: number }
@@ -568,7 +567,7 @@ export type Command =
   | { readonly type: 'set_target_ship'; readonly target_id: number | null }
   | { readonly type: 'set_target_entity'; readonly target_id: number | null }
   | { readonly type: 'set_auto_engage'; readonly enabled: boolean }
-  | { readonly type: 'deploy_mine'; readonly dir_x: number; readonly dir_y: number }
+  | { readonly type: 'launch_torpedo'; readonly vx: number; readonly vy: number }
   | { readonly type: 'teleport'; readonly x: number; readonly y: number }
   | { readonly type: 'spawn_blackhole'; readonly x: number; readonly y: number }
   | { readonly type: 'start_special_project'; readonly project_id: number }

@@ -19,20 +19,19 @@ function enumCodec<D extends string, W extends number>(values: Record<D, W>) {
   };
 }
 
+const facilityMode = enumCodec<Domain.FacilityMode, Wire.FacilityMode>({
+  off: Wire.FacilityMode.OFF,
+  normal: Wire.FacilityMode.NORMAL,
+  prioritized: Wire.FacilityMode.PRIORITIZED,
+});
 const blueprint = enumCodec<Domain.BlueprintId, Wire.BlueprintId>({
-  habitat_module: Wire.BlueprintId.HABITAT_MODULE,
-  bio_arcology: Wire.BlueprintId.BIO_ARCOLOGY,
   research_lab: Wire.BlueprintId.RESEARCH_LAB,
   quantum_observatory: Wire.BlueprintId.QUANTUM_OBSERVATORY,
   light_artillery: Wire.BlueprintId.LIGHT_ARTILLERY,
   rail_artillery: Wire.BlueprintId.RAIL_ARTILLERY,
   defense_drones: Wire.BlueprintId.DEFENSE_DRONES,
   swarm_drones: Wire.BlueprintId.SWARM_DRONES,
-  mine_launcher: Wire.BlueprintId.MINE_LAUNCHER,
-  cargo_hold: Wire.BlueprintId.CARGO_HOLD,
-  deep_vault: Wire.BlueprintId.DEEP_VAULT,
-  fabricator: Wire.BlueprintId.FABRICATOR,
-  heavy_fabricator: Wire.BlueprintId.HEAVY_FABRICATOR,
+  torpedo_launcher: Wire.BlueprintId.TORPEDO_LAUNCHER,
   repair_bay: Wire.BlueprintId.REPAIR_BAY,
   phase_teleporter: Wire.BlueprintId.PHASE_TELEPORTER,
   singularity_generator: Wire.BlueprintId.SINGULARITY_GENERATOR,
@@ -46,10 +45,9 @@ const tech = enumCodec<Domain.TechId, Wire.TechId>({
   closed_loop_bio: Wire.TechId.CLOSED_LOOP_BIO,
   core_drills: Wire.TechId.CORE_DRILLS,
   composite_hull: Wire.TechId.COMPOSITE_HULL,
-  rapid_fab: Wire.TechId.RAPID_FAB,
   rail_ballistics: Wire.TechId.RAIL_BALLISTICS,
   swarm_guidance: Wire.TechId.SWARM_GUIDANCE,
-  proximity_mines: Wire.TechId.PROXIMITY_MINES,
+  proximity_torpedoes: Wire.TechId.PROXIMITY_TORPEDOES,
   ancient_cipher: Wire.TechId.ANCIENT_CIPHER,
   warp_gate_activation: Wire.TechId.WARP_GATE_ACTIVATION,
   phase_folding: Wire.TechId.PHASE_FOLDING,
@@ -61,13 +59,10 @@ const tech = enumCodec<Domain.TechId, Wire.TechId>({
   wormhole_stabilization: Wire.TechId.WORMHOLE_STABILIZATION,
 });
 const facilityKind = enumCodec<Domain.FacilityKind, Wire.FacilityKind>({
-  residential: Wire.FacilityKind.RESIDENTIAL,
   research: Wire.FacilityKind.RESEARCH,
   artillery: Wire.FacilityKind.ARTILLERY,
   drones: Wire.FacilityKind.DRONES,
-  mine_launcher: Wire.FacilityKind.MINE_LAUNCHER,
-  storage: Wire.FacilityKind.STORAGE,
-  factory: Wire.FacilityKind.FACTORY,
+  torpedo_launcher: Wire.FacilityKind.TORPEDO_LAUNCHER,
   repair: Wire.FacilityKind.REPAIR,
   teleporter: Wire.FacilityKind.TELEPORTER,
   blackhole_generator: Wire.FacilityKind.BLACKHOLE_GENERATOR,
@@ -113,7 +108,7 @@ const deathReason = enumCodec<Domain.DeathReason, Wire.DeathReason>({
 const projectileKind = enumCodec<Domain.ProjectileKind, Wire.ProjectileKind>({
   artillery: Wire.ProjectileKind.ARTILLERY,
   drone_beam: Wire.ProjectileKind.DRONE_BEAM,
-  mine_blast: Wire.ProjectileKind.MINE_BLAST,
+  torpedo_blast: Wire.ProjectileKind.TORPEDO_BLAST,
   teleport_blink: Wire.ProjectileKind.TELEPORT_BLINK,
 });
 const navMode = enumCodec<Domain.NavMode, Wire.NavMode>({
@@ -134,7 +129,7 @@ function fromResources({ fuel, biomass, mineral }: Wire.ResourcePool): Domain.Re
 function fromWeapon(w: Wire.WeaponStats): Domain.WeaponStats {
   return {
     range: w.range, accuracy: w.accuracy, damage: w.damage, cooldown: w.cooldown,
-    fuel_per_shot: w.fuelPerShot, artillery_jamming: w.artilleryJamming,
+    fuel_per_shot: w.fuelPerShot, mineral_per_shot: w.mineralPerShot, artillery_jamming: w.artilleryJamming,
   };
 }
 
@@ -142,13 +137,15 @@ function fromBlueprint(b: Wire.BlueprintSpec): Domain.BlueprintSpec {
   return {
     id: blueprint.decode(b.id), kind: facilityKind.decode(b.kind), tier: b.tier,
     equip_time: b.equipTime, build_cost: fromResources(required(b.buildCost, 'build cost')),
-    build_work: b.buildWork, fuel_upkeep: b.fuelUpkeep, unlock_tech: tech.optional(b.unlockTech),
-    pop_growth_per_worker: b.popGrowthPerWorker, pop_cap_bonus: b.popCapBonus,
-    research_per_worker: b.researchPerWorker, factory_work_per_worker: b.factoryWorkPerWorker,
-    storage_bonus: fromResources(required(b.storageBonus, 'storage bonus')),
+    build_work: b.buildWork, fuel_upkeep: b.fuelUpkeep, workstations: b.workstations,
+    unlock_tech: tech.optional(b.unlockTech), research_per_worker: b.researchPerWorker,
     weapon: b.weapon ? fromWeapon(b.weapon) : null,
     ...(b.hullRepair ? {
-      hull_repair: { hp_per_worker: b.hullRepair.hpPerWorker, workstations: b.hullRepair.workstations },
+      hull_repair: {
+        hp_per_worker: b.hullRepair.hpPerWorker,
+        workstations: b.hullRepair.workstations,
+        mineral_per_hp: b.hullRepair.mineralPerHp,
+      },
     } : {}),
     ...(b.ability ? {
       ability: {
@@ -219,6 +216,8 @@ export function fromCatalog(c: Wire.StaticCatalog): Domain.StaticCatalog {
   return {
     map_half_size: c.mapHalfSize, facility_slots: c.facilitySlots, gate_activate_time: c.gateActivateTime,
     gate_dock_radius: c.gateDockRadius, gate_extract_radius: c.gateExtractRadius,
+    base_factory_work_rate: c.baseFactoryWorkRate, base_pop_growth_rate: c.basePopGrowthRate,
+    crew_transfer_rate: c.crewTransferRate,
     blueprints: c.blueprints.map(fromBlueprint), techs: c.techs.map(fromTech),
     special_projects: c.specialProjects.map(fromSpecialProjectSpec),
   };
@@ -236,7 +235,13 @@ function fromSlot({ state }: Wire.FacilitySlot): Domain.FacilitySlot {
       return { state: 'equipping', module: fromModule(required(module, 'equipping module')), remaining, total };
     }
     case 'active':
-      return { state: 'active', module: fromModule(required(state.value.module, 'active module')), enabled: state.value.enabled };
+      return {
+        state: 'active',
+        module: fromModule(required(state.value.module, 'active module')),
+        mode: facilityMode.decode(state.value.mode),
+        workers: state.value.workers,
+        target_workers: state.value.targetWorkers,
+      };
     default: throw new Error('Missing or unsupported facility slot state');
   }
 }
@@ -312,6 +317,7 @@ function fromFlows(f: Wire.ResourceFlows): Domain.ResourceFlows {
     fuel_out_engines: f.fuelOutEngines, fuel_out_facilities: f.fuelOutFacilities, fuel_out_weapons: f.fuelOutWeapons,
     biomass_in_planet: f.biomassInPlanet, biomass_in_debris: f.biomassInDebris, biomass_out_crew: f.biomassOutCrew,
     mineral_in_rocky: f.mineralInRocky, mineral_in_ringed: f.mineralInRinged, mineral_in_debris: f.mineralInDebris,
+    mineral_out_repair: f.mineralOutRepair, mineral_out_weapons: f.mineralOutWeapons,
     factory_mineral_rate: f.factoryMineralRate, factory_fuel_rate: f.factoryFuelRate, factory_biomass_rate: f.factoryBiomassRate,
   };
 }
@@ -320,6 +326,7 @@ function fromRates(r: Wire.EconomyRates): Domain.EconomyRates {
   return {
     fuel_net: r.fuelNet, biomass_net: r.biomassNet, mineral_net: r.mineralNet, pop_growth: r.popGrowth,
     research_rate: r.researchRate, pulsar_bonus: r.pulsarBonus, active_population: r.activePopulation,
+    target_active_population: r.targetActivePopulation,
     workers_per_slot: r.workersPerSlot, refueling_star: r.refuelingStar ?? null,
     extracting_planet: r.extractingPlanet ?? null, looting_debris: r.lootingDebris ?? null,
     docking_gate: r.dockingGate ?? null, flows: fromFlows(required(r.flows, 'resource flows')),
@@ -483,8 +490,11 @@ function applyEntity(e: Domain.NonCivEntityView, u: Wire.NonCivEntityUpdate): Do
   };
 }
 
-function fromMine(m: Wire.MineView): Domain.MineView {
-  return { id: m.id, owner: m.owner, is_friendly: m.isFriendly, pos: fromVec(required(m.pos, 'mine position')), armed: m.armed };
+function fromTorpedo(t: Wire.TorpedoView): Domain.TorpedoView {
+  return {
+    id: t.id, owner: t.owner, is_friendly: t.isFriendly,
+    pos: fromVec(required(t.pos, 'torpedo position')), vel: fromVec(required(t.vel, 'torpedo velocity')),
+  };
 }
 
 function fromTracer(t: Wire.CombatTracer): Domain.CombatTracer {
@@ -562,7 +572,7 @@ export function fromPlayerView(v: Wire.PlayerView): Domain.PlayerView {
     wormholes: v.wormholes.map(fromWormhole),
     contacts: v.contacts.map(fromContact),
     entities: v.entities.map(fromEntity),
-    mines: v.mines.map(fromMine), blackholes: v.blackholes.map(fromBlackhole),
+    torpedoes: v.torpedoes.map(fromTorpedo), blackholes: v.blackholes.map(fromBlackhole),
     tracers: v.tracers.map(fromTracer), debris: v.debris.map(fromDebris),
     special_projects: v.specialProjects.map(fromSpecialProject),
     dust_clouds: v.dustClouds.map(fromDustCloud),
@@ -609,7 +619,7 @@ export function applyViewPatch(v: Domain.PlayerView, p: Wire.ViewPatch): Domain.
     wormholes: applyEntities(v.wormholes, p.wormholes, fromWormhole),
     contacts: applyEntities(v.contacts, p.contacts, fromContact, applyContact),
     entities: applyEntities(v.entities, p.entities, fromEntity, applyEntity),
-    mines: applyEntities(v.mines, p.mines, fromMine),
+    torpedoes: applyEntities(v.torpedoes, p.torpedoes, fromTorpedo),
     blackholes: applyEntities(v.blackholes, p.blackholes, fromBlackhole),
     tracers: applyEntities(v.tracers, p.tracers, fromTracer),
     debris: applyEntities(v.debris, p.debris, fromDebris),
@@ -645,7 +655,7 @@ export function toCommand(c: Domain.Command): MessageInitShape<typeof Wire.Comma
     case 'set_active_pop_ratio': return { action: { case: 'setActivePopRatio', value: { ratio: c.ratio } } };
     case 'equip_module': return { action: { case: 'equipModule', value: { slotIndex: c.slot_index, itemId: c.item_id } } };
     case 'unequip_slot': return { action: { case: 'unequipSlot', value: { slotIndex: c.slot_index } } };
-    case 'toggle_slot': return { action: { case: 'toggleSlot', value: { slotIndex: c.slot_index, enabled: c.enabled } } };
+    case 'set_slot_mode': return { action: { case: 'setSlotMode', value: { slotIndex: c.slot_index, mode: facilityMode.encode(c.mode) } } };
     case 'set_auto_equip': return { action: { case: 'setAutoEquip', value: { enabled: c.enabled } } };
     case 'queue_factory': return { action: { case: 'queueFactory', value: { blueprint: blueprint.encode(c.blueprint) } } };
     case 'cancel_factory_queue': return { action: { case: 'cancelFactoryQueue', value: { queueIndex: c.queue_index } } };
@@ -655,7 +665,7 @@ export function toCommand(c: Domain.Command): MessageInitShape<typeof Wire.Comma
     case 'set_target_entity':
       return { action: { case: 'setTargetEntity', value: c.target_id === null ? {} : { targetId: c.target_id } } };
     case 'set_auto_engage': return { action: { case: 'setAutoEngage', value: { enabled: c.enabled } } };
-    case 'deploy_mine': return { action: { case: 'deployMine', value: { dirX: c.dir_x, dirY: c.dir_y } } };
+    case 'launch_torpedo': return { action: { case: 'launchTorpedo', value: { vx: c.vx, vy: c.vy } } };
     case 'teleport': return { action: { case: 'teleport', value: { x: c.x, y: c.y } } };
     case 'spawn_blackhole': return { action: { case: 'spawnBlackhole', value: { x: c.x, y: c.y } } };
     case 'start_special_project': return { action: { case: 'startSpecialProject', value: { projectId: c.project_id } } };

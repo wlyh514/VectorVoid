@@ -9,9 +9,8 @@ use crate::physics::{
 };
 use crate::protocol::Command;
 use crate::ship::{
-    AiPersonality, CombatTarget, FacilitySlot, NavMode, OrbitFollowLock, RouteStop, ShipCombat,
-    ShipEconomy, ShipHull, ShipId, ShipIntel, ShipMeta, ShipNav, ShipPhysics, ShipTech,
-    FACILITY_SLOTS,
+    AiPersonality, FacilityMode, FacilitySlot, NavMode, OrbitFollowLock, RouteStop,
+    ShipCombat, ShipEconomy, ShipHull, ShipId, ShipIntel, ShipMeta, ShipNav, ShipPhysics, ShipTech,
 };
 use crate::world::{
     Galaxy, GateStatus, PlanetKind, ProjectHost, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS,
@@ -92,7 +91,7 @@ fn tech_priority(personality: AiPersonality) -> &'static [TechId] {
         AiPersonality::Sentinel => &[
             TechId::CoreDrills,
             TechId::CompositeHull,
-            TechId::ProximityMines,
+            TechId::ProximityTorpedoes,
             TechId::RailBallistics,
             TechId::PhaseFolding,
             TechId::SingularityForge,
@@ -101,13 +100,13 @@ fn tech_priority(personality: AiPersonality) -> &'static [TechId] {
         ],
         AiPersonality::Fabricator => &[
             TechId::CoreDrills,
-            TechId::RapidFab,
             TechId::CompositeHull,
             TechId::RailBallistics,
-            TechId::ProximityMines,
+            TechId::ProximityTorpedoes,
             TechId::PhaseFolding,
             TechId::SingularityForge,
             TechId::SolarCollectors,
+            TechId::WidebandSensors,
         ],
         AiPersonality::Opportunist => &[
             TechId::WidebandSensors,
@@ -126,58 +125,51 @@ fn tech_priority(personality: AiPersonality) -> &'static [TechId] {
 fn personality_targets(
     personality: AiPersonality,
 ) -> &'static [(FacilityKind, usize, BlueprintId, BlueprintId)] {
+    // 6-slot hulls: each personality focuses on a tight, distinct loadout.
     match personality {
         AiPersonality::Warlord => &[
+            (FacilityKind::Artillery, 2, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
+            (FacilityKind::Drones, 1, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
+            (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
             (FacilityKind::Teleporter, 1, BlueprintId::PhaseTeleporter, BlueprintId::PhaseTeleporter),
             (FacilityKind::BlackholeGenerator, 1, BlueprintId::SingularityGenerator, BlueprintId::SingularityGenerator),
-            (FacilityKind::Artillery, 3, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
-            (FacilityKind::Drones, 2, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
-            (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
-            (FacilityKind::Research, 2, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
-            (FacilityKind::Storage, 2, BlueprintId::DeepVault, BlueprintId::CargoHold),
+            (FacilityKind::Research, 1, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
         ],
         AiPersonality::Archivist => &[
-            (FacilityKind::Research, 3, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
+            (FacilityKind::Research, 2, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
             (FacilityKind::Teleporter, 1, BlueprintId::PhaseTeleporter, BlueprintId::PhaseTeleporter),
             (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
-            (FacilityKind::Artillery, 2, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
-            (FacilityKind::Drones, 2, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
-            (FacilityKind::Residential, 2, BlueprintId::BioArcology, BlueprintId::HabitatModule),
-            (FacilityKind::Storage, 2, BlueprintId::DeepVault, BlueprintId::CargoHold),
+            (FacilityKind::Artillery, 1, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
+            (FacilityKind::Drones, 1, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
         ],
         AiPersonality::Nomad => &[
             (FacilityKind::Teleporter, 1, BlueprintId::PhaseTeleporter, BlueprintId::PhaseTeleporter),
-            (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
-            (FacilityKind::Residential, 2, BlueprintId::BioArcology, BlueprintId::HabitatModule),
-            (FacilityKind::Artillery, 2, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
             (FacilityKind::Drones, 2, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
-            (FacilityKind::Storage, 3, BlueprintId::DeepVault, BlueprintId::CargoHold),
-            (FacilityKind::Research, 2, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
+            (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
+            (FacilityKind::Artillery, 1, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
+            (FacilityKind::Research, 1, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
         ],
         AiPersonality::Sentinel => &[
-            (FacilityKind::MineLauncher, 1, BlueprintId::MineLauncher, BlueprintId::MineLauncher),
-            (FacilityKind::BlackholeGenerator, 1, BlueprintId::SingularityGenerator, BlueprintId::SingularityGenerator),
+            (FacilityKind::Artillery, 2, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
+            (FacilityKind::TorpedoLauncher, 1, BlueprintId::TorpedoLauncher, BlueprintId::TorpedoLauncher),
+            (FacilityKind::Drones, 1, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
             (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
-            (FacilityKind::Artillery, 3, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
-            (FacilityKind::Drones, 2, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
-            (FacilityKind::Research, 2, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
+            (FacilityKind::BlackholeGenerator, 1, BlueprintId::SingularityGenerator, BlueprintId::SingularityGenerator),
+            (FacilityKind::Research, 1, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
         ],
         AiPersonality::Fabricator => &[
-            (FacilityKind::Factory, 2, BlueprintId::HeavyFabricator, BlueprintId::Fabricator),
             (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
-            (FacilityKind::Storage, 2, BlueprintId::DeepVault, BlueprintId::CargoHold),
+            (FacilityKind::Artillery, 2, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
+            (FacilityKind::Drones, 1, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
             (FacilityKind::BlackholeGenerator, 1, BlueprintId::SingularityGenerator, BlueprintId::SingularityGenerator),
-            (FacilityKind::Artillery, 3, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
-            (FacilityKind::Drones, 2, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
-            (FacilityKind::Research, 2, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
+            (FacilityKind::Research, 1, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
         ],
         AiPersonality::Opportunist => &[
             (FacilityKind::Teleporter, 1, BlueprintId::PhaseTeleporter, BlueprintId::PhaseTeleporter),
+            (FacilityKind::Research, 2, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
+            (FacilityKind::Artillery, 1, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
+            (FacilityKind::Drones, 1, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
             (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
-            (FacilityKind::Artillery, 2, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
-            (FacilityKind::Research, 3, BlueprintId::QuantumObservatory, BlueprintId::ResearchLab),
-            (FacilityKind::Drones, 2, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
-            (FacilityKind::Storage, 2, BlueprintId::DeepVault, BlueprintId::CargoHold),
         ],
     }
 }
@@ -188,34 +180,40 @@ fn combat_readiness(econ: &ShipEconomy, hull: &ShipHull) -> (f64, f64) {
     let mut weapon_score = 0.0;
     let mut range = 0.0f64;
     let mut has_repair = false;
-    let mut has_mine = false;
+    let mut has_torpedo = false;
     let mut has_bh = false;
+    let has_ammo = econ.resources.mineral >= 6.0;
     for slot in &econ.slots {
         if let FacilitySlot::Active { module, .. } = slot {
             let spec = module.blueprint.spec();
             match spec.kind {
-                FacilityKind::Artillery | FacilityKind::Drones => {
-                    weapon_score += match (spec.kind, spec.tier >= 2) {
-                        (FacilityKind::Artillery, true) => 2.1,
-                        (FacilityKind::Artillery, false) => 1.1,
-                        (_, true) => 1.5,
-                        (_, false) => 0.8,
-                    };
+                FacilityKind::Artillery => {
+                    let ammo_mult = if has_ammo { 1.0 } else { 0.2 };
+                    weapon_score += ammo_mult
+                        * if spec.tier >= 2 { 2.1 } else { 1.1 };
+                    if has_ammo {
+                        if let Some(w) = spec.weapon {
+                            range = range.max(w.range);
+                        }
+                    }
+                }
+                FacilityKind::Drones => {
+                    weapon_score += if spec.tier >= 2 { 1.5 } else { 0.8 };
                     if let Some(w) = spec.weapon {
                         range = range.max(w.range);
                     }
                 }
-                FacilityKind::Repair => has_repair = true,
-                FacilityKind::MineLauncher => has_mine = true,
+                FacilityKind::Repair => has_repair = has_ammo,
+                FacilityKind::TorpedoLauncher => has_torpedo = true,
                 FacilityKind::BlackholeGenerator => has_bh = true,
                 _ => {}
             }
         }
     }
     if has_repair {
-        weapon_score += 0.9;
+        weapon_score += 1.2;
     }
-    if has_mine {
+    if has_torpedo {
         weapon_score += 0.8;
     }
     if has_bh {
@@ -231,6 +229,7 @@ struct VisibleEntity {
     id: NonCivId,
     phys_dist: f64,
     pos: Vec2,
+    vel: Vec2,
     hp: f64,
     anchor_gate_id: Option<u8>,
 }
@@ -288,13 +287,14 @@ fn module_priority_score(bp: BlueprintId, personality: AiPersonality) -> i32 {
     let role_bonus = match (personality, spec.kind) {
         (_, FacilityKind::Teleporter) => 35,
         (_, FacilityKind::BlackholeGenerator) => 34,
-        (AiPersonality::Warlord, FacilityKind::Artillery | FacilityKind::Drones) => 22,
+        (_, FacilityKind::Repair) => 26,
+        (AiPersonality::Warlord, FacilityKind::Artillery | FacilityKind::Drones) => 24,
         (AiPersonality::Archivist, FacilityKind::Research) => 28,
-        (AiPersonality::Fabricator, FacilityKind::Factory | FacilityKind::Repair) => 24,
-        (AiPersonality::Sentinel, FacilityKind::MineLauncher | FacilityKind::Artillery | FacilityKind::Repair) => 25,
-        (AiPersonality::Nomad, FacilityKind::Drones | FacilityKind::Storage | FacilityKind::Residential) => 20,
+        (AiPersonality::Fabricator, FacilityKind::Artillery) => 22,
+        (AiPersonality::Sentinel, FacilityKind::TorpedoLauncher | FacilityKind::Artillery) => 25,
+        (AiPersonality::Nomad, FacilityKind::Drones) => 22,
         (AiPersonality::Opportunist, FacilityKind::Research | FacilityKind::Drones) => 22,
-        _ => 10,
+        _ => 12,
     };
     base + role_bonus
 }
@@ -562,22 +562,9 @@ fn find_ready_ability(
     combat: &ShipCombat,
     kind: FacilityKind,
 ) -> Option<(usize, crate::catalog::AbilityStats)> {
-    for s in 0..FACILITY_SLOTS {
-        if combat.cooldowns[s] > 0.0 {
-            continue;
-        }
-        if let Some(bp) = econ.slots[s].active_blueprint() {
-            let spec = bp.spec();
-            if spec.kind == kind {
-                if let Some(ab) = spec.ability {
-                    if econ.resources.fuel >= ab.fuel_cost {
-                        return Some((s, ab));
-                    }
-                }
-            }
-        }
-    }
-    None
+    let (slot, bp) = combat.ready_slot(econ, kind)?;
+    let ability = bp.spec().ability?;
+    (econ.resources.fuel >= ability.fuel_cost).then_some((slot, ability))
 }
 
 fn safe_blink_point(ctx: &AiContext<'_>, desired: Vec2, origin: Vec2, max_range: f64) -> Option<Vec2> {
@@ -614,7 +601,6 @@ fn pick_best_special_project(
     let wh_travel = tech.has_wormhole_travel();
     let needs_gate_key = !tech.has(TechId::WarpGateActivation);
     let has_labs = has_installed_facility(econ, FacilityKind::Research);
-    let has_factory = has_installed_facility(econ, FacilityKind::Factory);
 
     let desire_range = match ctx.personality {
         AiPersonality::Archivist | AiPersonality::Fabricator => 5200.0,
@@ -645,9 +631,6 @@ fn pick_best_special_project(
         }
         let spec = sp.kind.spec();
         if spec.queue == SpecialProjectQueue::Research && !has_labs {
-            continue;
-        }
-        if spec.queue == SpecialProjectQueue::Manufacture && !has_factory {
             continue;
         }
         let is_active = econ.active_special_project == Some(sp.id);
@@ -1103,6 +1086,20 @@ fn choose_plan(ctx: &AiContext<'_>, contacts: &Contacts<'_>, cruise: f64, combat
         }
     }
 
+    // Artilleries and repair bays now consume minerals: restock when critically dry.
+    let uses_mineral_combat = has_installed_facility(econ, FacilityKind::Artillery)
+        || (has_installed_facility(econ, FacilityKind::Repair) && hull.hp < hull.max_hp * 0.80);
+    let mining_now = matches!(current, Some(RouteStop::OrbitPlanet { planet_id, .. })
+        if ctx.galaxy.planets[planet_id as usize].kind == PlanetKind::Rocky);
+    let need_mineral_ammo = !working_sp
+        && uses_mineral_combat
+        && econ.resources.mineral < if mining_now { 46.0 } else { 14.0 };
+    if need_mineral_ammo {
+        if let Some(stop) = planet_orbit(PlanetKind::Rocky) {
+            return Plan::transit(stop);
+        }
+    }
+
     // Support a nearby assault without giving up work already under way.
     if !working_sp && !can_activate && nearest_guardian.is_some() {
         if let Some(plan) = gate(GateGoal::Join) {
@@ -1394,6 +1391,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                 id: entity.id,
                 phys_dist: phys.pos.dist(entity.pos),
                 pos: entity.pos,
+                vel: entity.vel,
                 hp: entity.hp,
                 anchor_gate_id: entity.anchor_gate_id(),
             };
@@ -1412,29 +1410,27 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
     let plan = choose_plan(ctx, &contacts, cruise, combat_power);
 
     // 2. Active crew ratio management.
-    let bio_frac = econ.resources.biomass / econ.caps.biomass.max(1.0);
+    // Unneeded crew automatically hibernate, and moving/hibernating takes time at CREW_TRANSFER_RATE,
+    // so budget crew slightly conservatively when away from a habitable planet.
     let can_activate = tech.has(TechId::WarpGateActivation);
-    // Budget workers, not a fraction of a growing population. Aim to bank
-    // 40% of a harvest; away from a planet allow for travel and a gate channel.
     let harvest = econ.rates.flows.biomass_in_planet;
     let burn_budget = if harvest > 0.0 {
         harvest * 0.60
     } else {
-        (econ.resources.biomass - 1.0) / (45.0 + GATE_ACTIVATE_TIME)
+        (econ.resources.biomass - 1.5).max(0.0) / (48.0 + GATE_ACTIVATE_TIME)
     };
     let sustainable = burn_budget / (BIOMASS_PER_ACTIVE_POP_SEC * tech.bio_efficiency_mult());
     let desired_crew = sustainable.clamp(1.5, econ.population);
     let crew = econ.active_ratio * econ.population;
-    if econ.resources.biomass > 0.5 && ((crew - desired_crew).abs() > 0.5 || crew < 1.0)
-    {
+    if econ.resources.biomass > 0.5 && ((crew - desired_crew).abs() > 0.5 || crew < 1.0) {
         out.push(Command::SetActivePopRatio {
             ratio: desired_crew / econ.population,
         });
     }
 
-    // 3. Equip inventory modules (and swap out lower-priority T1 modules when full!).
+    // 3. Equip inventory modules (and swap out lower-priority T1 modules when all 6 slots are full,
+    // while keeping at least one Research Lab if we still need WarpGateActivation!).
     if !econ.inventory.is_empty() {
-        // Pick highest-value item in inventory.
         let best_item = econ
             .inventory
             .iter()
@@ -1448,12 +1444,30 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                 });
             } else {
                 let item_score = module_priority_score(item.blueprint, ctx.personality);
+                let lab_count = econ
+                    .slots
+                    .iter()
+                    .filter(|s| match s {
+                        FacilitySlot::Active { module, .. }
+                        | FacilitySlot::Equipping { module, .. } => {
+                            module.blueprint.spec().kind == FacilityKind::Research
+                        }
+                        FacilitySlot::Empty => false,
+                    })
+                    .count();
                 let replace_slot = econ
                     .slots
                     .iter()
                     .enumerate()
                     .filter_map(|(s_idx, slot)| match slot {
                         FacilitySlot::Active { module, .. } => {
+                            if !can_activate
+                                && lab_count <= 1
+                                && module.blueprint.spec().kind == FacilityKind::Research
+                                && item.blueprint.spec().kind != FacilityKind::Research
+                            {
+                                return None;
+                            }
                             let s_score = module_priority_score(module.blueprint, ctx.personality);
                             (item_score >= s_score + 16).then_some((s_score, s_idx))
                         }
@@ -1471,6 +1485,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
     }
 
     // 4. Special Project execution when orbiting an uncompleted anomaly/artifact.
+    // Built-in onboard fabricator makes Manufacture special projects always runnable.
     let mut active_sp_queue = econ.active_special_project.and_then(|pid| {
         ctx.galaxy
             .special_projects
@@ -1492,7 +1507,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
             let queue = sp.kind.spec().queue;
             let can_run = match queue {
                 SpecialProjectQueue::Research => has_installed_facility(econ, FacilityKind::Research),
-                SpecialProjectQueue::Manufacture => has_installed_facility(econ, FacilityKind::Factory),
+                SpecialProjectQueue::Manufacture => true,
             };
             if can_run {
                 out.push(Command::StartSpecialProject { project_id: sp.id });
@@ -1502,12 +1517,23 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
     }
 
     // 5. Queue factory builds efficiently whenever minerals & reasonable fuel reserve exist.
+    // Leave a mineral reserve for artillery shells / repair bay operation if installed.
     let hull_damaged = hull.hp < hull.max_hp * 0.85;
     if econ.factory_queue.is_empty() && active_sp_queue != Some(SpecialProjectQueue::Manufacture) {
         if let Some(bp) = desired_blueprint(ctx.personality, econ, tech, hull_damaged) {
             let cost = bp.spec().build_cost;
             let fuel_reserve = if can_activate { 26.0 } else { 32.0 };
-            if econ.resources.can_afford(&cost) && econ.resources.fuel >= cost.fuel + fuel_reserve {
+            let min_reserve = if has_installed_facility(econ, FacilityKind::Artillery)
+                || (hull_damaged && has_installed_facility(econ, FacilityKind::Repair))
+            {
+                14.0
+            } else {
+                0.0
+            };
+            if econ.resources.can_afford(&cost)
+                && econ.resources.fuel >= cost.fuel + fuel_reserve
+                && econ.resources.mineral >= cost.mineral + min_reserve
+            {
                 out.push(Command::QueueFactory { blueprint: bp });
             }
         }
@@ -1557,42 +1583,94 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
 
     // 7. Navigation and combat execute the same mission. Flight safety gets
     // first refusal on the teleporter.
+    let mission = plan.mission;
     fly_plan(ctx, plan.stop, cruise, out);
     tactics::engage(ctx, &contacts, plan, out);
 
-    // 8. Smart facility power management: disable idle slots to save fuel upkeep & concentrate crew!
+    // 8. Smart 3-state facility management (Off / Normal / Prioritized):
+    // Anticipate combat earlier so crew have lead time to transfer at CREW_TRANSFER_RATE!
     let fuel_frac = econ.resources.fuel / econ.caps.fuel.max(1.0);
-    let running_mfg_sp = active_sp_queue == Some(SpecialProjectQueue::Manufacture);
     let running_res_sp = active_sp_queue == Some(SpecialProjectQueue::Research);
-    let factory_needed = !econ.factory_queue.is_empty() || running_mfg_sp;
-    let repair_needed = hull.hp < hull.max_hp - 1.0 && econ.resources.fuel > 16.0;
-    let res_needed = econ.population < econ.max_population * 0.97 && bio_frac > 0.22;
+    let repair_urgent = hull.hp < hull.max_hp * 0.72 && econ.resources.fuel > 16.0 && econ.resources.mineral >= 2.0;
+    let repair_needed = hull.hp < hull.max_hp - 1.0 && econ.resources.fuel > 16.0 && econ.resources.mineral >= 1.0;
     let nearby = |range| rivals.iter().any(|r| r.distance < range)
         || visible_entities.iter().any(|g| g.phys_dist < range);
-    let combat_near = nearby(1250.0);
-    let drones_near = nearby(1150.0);
+    let combat_mission = matches!(
+        mission,
+        Mission::Assault(_) | Mission::Intercept(_) | Mission::Contest(_)
+    );
+    let combat_imminent = combat_mission || nearby(1650.0);
+    let combat_hysteresis = combat_imminent || nearby(1950.0);
+    let drones_needed = combat_mission || nearby(1450.0);
+    let drones_hysteresis = drones_needed || nearby(1750.0);
+    let wall_close = ctx.galaxy.walls.active
+        && ctx.galaxy.walls.distance_to_nearest(phys.pos) < 800.0;
 
     for (s_idx, slot) in econ.slots.iter().enumerate() {
-        if let FacilitySlot::Active { module, enabled } = slot {
-            let want_on = match module.blueprint.spec().kind {
-                FacilityKind::Factory => factory_needed && fuel_frac > if running_mfg_sp { 0.05 } else { 0.14 },
-                FacilityKind::Repair => repair_needed,
-                FacilityKind::Residential => res_needed && !running_res_sp && !running_mfg_sp,
-                FacilityKind::Artillery => combat_near && fuel_frac > 0.16,
-                FacilityKind::Drones => drones_near && fuel_frac > 0.14,
-                FacilityKind::Research => {
-                    (running_res_sp || research_needed)
-                        && fuel_frac > if running_res_sp { 0.05 } else { 0.12 }
+        if let FacilitySlot::Active { module, mode, .. } = *slot {
+            let was_on = mode != FacilityMode::Off;
+            let spec = module.blueprint.spec();
+            let want_mode = match spec.kind {
+                FacilityKind::Repair => {
+                    if repair_urgent {
+                        FacilityMode::Prioritized
+                    } else if repair_needed {
+                        FacilityMode::Normal
+                    } else {
+                        FacilityMode::Off
+                    }
                 }
-                FacilityKind::Storage => true,
-                FacilityKind::MineLauncher
-                | FacilityKind::Teleporter
-                | FacilityKind::BlackholeGenerator => econ.resources.fuel > 14.0,
+                FacilityKind::Artillery => {
+                    let min_ammo = spec.weapon.map_or(0.0, |w| w.mineral_per_shot);
+                    let in_threat = if was_on { combat_hysteresis } else { combat_imminent };
+                    if in_threat && fuel_frac > 0.14 && econ.resources.mineral >= min_ammo {
+                        FacilityMode::Prioritized
+                    } else {
+                        FacilityMode::Off
+                    }
+                }
+                FacilityKind::Drones => {
+                    let in_threat = if was_on { drones_hysteresis } else { drones_needed };
+                    if in_threat && fuel_frac > 0.12 {
+                        FacilityMode::Prioritized
+                    } else {
+                        FacilityMode::Off
+                    }
+                }
+                FacilityKind::Research => {
+                    if running_res_sp && fuel_frac > 0.05 {
+                        if combat_imminent {
+                            FacilityMode::Normal
+                        } else {
+                            FacilityMode::Prioritized
+                        }
+                    } else if research_needed && fuel_frac > 0.12 {
+                        FacilityMode::Normal
+                    } else {
+                        FacilityMode::Off
+                    }
+                }
+                FacilityKind::Teleporter => {
+                    if econ.resources.fuel > 16.0 && (combat_hysteresis || wall_close || hull.hp < hull.max_hp * 0.65) {
+                        FacilityMode::Prioritized
+                    } else if econ.resources.fuel > 24.0 {
+                        FacilityMode::Normal
+                    } else {
+                        FacilityMode::Off
+                    }
+                }
+                FacilityKind::TorpedoLauncher | FacilityKind::BlackholeGenerator => {
+                    if econ.resources.fuel > 16.0 && (if was_on { combat_hysteresis } else { combat_imminent }) {
+                        FacilityMode::Prioritized
+                    } else {
+                        FacilityMode::Off
+                    }
+                }
             };
-            if *enabled != want_on {
-                out.push(Command::ToggleSlot {
+            if mode != want_mode {
+                out.push(Command::SetSlotMode {
                     slot_index: s_idx,
-                    enabled: want_on,
+                    mode: want_mode,
                 });
             }
         }

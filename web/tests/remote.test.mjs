@@ -56,7 +56,7 @@ const emptyView = {
 };
 
 const welcome = (socket, shipId = 12, host = false) => socket.server({
-  case: 'welcome', value: { shipId, host, catalog: { facilitySlots: 16 } },
+  case: 'welcome', value: { shipId, host, catalog: { facilitySlots: 6 } },
 });
 const snapshot = (socket, epoch, seq, view = {}, viewer = {}, recording) => socket.server({
   case: 'snapshot', value: { epoch, seq, view: { ...emptyView, ...view }, viewer, recording },
@@ -68,12 +68,12 @@ const delta = (socket, epoch, baseSeq, seq, patch) => socket.server({
 async function connect(kernel, shipId = 12, onDisconnect, host = false) {
   const pending = kernel.connect(config, onDisconnect);
   const socket = Socket.last;
-  assert.equal(socket.protocol, 'vv.protobuf.v3');
+  assert.equal(socket.protocol, 'vv.protobuf.v4');
   socket.open();
   welcome(socket, shipId, host);
   const session = await pending;
   assert.equal(session.shipId, shipId);
-  assert.equal(session.catalog.facility_slots, 16);
+  assert.equal(session.catalog.facility_slots, 6);
   return socket;
 }
 
@@ -213,6 +213,12 @@ test('remote sends typed commands and reset config without losing zero-valued pr
   assert.equal(socket.sent[4].value.seed, 42071n);
   assert.equal(socket.sent[4].value.gateCount, 0);
   assert.equal(socket.sent[4].value.pulsarCount, 0);
+
+  kernel.sendCommand({ type: 'launch_torpedo', vx: -174.25, vy: 0 });
+  const launch = socket.sent[5].value.action;
+  assert.equal(launch.case, 'launchTorpedo');
+  assert.equal(launch.value.vx, -174.25);
+  assert.equal(launch.value.vy, 0);
 });
 
 test('remote clock and reset authority follows host metadata instead of ship IDs', async (t) => {

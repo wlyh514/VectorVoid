@@ -116,7 +116,7 @@ message Command {
   message SetActivePopRatio { double ratio = 1; }
   message EquipModule { uint32 slot_index = 1; uint32 item_id = 2; }
   message UnequipSlot { uint32 slot_index = 1; }
-  message ToggleSlot { uint32 slot_index = 1; bool enabled = 2; }
+  message SetSlotMode { uint32 slot_index = 1; FacilityMode mode = 2; }
   message SetAutoEquip { bool enabled = 1; }
   message QueueFactory { BlueprintId blueprint = 1; }
   message CancelFactoryQueue { uint32 queue_index = 1; }
@@ -124,7 +124,7 @@ message Command {
   message SetTargetShip { optional uint32 target_id = 1; }
   message SetTargetEntity { optional uint32 target_id = 1; }
   message SetAutoEngage { bool enabled = 1; }
-  message DeployMine { double dir_x = 1; double dir_y = 2; }
+  message LaunchTorpedo { double vx = 1; double vy = 2; }
   message StartSpecialProject { uint32 project_id = 1; }
   message SetPaused { bool paused = 1; }
   message SetGameSpeed { double speed = 1; }
@@ -139,13 +139,13 @@ message Command {
     SetActivePopRatio set_active_pop_ratio = 7;
     EquipModule equip_module = 8;
     UnequipSlot unequip_slot = 9;
-    ToggleSlot toggle_slot = 10;
+    SetSlotMode set_slot_mode = 10;
     QueueFactory queue_factory = 11;
     CancelFactoryQueue cancel_factory_queue = 12;
     SetResearchProjects set_research_projects = 13;
     SetTargetShip set_target_ship = 14;
     SetAutoEngage set_auto_engage = 15;
-    DeployMine deploy_mine = 16;
+    LaunchTorpedo launch_torpedo = 16;
     SetPaused set_paused = 17;
     SetGameSpeed set_game_speed = 18;
     Vec2 teleport = 19;
@@ -170,7 +170,7 @@ message PlayerView {
   repeated PlanetView planets = 10;
   repeated WarpGateView gates = 11;
   repeated ContactShipView contacts = 12;
-  repeated MineView mines = 13;
+  repeated TorpedoView torpedoes = 13;
   repeated CombatTracer tracers = 14;
   repeated DebrisView debris = 15;
   RoutePreview route_preview = 16;
@@ -198,7 +198,7 @@ message ViewPatch {
   PlanetsPatch planets = 10;
   GatesPatch gates = 11;
   ContactsPatch contacts = 12;
-  MinesPatch mines = 13;
+  TorpedoesPatch torpedoes = 13;
   TracersPatch tracers = 14;
   DebrisPatch debris = 15;
   RoutePreview route_preview = 16;
@@ -244,8 +244,8 @@ message NonCivEntitiesPatch {
   Order order = 3;
   repeated NonCivEntityUpdate updates = 4;
 }
-message MinesPatch {
-  repeated MineView upserts = 1;
+message TorpedoesPatch {
+  repeated TorpedoView upserts = 1;
   repeated uint32 removals = 2;
   Order order = 3;
 }
@@ -434,7 +434,9 @@ message FacilitySlot {
   }
   message Active {
     ModuleItem module = 1;
-    bool enabled = 2;
+    FacilityMode mode = 2;
+    double workers = 3;
+    double target_workers = 4;
   }
 
   oneof state {
@@ -464,6 +466,7 @@ message EconomyRates {
   optional uint32 looting_debris = 11;
   optional uint32 docking_gate = 12;
   ResourceFlows flows = 13;
+  double target_active_population = 14;
 }
 
 message ResourceFlows {
@@ -482,6 +485,8 @@ message ResourceFlows {
   double factory_mineral_rate = 13;
   double factory_fuel_rate = 14;
   double factory_biomass_rate = 15;
+  double mineral_out_repair = 16;
+  double mineral_out_weapons = 17;
 }
 
 message RouteStop {
@@ -630,12 +635,12 @@ message NonCivEntityUpdate {
   AnchorGateValue anchor_gate_id = 13;
 }
 
-message MineView {
+message TorpedoView {
   uint32 id = 1;
   uint32 owner = 2;
   bool is_friendly = 3;
   Vec2 pos = 4;
-  bool armed = 5;
+  Vec2 vel = 5;
 }
 
 message CombatTracer {
@@ -761,6 +766,9 @@ message StaticCatalog {
   repeated BlueprintSpec blueprints = 6;
   repeated TechSpec techs = 7;
   repeated SpecialProjectSpec special_projects = 8;
+  double base_factory_work_rate = 9;
+  double base_pop_growth_rate = 10;
+  double crew_transfer_rate = 11;
 }
 
 message BlueprintSpec {
@@ -772,11 +780,8 @@ message BlueprintSpec {
   double build_work = 6;
   double fuel_upkeep = 7;
   optional TechId unlock_tech = 8;
-  double pop_growth_per_worker = 9;
-  double pop_cap_bonus = 10;
+  uint32 workstations = 9;
   double research_per_worker = 11;
-  double factory_work_per_worker = 12;
-  ResourcePool storage_bonus = 13;
   WeaponStats weapon = 14;
   HullRepairStats hull_repair = 15;
   AbilityStats ability = 16;
@@ -789,11 +794,13 @@ message WeaponStats {
   double cooldown = 4;
   double fuel_per_shot = 5;
   double artillery_jamming = 6;
+  double mineral_per_shot = 7;
 }
 
 message HullRepairStats {
   double hp_per_worker = 1;
   uint32 workstations = 2;
+  double mineral_per_hp = 3;
 }
 
 message AbilityStats {
@@ -851,23 +858,23 @@ message TechSpec {
   bool researchable = 17;
 }
 
+enum FacilityMode {
+  FACILITY_MODE_OFF = 0;
+  FACILITY_MODE_NORMAL = 1;
+  FACILITY_MODE_PRIORITIZED = 2;
+}
+
 enum BlueprintId {
-  BLUEPRINT_ID_HABITAT_MODULE = 0;
-  BLUEPRINT_ID_BIO_ARCOLOGY = 1;
-  BLUEPRINT_ID_RESEARCH_LAB = 2;
-  BLUEPRINT_ID_QUANTUM_OBSERVATORY = 3;
-  BLUEPRINT_ID_LIGHT_ARTILLERY = 4;
-  BLUEPRINT_ID_RAIL_ARTILLERY = 5;
-  BLUEPRINT_ID_DEFENSE_DRONES = 6;
-  BLUEPRINT_ID_SWARM_DRONES = 7;
-  BLUEPRINT_ID_MINE_LAUNCHER = 8;
-  BLUEPRINT_ID_CARGO_HOLD = 9;
-  BLUEPRINT_ID_DEEP_VAULT = 10;
-  BLUEPRINT_ID_FABRICATOR = 11;
-  BLUEPRINT_ID_HEAVY_FABRICATOR = 12;
-  BLUEPRINT_ID_REPAIR_BAY = 13;
-  BLUEPRINT_ID_PHASE_TELEPORTER = 14;
-  BLUEPRINT_ID_SINGULARITY_GENERATOR = 15;
+  BLUEPRINT_ID_RESEARCH_LAB = 0;
+  BLUEPRINT_ID_QUANTUM_OBSERVATORY = 1;
+  BLUEPRINT_ID_LIGHT_ARTILLERY = 2;
+  BLUEPRINT_ID_RAIL_ARTILLERY = 3;
+  BLUEPRINT_ID_DEFENSE_DRONES = 4;
+  BLUEPRINT_ID_SWARM_DRONES = 5;
+  BLUEPRINT_ID_TORPEDO_LAUNCHER = 6;
+  BLUEPRINT_ID_REPAIR_BAY = 7;
+  BLUEPRINT_ID_PHASE_TELEPORTER = 8;
+  BLUEPRINT_ID_SINGULARITY_GENERATOR = 9;
 }
 
 enum TechId {
@@ -879,32 +886,28 @@ enum TechId {
   TECH_ID_CLOSED_LOOP_BIO = 5;
   TECH_ID_CORE_DRILLS = 6;
   TECH_ID_COMPOSITE_HULL = 7;
-  TECH_ID_RAPID_FAB = 8;
-  TECH_ID_RAIL_BALLISTICS = 9;
-  TECH_ID_SWARM_GUIDANCE = 10;
-  TECH_ID_PROXIMITY_MINES = 11;
-  TECH_ID_ANCIENT_CIPHER = 12;
-  TECH_ID_WARP_GATE_ACTIVATION = 13;
-  TECH_ID_PHASE_FOLDING = 14;
-  TECH_ID_SINGULARITY_FORGE = 15;
-  TECH_ID_CLASSICAL_MECHANICS = 16;
-  TECH_ID_FIELD_THEORY = 17;
-  TECH_ID_STATISTICAL_MECHANICS = 18;
-  TECH_ID_QUANTUM_THEORY = 19;
-  TECH_ID_WORMHOLE_STABILIZATION = 20;
+  TECH_ID_RAIL_BALLISTICS = 8;
+  TECH_ID_SWARM_GUIDANCE = 9;
+  TECH_ID_PROXIMITY_TORPEDOES = 10;
+  TECH_ID_ANCIENT_CIPHER = 11;
+  TECH_ID_WARP_GATE_ACTIVATION = 12;
+  TECH_ID_PHASE_FOLDING = 13;
+  TECH_ID_SINGULARITY_FORGE = 14;
+  TECH_ID_CLASSICAL_MECHANICS = 15;
+  TECH_ID_FIELD_THEORY = 16;
+  TECH_ID_STATISTICAL_MECHANICS = 17;
+  TECH_ID_QUANTUM_THEORY = 18;
+  TECH_ID_WORMHOLE_STABILIZATION = 19;
 }
 
 enum FacilityKind {
-  FACILITY_KIND_RESIDENTIAL = 0;
-  FACILITY_KIND_RESEARCH = 1;
-  FACILITY_KIND_ARTILLERY = 2;
-  FACILITY_KIND_DRONES = 3;
-  FACILITY_KIND_MINE_LAUNCHER = 4;
-  FACILITY_KIND_STORAGE = 5;
-  FACILITY_KIND_FACTORY = 6;
-  FACILITY_KIND_REPAIR = 7;
-  FACILITY_KIND_TELEPORTER = 8;
-  FACILITY_KIND_BLACKHOLE_GENERATOR = 9;
+  FACILITY_KIND_RESEARCH = 0;
+  FACILITY_KIND_ARTILLERY = 1;
+  FACILITY_KIND_DRONES = 2;
+  FACILITY_KIND_TORPEDO_LAUNCHER = 3;
+  FACILITY_KIND_REPAIR = 4;
+  FACILITY_KIND_TELEPORTER = 5;
+  FACILITY_KIND_BLACKHOLE_GENERATOR = 6;
 }
 
 enum SpecialProjectQueue {
@@ -955,7 +958,7 @@ enum DeathReason {
 enum ProjectileKind {
   PROJECTILE_KIND_ARTILLERY = 0;
   PROJECTILE_KIND_DRONE_BEAM = 1;
-  PROJECTILE_KIND_MINE_BLAST = 2;
+  PROJECTILE_KIND_TORPEDO_BLAST = 2;
   PROJECTILE_KIND_TELEPORT_BLINK = 3;
 }
 

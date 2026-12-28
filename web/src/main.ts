@@ -1,9 +1,9 @@
 import {
-  buildMineCommand,
+  activeAbility,
   computeActiveAbilities,
+  targetedAbilityCommand,
   type AbilityTargetMode,
   type ActiveAbilityKind,
-  type ActiveAbilityState,
 } from './abilities.ts';
 import {
   DEFAULT_MATCH_CONFIG,
@@ -38,9 +38,9 @@ import type {
 import { createStarChart, type AbilityTargetingOverlay } from './render/chart.ts';
 import { bindChartPointerGestures } from './render/chartGestures.ts';
 import { createAlertTray, type AlertAction } from './ui/alerts.ts';
-import { patchHtml } from './ui/domPatch.ts';
+import { renderAbilityControls } from './ui/abilityBar.ts';
 import { gameMenuHtml, type MenuState } from './ui/gameMenu.ts';
-import { hydrateTablerIcons, setIconSlot, ti, type TablerIconName } from './ui/icons.ts';
+import { hydrateTablerIcons, setIconSlot } from './ui/icons.ts';
 import { createInspectionControls } from './ui/inspectionControls.ts';
 import { createLobbyPanel } from './ui/lobbyPanel.ts';
 import {
@@ -53,7 +53,6 @@ import {
   type WindowId,
 } from './ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from './ui/resourceCharts.ts';
-import { renderResourceAmount, renderResourceTextHtml } from './ui/resourceIcons.ts';
 import { createSpecialProjectPopup } from './ui/specialProjectPopup.ts';
 import {
   formatDurationYears,
@@ -166,28 +165,13 @@ let lastPanelRenderAt = 0;
 let lastPanelView: PlayerView | null = null;
 
 let abilityTargetMode: AbilityTargetMode = 'none';
-let abilityCursorWorld: Vec2 | null = null;
+let chartCursor: { x: number; y: number } | null = null;
+// Pointer displacements start at the ship as drawn, even between remote publications.
+const chartShipAnchor = { x: 0, y: 0 };
 
 const SIM_SPEEDS = [0.25, 0.5, 1, 2, 4] as const;
 const FAST_CYCLE_SPEEDS = [0.5, 1, 2, 4] as const;
 const WALL_GRACE_SEC = 20;
-
-const ABILITY_META: Record<
-  ActiveAbilityKind,
-  { readonly icon: TablerIconName; readonly accent: string; readonly labelKey: MessageKey }
-> = {
-  teleport: { icon: 'sparkles', accent: '#c084fc', labelKey: 'ability.teleport' },
-  blackhole: { icon: 'atom-2', accent: '#f472b6', labelKey: 'ability.blackhole' },
-  mine: { icon: 'bomb', accent: '#f28c6d', labelKey: 'ability.mine' },
-};
-
-function esc(text: string): string {
-  return text
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
-}
 
 function sameSelection(a: ChartSelection, b: ChartSelection): boolean {
   if (a.kind !== b.kind) return false;
@@ -282,17 +266,9 @@ function canControlMatch(): boolean {
 function setAbilityTargetMode(mode: AbilityTargetMode): void {
   if (abilityTargetMode === mode) return;
   abilityTargetMode = mode;
-  if (mode === 'none') {
-    abilityCursorWorld = null;
-    abilityTargetBanner.hidden = true;
-    canvas.style.cursor = 'grab';
-  } else {
-    abilityTargetBanner.textContent = t(
-      mode === 'teleport' ? 'ability.targeting_teleport' : 'ability.targeting_blackhole',
-    );
-    abilityTargetBanner.hidden = false;
-    canvas.style.cursor = 'crosshair';
-  }
+  canvas.style.cursor = mode === 'none' ? 'grab' : 'crosshair';
+  if (mode === 'none') abilityTargetBanner.hidden = true;
+  else if (window.innerWidth <= 720 && !windowLayer.hidden) winMgr.closeTopmost();
   chartDirty = true;
   if (latestView && catalog) renderAbilityBar(latestView, catalog);
 }
@@ -300,13 +276,12 @@ function setAbilityTargetMode(mode: AbilityTargetMode): void {
 function currentAbilityOverlay(view: PlayerView, cat: StaticCatalog): AbilityTargetingOverlay | null {
   if (abilityTargetMode === 'none') return null;
   if (displayedTarget !== null || finished || replay) return null;
-  const abilities = computeActiveAbilities(view.self_ship, cat);
-  const active = abilities.find((a) => a.kind === abilityTargetMode);
-  if (!active || active.status !== 'ready') return null;
+  const active = activeAbility(view.self_ship, cat, abilityTargetMode);
+  if (active.status !== 'ready') return null;
   return {
     mode: abilityTargetMode,
     range: active.range,
-    cursorWorld: abilityCursorWorld,
+    cursorClient: chartCursor,
   };
 }
 
@@ -317,101 +292,28 @@ function renderAbilityBar(view: PlayerView, cat: StaticCatalog): void {
     abilityTargetBanner.hidden = true;
     return;
   }
-  const abilities = computeActiveAbilities(view.self_ship, cat).filter(
-    (a) => a.status !== 'missing',
-  );
-  if (abilities.length === 0) {
-    abilityBar.hidden = true;
-    if (abilityTargetMode !== 'none') setAbilityTargetMode('none');
+  const abilities = computeActiveAbilities(view.self_ship, cat);
+  if (abilityTargetMode !== 'none' && !abilities.some((a) => a.kind === abilityTargetMode && a.status === 'ready')) {
+    setAbilityTargetMode('none');
     return;
   }
-  if (abilityTargetMode !== 'none') {
-    const active = abilities.find((a) => a.kind === abilityTargetMode);
-    if (!active || active.status !== 'ready') {
-      setAbilityTargetMode('none');
-    }
-  }
-  abilityBar.hidden = false;
-  const html = abilities
-    .map((ab: ActiveAbilityState) => {
-      const meta = ABILITY_META[ab.kind];
-      const targeting = abilityTargetMode === ab.kind;
-      const ready = ab.status === 'ready';
-      const cdPct =
-        ab.status === 'cooldown'
-          ? Math.max(
-              0,
-              Math.min(100, Math.round((1 - ab.cooldownRemaining / Math.max(0.1, ab.cooldownTotal)) * 100)),
-            )
-          : ready
-            ? 100
-            : 0;
-      const statusHtml =
-        ab.status === 'ready'
-          ? `<span class="is-ready">${esc(t('ability.ready'))}</span>`
-          : ab.status === 'cooldown'
-            ? `<span>${esc(formatDurationYears(ab.cooldownRemaining))}</span>`
-            : ab.status === 'no_fuel'
-              ? `<span class="is-warn">${renderResourceTextHtml(t('ability.no_fuel', { amount: Math.round(ab.fuelCost) }), 11)}</span>`
-              : `<span>${esc(t('ship.slot_off'))}</span>`;
-      const rangePart = ab.range > 0 ? `<span>${Math.round(ab.range)}km</span>` : '';
-      const costPart = ab.fuelCost > 0 ? renderResourceAmount('fuel', String(Math.round(ab.fuelCost)), 11) : '';
-
-      return `<button
-        type="button"
-        class="ability-btn ${targeting ? 'is-targeting' : ''}"
-        style="--ab-accent:${meta.accent}"
-        data-key="ab-${ab.kind}"
-        data-ability="${ab.kind}"
-        ${ready ? '' : 'disabled'}
-        aria-pressed="${targeting ? 'true' : 'false'}"
-        title="${esc(t(meta.labelKey))} (${ab.hotkey})"
-      >
-        <span class="ability-btn-icon">${ti(meta.icon, { size: 17, color: ready ? meta.accent : '#68809b' })}</span>
-        <span class="ability-btn-head">
-          <span class="ability-btn-name">${esc(t(meta.labelKey))}</span>
-          <kbd>${ab.hotkey}</kbd>
-        </span>
-        <span class="ability-btn-meta">${statusHtml}${costPart}${rangePart}</span>
-        <span class="ability-btn-cd"><span style="width:${cdPct}%"></span></span>
-      </button>`;
-    })
-    .join('');
-  patchHtml(abilityBar, html);
+  renderAbilityControls(abilityBar, abilityTargetBanner, abilities, abilityTargetMode);
 }
 
 function triggerAbility(kind: ActiveAbilityKind): void {
   if (!latestView || !catalog || displayedTarget !== null || finished || replay) return;
-  const ab = computeActiveAbilities(latestView.self_ship, catalog).find((a) => a.kind === kind);
-  if (!ab || ab.status !== 'ready') return;
-  if (kind === 'mine') {
-    setAbilityTargetMode('none');
-    sendCommand(buildMineCommand(latestView.self_ship));
-    return;
-  }
+  if (activeAbility(latestView.self_ship, catalog, kind).status !== 'ready') return;
   setAbilityTargetMode(abilityTargetMode === kind ? 'none' : kind);
 }
 
 function executeTargetedAbility(worldPt: Vec2): void {
   if (!latestView || !catalog || abilityTargetMode === 'none') return;
-  const ab = computeActiveAbilities(latestView.self_ship, catalog).find(
-    (a) => a.kind === abilityTargetMode,
-  );
-  if (!ab || ab.status !== 'ready') {
-    setAbilityTargetMode('none');
-    return;
-  }
-  const shipPos = latestView.self_ship.pos;
-  const dx = worldPt.x - shipPos.x;
-  const dy = worldPt.y - shipPos.y;
-  const dist = Math.hypot(dx, dy);
-  const clamped = dist > ab.range && dist > 1e-6 ? ab.range / dist : 1;
-  const tx = shipPos.x + dx * clamped;
-  const ty = shipPos.y + dy * clamped;
-  if (abilityTargetMode === 'teleport') {
-    sendCommand({ type: 'teleport', x: tx, y: ty });
-  } else {
-    sendCommand({ type: 'spawn_blackhole', x: tx, y: ty });
+  const ab = activeAbility(latestView.self_ship, catalog, abilityTargetMode);
+  if (ab.status === 'ready') {
+    const origin = ab.kind === 'torpedo' ? chartShipAnchor : latestView.self_ship.pos;
+    const command = targetedAbilityCommand(ab, origin, worldPt);
+    if (!command) return;
+    sendCommand(command);
   }
   setAbilityTargetMode('none');
 }
@@ -529,6 +431,7 @@ const inspectionControls = createInspectionControls(
 
 const panelCallbacks = {
   send: sendCommand,
+  triggerAbility,
   clearSelection() {
     selection = { kind: 'none' };
     contextInspector.hidden = true;
@@ -1659,10 +1562,13 @@ const chartGestures = bindChartPointerGestures(canvas, {
         chart.isNearOwnShip(x, y, latestView),
     ),
   isFollowingShip: () => chart.isFollowingShip(),
+  isTargeting: () => abilityTargetMode !== 'none',
   onHover: (x, y) => {
     if (!latestView) return;
+    chartCursor ??= { x, y };
+    chartCursor.x = x;
+    chartCursor.y = y;
     if (abilityTargetMode !== 'none') {
-      abilityCursorWorld = chart.screenToWorld(x, y);
       canvas.style.cursor = 'crosshair';
       chartDirty = true;
       return;
@@ -1678,21 +1584,15 @@ const chartGestures = bindChartPointerGestures(canvas, {
         : 'grab';
   },
   onHoverLeave: () => {
-    if (abilityCursorWorld !== null) {
-      abilityCursorWorld = null;
-      chartDirty = true;
-    }
+    chartCursor = null;
+    if (abilityTargetMode !== 'none') chartDirty = true;
     if (hoverSelection.kind !== 'none') {
       hoverSelection = { kind: 'none' };
       chartDirty = true;
     }
   },
   onWaypointClick: (x, y) => {
-    if (abilityTargetMode !== 'none') {
-      executeTargetedAbility(chart.screenToWorld(x, y));
-      return;
-    }
-    issueChartOrder(x, y, true);
+    if (abilityTargetMode === 'none') issueChartOrder(x, y, true);
   },
   onSelectTap: (x, y) => {
     if (!latestView) return;
@@ -1747,12 +1647,12 @@ canvas.addEventListener('dblclick', (e) => {
   refreshInspector(latestView);
 });
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.pointerType !== 'mouse' || e.button !== 2 || e.shiftKey) return;
+  if (e.pointerType !== 'mouse' || e.button !== 2) return;
   if (abilityTargetMode !== 'none') {
     setAbilityTargetMode('none');
     return;
   }
-  issueChartOrder(e.clientX, e.clientY, false);
+  if (!e.shiftKey) issueChartOrder(e.clientX, e.clientY, false);
 });
 
 function issueChartOrder(x: number, y: number, append: boolean): void {
@@ -2029,7 +1929,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.code === 'KeyM' && !e.repeat) {
-    triggerAbility('mine');
+    triggerAbility('torpedo');
     return;
   }
   if (e.code === 'KeyO' && !e.repeat) {
@@ -2158,6 +2058,8 @@ function frame(now: number): void {
       const chartView =
         kernel?.mode === 'remote' ? (kernel.sampleChartView(now) ?? latestView) : latestView;
       const visualDt = isPaused ? 0 : dt * activeSpeed;
+      chartShipAnchor.x = chartView.self_ship.pos.x;
+      chartShipAnchor.y = chartView.self_ship.pos.y;
       chart.draw(chartView, selection, showVectors, visualDt, {
         catalog,
         hover: hoverSelection,

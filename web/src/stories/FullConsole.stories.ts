@@ -1,7 +1,9 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
+import { computeActiveAbilities, type ActiveAbilityKind } from '../abilities.ts';
 import { t } from '../i18n/index.ts';
 import type { ChartSelection } from '../protocol.ts';
-import { createStarChart } from '../render/chart.ts';
+import { createStarChart, type AbilityTargetingOverlay } from '../render/chart.ts';
+import { renderAbilityControls } from '../ui/abilityBar.ts';
 import { createAlertTray, type AlertAction } from '../ui/alerts.ts';
 import { ti } from '../ui/icons.ts';
 import { createInspectionControls } from '../ui/inspectionControls.ts';
@@ -14,12 +16,9 @@ import {
   type WindowId,
 } from '../ui/panels.ts';
 import type { ProjectionHorizon, ResourceFocus } from '../ui/resourceCharts.ts';
-import { renderResourceAmount, renderResourceTextHtml } from '../ui/resourceIcons.ts';
 import { createSpecialProjectPopup } from '../ui/specialProjectPopup.ts';
 import { createWindowManager } from '../ui/windowManager.ts';
 import { createMockPlayerView, DUST_FOCUS, MAP_ZOOMS, MOCK_CATALOG, PANEL_WORKSPACE } from './fixtures.ts';
-import { computeActiveAbilities } from '../abilities.ts';
-import { formatDurationYears } from '../ui/timeFormat.ts';
 
 interface ConsoleStoryArgs {
   initialWindow: WindowId | 'none';
@@ -30,7 +29,8 @@ interface ConsoleStoryArgs {
   showVectors: boolean;
   showTraces: boolean;
   lowFuel: boolean;
-  mineCooldown: number;
+  torpedoCooldown: number;
+  aimTorpedo: boolean;
   readOnly: boolean;
 }
 
@@ -61,11 +61,12 @@ const meta: Meta<ConsoleStoryArgs> = {
     showVectors: false,
     showTraces: false,
     lowFuel: false,
-    mineCooldown: 0,
+    torpedoCooldown: 0,
+    aimTorpedo: false,
     readOnly: false,
   },
   render: (args) => {
-    const view = createMockPlayerView({ lowFuel: args.lowFuel, incomingAttack: true, mineCooldown: args.mineCooldown });
+    const view = createMockPlayerView({ lowFuel: args.lowFuel, incomingAttack: true, torpedoCooldown: args.torpedoCooldown });
     const s = view.self_ship;
     let uiState: PanelUiState = {
       resourceFocus: args.lowFuel ? 'fuel' : 'all',
@@ -73,7 +74,9 @@ const meta: Meta<ConsoleStoryArgs> = {
       blueprintFilter: 'all',
       readOnly: args.readOnly,
     };
-    let selection: ChartSelection = { kind: 'gate', gateId: 0 };
+    let selection: ChartSelection = args.aimTorpedo || args.initialWindow === 'combat'
+      ? { kind: 'none' }
+      : { kind: 'gate', gateId: 0 };
 
     const root = document.createElement('div');
     root.className = 'sb-full-console';
@@ -187,6 +190,7 @@ const meta: Meta<ConsoleStoryArgs> = {
           <aside class="context-inspector" data-role="inspector"></aside>
 
           <div class="ability-bar" data-role="ability-bar" ${args.readOnly ? 'hidden' : ''}></div>
+          <div class="ability-target-banner" data-role="ability-target-banner" hidden></div>
 
           <div id="inspector-strip" data-role="inspector-strip" hidden></div>
 
@@ -259,6 +263,19 @@ const meta: Meta<ConsoleStoryArgs> = {
       },
     });
 
+    const abilityBar = root.querySelector<HTMLElement>('[data-role="ability-bar"]')!;
+    const banner = root.querySelector<HTMLElement>('[data-role="ability-target-banner"]')!;
+    const abilities = computeActiveAbilities(s, MOCK_CATALOG);
+    let abilityTarget: AbilityTargetingOverlay | null = null;
+    const triggerAbility = (kind: ActiveAbilityKind, cursorClient: AbilityTargetingOverlay['cursorClient'] = null) => {
+      const ab = abilities.find((a) => a.kind === kind);
+      if (args.readOnly || ab?.status !== 'ready') return;
+      abilityTarget = abilityTarget?.mode === kind ? null : { mode: kind, range: ab.range, cursorClient };
+      if (abilityTarget && window.innerWidth <= 720) winMgr.closeTopmost();
+      renderAbilityControls(abilityBar, banner, abilities, abilityTarget?.mode ?? 'none');
+      canvas.style.cursor = abilityTarget ? 'crosshair' : 'grab';
+    };
+
     const winMgr = createWindowManager({
       dockEl: dockNav,
       layerEl: windowLayer,
@@ -266,6 +283,7 @@ const meta: Meta<ConsoleStoryArgs> = {
       callbacks: {
         send() {},
         clearSelection() {},
+        triggerAbility,
         setResourceFocus(focus: ResourceFocus) {
           uiState = { ...uiState, resourceFocus: focus };
           refresh();
@@ -324,28 +342,19 @@ const meta: Meta<ConsoleStoryArgs> = {
       );
       controls.update(view, 'map', null);
     }
-    const abilityBarEl = root.querySelector<HTMLElement>('[data-role="ability-bar"]')!;
     if (!args.readOnly) {
-      const abilities = computeActiveAbilities(s, MOCK_CATALOG).filter((a) => a.status !== 'missing');
-      abilityBarEl.innerHTML = abilities
-        .map((ab) => {
-          const icon = ab.kind === 'teleport' ? 'sparkles' : ab.kind === 'blackhole' ? 'atom-2' : 'bomb';
-          const accent = ab.kind === 'teleport' ? '#c084fc' : ab.kind === 'blackhole' ? '#f472b6' : '#f28c6d';
-          const label = t(ab.kind === 'teleport' ? 'ability.teleport' : ab.kind === 'blackhole' ? 'ability.blackhole' : 'ability.mine');
-          const statusHtml =
-            ab.status === 'ready'
-              ? `<span class="is-ready">${t('ability.ready')}</span>`
-              : ab.status === 'cooldown'
-                ? `<span>${formatDurationYears(ab.cooldownRemaining)}</span>`
-                : `<span class="is-warn">${renderResourceTextHtml(t('ability.no_fuel', { amount: Math.round(ab.fuelCost) }), 11)}</span>`;
-          return `<button type="button" class="ability-btn" style="--ab-accent:${accent}" ${ab.status === 'ready' ? '' : 'disabled'}>
-            <span class="ability-btn-icon">${ti(icon, { size: 17, color: ab.status === 'ready' ? accent : '#68809b' })}</span>
-            <span class="ability-btn-head"><span class="ability-btn-name">${label}</span><kbd>${ab.hotkey}</kbd></span>
-            <span class="ability-btn-meta">${statusHtml}${renderResourceAmount('fuel', String(Math.round(ab.fuelCost)), 11)}${ab.range > 0 ? `<span>${Math.round(ab.range)}km</span>` : ''}</span>
-            <span class="ability-btn-cd"><span style="width:${ab.status === 'ready' ? 100 : 35}%"></span></span>
-          </button>`;
-        })
-        .join('');
+      renderAbilityControls(abilityBar, banner, abilities, 'none');
+      abilityBar.onclick = (event) => {
+        const button = (event.target as Element).closest<HTMLButtonElement>('[data-ability]');
+        if (button) triggerAbility(button.dataset['ability'] as ActiveAbilityKind);
+      };
+      canvas.onpointermove = (event) => {
+        if (abilityTarget) abilityTarget = { ...abilityTarget, cursorClient: { x: event.clientX, y: event.clientY } };
+      };
+      canvas.oncontextmenu = (event) => {
+        event.preventDefault();
+        if (abilityTarget) triggerAbility(abilityTarget.mode);
+      };
     }
     refresh();
     renderContextInspector(inspector, selection, view, MOCK_CATALOG);
@@ -359,6 +368,13 @@ const meta: Meta<ConsoleStoryArgs> = {
       else if (args.mapZoom) chart.focusWorldPoint(DUST_FOCUS.x, DUST_FOCUS.y);
       else chart.centerOnShip();
       if (args.mapZoom) chart.zoomBy(args.mapZoom / chart.getZoom());
+      if (args.aimTorpedo) {
+        const rect = canvas.getBoundingClientRect();
+        triggerAbility('torpedo', {
+          x: rect.left + rect.width / 2 + 208 * chart.getZoom(),
+          y: rect.top + rect.height / 2 - 36 * chart.getZoom(),
+        });
+      }
 
       let showVec = args.showVectors;
       let showTr = args.showTraces;
@@ -404,6 +420,7 @@ const meta: Meta<ConsoleStoryArgs> = {
         chart.draw(view, selection, showVec, 1 / 60, {
           catalog: MOCK_CATALOG,
           showWeaponRanges: winMgr.isOpen('combat'),
+          abilityTarget,
           showTraces: showTr,
           revealMap: args.readOnly,
         });
@@ -449,6 +466,24 @@ export const DustCloseup: Story = {
 
 export const CleanFullscreenChart: Story = {
   args: { initialWindow: 'none', secondaryWindow: 'none', galaxyOverview: true, showVectors: false },
+};
+
+export const TorpedoLauncher: Story = {
+  args: { initialWindow: 'combat' },
+};
+
+export const TorpedoLauncherMobile: Story = {
+  ...TorpedoLauncher,
+  globals: { viewport: { value: 'mobile1', isRotated: false } },
+};
+
+export const TorpedoAim: Story = {
+  args: { initialWindow: 'none', aimTorpedo: true },
+};
+
+export const TorpedoAimMobile: Story = {
+  ...TorpedoAim,
+  globals: { viewport: { value: 'mobile1', isRotated: false } },
 };
 
 export const CombatConsole: Story = {

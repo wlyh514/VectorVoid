@@ -4,7 +4,6 @@ import arrowGuideSvg from '@tabler/icons/filled/arrow-guide.svg?raw';
 import atom2Svg from '@tabler/icons/filled/atom-2.svg?raw';
 import barrierBlockSvg from '@tabler/icons/filled/barrier-block.svg?raw';
 import boltSvg from '@tabler/icons/filled/bolt.svg?raw';
-import bombSvg from '@tabler/icons/filled/bomb.svg?raw';
 import boxSvg from '@tabler/icons/filled/box.svg?raw';
 import chartPieSvg from '@tabler/icons/filled/chart-pie.svg?raw';
 import circleCheckSvg from '@tabler/icons/filled/circle-check.svg?raw';
@@ -50,6 +49,7 @@ import toolSvg from '@tabler/icons/filled/tool.svg?raw';
 import trashSvg from '@tabler/icons/filled/trash.svg?raw';
 import userSvg from '@tabler/icons/filled/user.svg?raw';
 import worldSvg from '@tabler/icons/filled/world.svg?raw';
+import rocketSvg from '@tabler/icons/outline/rocket.svg?raw';
 
 import type { FacilityKind, GameEvent, RouteStop, TechCategory } from '../protocol.ts';
 
@@ -60,7 +60,6 @@ const RAW_ICONS = {
   'atom-2': atom2Svg,
   'barrier-block': barrierBlockSvg,
   bolt: boltSvg,
-  bomb: bombSvg,
   box: boxSvg,
   'chart-pie': chartPieSvg,
   'circle-check': circleCheckSvg,
@@ -94,6 +93,7 @@ const RAW_ICONS = {
   'player-play': playerPlaySvg,
   'player-stop': playerStopSvg,
   radar: radarSvg,
+  rocket: rocketSvg,
   server: serverSvg,
   'shield-half': shieldHalfSvg,
   skull: skullSvg,
@@ -117,7 +117,6 @@ export const ICON_COLORS: Record<TablerIconName, string> = {
   'atom-2': '#b38cf7',
   'barrier-block': '#f2b66d',
   bolt: '#ef6c72',
-  bomb: '#f28c6d',
   box: '#c8a25a',
   'chart-pie': '#e6b85c',
   'circle-check': '#5ce0a0',
@@ -151,6 +150,7 @@ export const ICON_COLORS: Record<TablerIconName, string> = {
   'player-play': '#5ce0a0',
   'player-stop': '#ef6c72',
   radar: '#4fd1c5',
+  rocket: '#f28c6d',
   server: '#4fd1c5',
   'shield-half': '#5ce0a0',
   skull: '#ef6c72',
@@ -207,7 +207,7 @@ export interface IconOptions {
 }
 
 /**
- * Renders a filled, colored Tabler icon wrapped in an inline `<span class="ti">`.
+ * Renders a colored Tabler icon wrapped in an inline `<span class="ti">`.
  */
 export function ti(name: TablerIconName, opts?: IconOptions): string {
   const size = opts?.size ?? 16;
@@ -256,20 +256,14 @@ export function setIconSlot(el: HTMLElement, name: TablerIconName, size = 16, co
 
 export function facilityIconName(kind: FacilityKind): TablerIconName {
   switch (kind) {
-    case 'residential':
-      return 'home-2';
     case 'research':
       return 'microscope';
     case 'artillery':
       return 'bolt';
     case 'drones':
       return 'radar';
-    case 'mine_launcher':
-      return 'bomb';
-    case 'storage':
-      return 'box';
-    case 'factory':
-      return 'tool';
+    case 'torpedo_launcher':
+      return 'rocket';
     case 'repair':
       return 'shield-half';
     case 'teleporter':

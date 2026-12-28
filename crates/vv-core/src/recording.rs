@@ -11,7 +11,7 @@ use crate::world::{
 };
 use crate::{Command, GameWorld, MatchConfig, RouteStop, ShipId};
 
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 // Playback ticks cross the WASM/JavaScript boundary as exact integers.
 const MAX_SAFE_TICK: u64 = (1 << 53) - 1;
 const MAX_COMMAND_ITEMS: usize = 256;
@@ -356,7 +356,7 @@ fn valid_command(world: &GameWorld, command: &Command) -> bool {
         // Dynamic non-civ entity IDs may legitimately refer to an entity that has since been destroyed or respawned.
         Command::SetTargetEntity { .. } => true,
         Command::SetManualThrust { x, y } => number(*x) && number(*y),
-        Command::DeployMine { dir_x, dir_y } => number(*dir_x) && number(*dir_y),
+        Command::LaunchTorpedo { vx, vy } => number(*vx) && number(*vy),
         Command::Teleport { x, y } | Command::SpawnBlackhole { x, y } => number(*x) && number(*y),
         Command::StartSpecialProject { .. } | Command::CancelSpecialProject => true,
         Command::SetCruiseSpeed { speed } | Command::SetGameSpeed { speed } => number(*speed),
@@ -366,7 +366,7 @@ fn valid_command(world: &GameWorld, command: &Command) -> bool {
         | Command::ClearRoute
         | Command::EquipModule { .. }
         | Command::UnequipSlot { .. }
-        | Command::ToggleSlot { .. }
+        | Command::SetSlotMode { .. }
         | Command::SetAutoEquip { .. }
         | Command::QueueFactory { .. }
         | Command::CancelFactoryQueue { .. }

@@ -1,4 +1,4 @@
-use crate::combat::MiniBlackhole;
+use crate::combat::{MiniBlackhole, Torpedo, TORPEDO_TRIGGER_RADIUS};
 use crate::math::{impact_fraction, Vec2, TAU};
 use crate::ship::{NavMode, OrbitFollowLock, RouteStop, ShipId, ShipNav, ShipPhysics};
 use crate::world::{
@@ -569,6 +569,7 @@ struct EnvSample {
     pulsar_bonus: f64,
 }
 
+#[inline]
 fn sample_environment(
     pos: Vec2,
     galaxy: &Galaxy,
@@ -667,6 +668,114 @@ fn sample_environment(
         refueling_star,
         pulsar_bonus,
     }
+}
+
+enum BodyImpact {
+    Star,
+    Planet { pos: Vec2, vel: Vec2, radius: f64 },
+    Blackhole { pos: Vec2, radius: f64 },
+}
+
+/// Sweep both ships and ballistic projectiles against the same moving bodies.
+/// Predictions can restrict planets to the pilot's survey and advance blackhole expiry.
+fn first_body_impact(
+    pos: Vec2,
+    displacement: Vec2,
+    radius: f64,
+    galaxy: &Galaxy,
+    time: f64,
+    dt: f64,
+    known_planets: Option<&[bool]>,
+    blackholes: &[MiniBlackhole],
+    bh_elapsed: f64,
+) -> (f64, Option<BodyImpact>) {
+    let disp_len = displacement.len();
+    let mut fraction = 1.0;
+    let mut hit = None;
+    galaxy.star_grid.for_each_in_range(
+        &galaxy.stars,
+        pos,
+        1300.0 + disp_len + 120.0,
+        |star| {
+            let delta = pos - star.pos;
+            let hit_r = star.radius + radius;
+            let reach = hit_r + disp_len;
+            if delta.x.abs() <= reach && delta.y.abs() <= reach {
+                let f = impact_fraction(delta, displacement, hit_r);
+                if f <= fraction {
+                    fraction = f;
+                    hit = Some(BodyImpact::Star);
+                }
+            }
+            if delta.x.abs() >= 1300.0 + disp_len || delta.y.abs() >= 1300.0 + disp_len {
+                return;
+            }
+            for planet in galaxy.star_planets(star.id) {
+                if known_planets.is_some_and(|known| !known[planet.id as usize]) {
+                    continue;
+                }
+                let hit_r = planet.radius + radius;
+                let start = planet.position_at(star.pos, time);
+                let reach = hit_r + disp_len + planet.orbit_speed.abs() * dt;
+                if (start.x - pos.x).abs() > reach || (start.y - pos.y).abs() > reach {
+                    continue;
+                }
+                let motion = planet.position_at(star.pos, time + dt) - start;
+                let f = impact_fraction(pos - start, displacement - motion, hit_r);
+                if f <= fraction {
+                    fraction = f;
+                    hit = Some(BodyImpact::Planet {
+                        pos: start + motion * f,
+                        vel: planet.velocity_at(time + dt * f),
+                        radius: hit_r,
+                    });
+                }
+            }
+        },
+    );
+    for bh in blackholes {
+        if bh.remaining <= bh_elapsed {
+            continue;
+        }
+        let hit_r = bh.radius + radius;
+        let reach = hit_r + disp_len;
+        if (bh.pos.x - pos.x).abs() <= reach && (bh.pos.y - pos.y).abs() <= reach {
+            let f = impact_fraction(pos - bh.pos, displacement, hit_r);
+            if f <= fraction {
+                fraction = f;
+                hit = Some(BodyImpact::Blackhole { pos: bh.pos, radius: hit_r });
+            }
+        }
+    }
+    (fraction, hit)
+}
+
+/// Advance to the first surface or proximity fuse crossing, never past it.
+pub(crate) fn step_torpedo(
+    torpedo: &mut Torpedo,
+    galaxy: &Galaxy,
+    time: f64,
+    dt: f64,
+    blackholes: &[MiniBlackhole],
+    targets: impl Iterator<Item = Vec2>,
+) -> bool {
+    let pos = torpedo.pos;
+    let gravity = sample_environment(pos, galaxy, time, 0.0, None, blackholes, 0.0).gravity;
+    let displacement = (torpedo.vel + gravity * (dt * 0.5)) * dt;
+    let (mut fraction, hit) = first_body_impact(
+        pos, displacement, 0.0, galaxy, time, dt, None, blackholes, 0.0,
+    );
+    let mut detonate = hit.is_some();
+    for target in targets {
+        let f = impact_fraction(pos - target, displacement, TORPEDO_TRIGGER_RADIUS);
+        if f <= fraction {
+            fraction = f;
+            detonate = true;
+        }
+    }
+    torpedo.pos += displacement * fraction;
+    torpedo.vel += gravity * (dt * fraction);
+    detonate
 }
 
 /// Pre-compute a locked circular orbit around a star.
@@ -1750,83 +1859,11 @@ fn step_ship_physics_known(
     ship.net_accel = net_accel;
     ship.engine_power = burn.map(|b| b.power).unwrap_or(0.0);
 
-    // Swept integration & collision check against stars, planets, and mini blackholes.
     let displacement = (ship.vel + net_accel * (dt * 0.5)) * dt;
-    let disp_len = displacement.len();
-    let mut fraction = 1.0;
-    let mut hit_star = false;
-    let mut hit_planet_pos: Option<(Vec2, Vec2, f64)> = None;
-    let mut hit_blackhole: Option<(Vec2, f64)> = None;
-
-    galaxy.star_grid.for_each_in_range(
-        &galaxy.stars,
-        ship.pos,
-        1300.0 + disp_len + 120.0,
-        |star| {
-            let hit_r = star.radius + SHIP_RADIUS;
-            let reach = hit_r + disp_len;
-            if (star.pos.x - ship.pos.x).abs() <= reach
-                && (star.pos.y - ship.pos.y).abs() <= reach
-            {
-                let f = impact_fraction(ship.pos - star.pos, displacement, hit_r);
-                if f <= fraction {
-                    fraction = f;
-                    hit_star = true;
-                    hit_planet_pos = None;
-                    hit_blackhole = None;
-                }
-            }
-            // Check orbiting planets
-            if (star.pos.x - ship.pos.x).abs() < 1300.0 + disp_len
-                && (star.pos.y - ship.pos.y).abs() < 1300.0 + disp_len
-            {
-                for planet in galaxy.star_planets(star.id) {
-                    if known_planets.is_some_and(|known| !known[planet.id as usize]) {
-                        continue;
-                    }
-                    let p_hit_r = planet.radius + SHIP_RADIUS;
-                    let start_p = planet.position_at(star.pos, time);
-                    let reach_p = p_hit_r + disp_len + planet.orbit_speed.abs() * dt;
-                    if (start_p.x - ship.pos.x).abs() > reach_p
-                        || (start_p.y - ship.pos.y).abs() > reach_p
-                    {
-                        continue;
-                    }
-                    let end_p = planet.position_at(star.pos, time + dt);
-                    let rel_disp = displacement - (end_p - start_p);
-                    let f = impact_fraction(ship.pos - start_p, rel_disp, p_hit_r);
-                    if f <= fraction {
-                        fraction = f;
-                        hit_star = false;
-                        hit_blackhole = None;
-                        hit_planet_pos = Some((
-                            start_p + (end_p - start_p) * f,
-                            planet.velocity_at(time + dt * f),
-                            p_hit_r,
-                        ));
-                    }
-                }
-            }
-        },
+    let (fraction, hit) = first_body_impact(
+        ship.pos, displacement, SHIP_RADIUS, galaxy, time, dt, known_planets, blackholes, bh_elapsed,
     );
-
-    for bh in blackholes {
-        if bh.remaining <= bh_elapsed {
-            continue;
-        }
-        let bh_hit_r = bh.radius + SHIP_RADIUS;
-        let reach = bh_hit_r + disp_len;
-        if (bh.pos.x - ship.pos.x).abs() <= reach && (bh.pos.y - ship.pos.y).abs() <= reach {
-            let f = impact_fraction(ship.pos - bh.pos, displacement, bh_hit_r);
-            if f <= fraction {
-                fraction = f;
-                hit_star = false;
-                hit_planet_pos = None;
-                hit_blackhole = Some((bh.pos, bh_hit_r));
-            }
-        }
-    }
-
+    let hit_star = matches!(hit, Some(BodyImpact::Star));
     let prev_pos = ship.pos;
     let elapsed = dt * fraction;
     ship.pos += displacement * fraction;
@@ -1834,7 +1871,7 @@ fn step_ship_physics_known(
 
     let mut planet_impact_damage = 0.0;
     let mut blackhole_impact_damage = 0.0;
-    if let Some((p_pos, p_vel, p_hit_r)) = hit_planet_pos {
+    if let Some(BodyImpact::Planet { pos: p_pos, vel: p_vel, radius: p_hit_r }) = hit {
         // Grazing/colliding with a planet deals light collision damage (80% lower) and bounces outward cleanly.
         let normal = (ship.pos - p_pos).normalized_or_zero();
         let rel_v = ship.vel - p_vel;
@@ -1842,7 +1879,7 @@ fn step_ship_physics_known(
         planet_impact_damage = 3.6 + impact_speed * 0.09;
         ship.pos = p_pos + normal * (p_hit_r + 3.0);
         ship.vel = p_vel + (rel_v + normal * (impact_speed * 1.45 + 14.0)) * 0.72;
-    } else if let Some((bh_pos, bh_hit_r)) = hit_blackhole {
+    } else if let Some(BodyImpact::Blackhole { pos: bh_pos, radius: bh_hit_r }) = hit {
         // Colliding with a mini blackhole deals little damage and deflects outward cleanly.
         let normal = (ship.pos - bh_pos).normalized_or_zero();
         let normal = if normal.len_sq() < 0.1 {
@@ -1908,9 +1945,7 @@ fn step_ship_physics_known(
     let remaining_fuel = (fuel - fuel_spent + fuel_refilled).max(0.0);
 
     // Transition Autopilot into pre-computed Orbiting / Following state once position & velocity match.
-    if !hit_star
-        && hit_planet_pos.is_none()
-        && hit_blackhole.is_none()
+    if hit.is_none()
         && !perturbed_by_bh
         && nav.mode == NavMode::Autopilot
     {
@@ -2309,6 +2344,55 @@ mod tests {
             spawn_star_ids: Vec::new(),
             star_grid,
         }
+    }
+
+    fn torpedo(pos: Vec2, vel: Vec2) -> Torpedo {
+        Torpedo { id: 1, owner: 0, pos, vel, lifetime: crate::combat::TORPEDO_LIFETIME }
+    }
+
+    #[test]
+    fn torpedo_curves_in_stellar_gravity_and_detonates_at_the_surface() {
+        let galaxy = system();
+        let mut t = torpedo(Vec2::new(200.0, 0.0), Vec2::new(0.0, 120.0));
+        assert!(!step_torpedo(&mut t, &galaxy, 0.0, SIM_DT, &[], std::iter::empty()));
+        assert_eq!(t.vel, Vec2::new(-0.5, 120.0));
+        assert!(t.pos.x < 200.0);
+        // Sweep across the whole star in one step; detonate at entry, not exit.
+        let mut t = torpedo(Vec2::new(100.0, 0.0), Vec2::new(-240.0, 0.0));
+        assert!(step_torpedo(&mut t, &galaxy, 0.0, 1.0, &[], std::iter::empty()));
+        assert!((t.pos.x - galaxy.stars[0].radius).abs() < 1e-9);
+    }
+
+    #[test]
+    fn torpedo_feels_planet_gravity_and_hits_a_moving_planet() {
+        let mut galaxy = system();
+        galaxy.stars[0].planet_count = 1;
+        galaxy.planets.push(Planet {
+            id: 0, star_id: 0, name: String::new(), kind: PlanetKind::Rocky,
+            radius: 20.0, mu: 20_000.0, orbit_range: 350.0, orbit_phase: 0.0,
+            orbit_speed: 70.0, orbit_rate: 0.2, seed: 0,
+        });
+        let mut t = torpedo(Vec2::new(350.0, 40.0), Vec2::new(10.0, 0.0));
+        assert!(!step_torpedo(&mut t, &galaxy, 0.0, SIM_DT, &[], std::iter::empty()));
+        assert!(t.vel.y < -12.5 * SIM_DT);
+        // Tangential shot misses a stationary planet, but the orbit crosses its path.
+        let mut t = torpedo(Vec2::new(350.0, 21.0), Vec2::new(10.0, 0.0));
+        assert!(step_torpedo(&mut t, &galaxy, 0.0, SIM_DT, &[], std::iter::empty()));
+        assert!(t.pos.y > 20.0);
+    }
+
+    #[test]
+    fn torpedo_is_pulled_into_a_blackhole_instead_of_bouncing() {
+        let galaxy = system();
+        let bh = MiniBlackhole {
+            id: 2, owner: 0, pos: Vec2::new(3000.0, 0.0), radius: 28.0,
+            mu: 1_638_000.0, remaining: 4.0, max_lifetime: 4.0,
+        };
+        let mut t = torpedo(bh.pos + Vec2::new(30.0, 0.0), Vec2::new(-60.0, 0.0));
+        assert!(!step_torpedo(&mut t, &galaxy, 0.0, SIM_DT, &[bh], std::iter::empty()));
+        assert!(t.vel.x < -60.0);
+        assert!(step_torpedo(&mut t, &galaxy, SIM_DT, SIM_DT, &[bh], std::iter::empty()));
+        assert!((t.pos.dist(bh.pos) - bh.radius).abs() < 1e-9);
     }
 
     fn ship(pos: Vec2, vel: Vec2) -> ShipPhysics {

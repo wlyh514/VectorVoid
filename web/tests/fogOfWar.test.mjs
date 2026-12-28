@@ -87,7 +87,7 @@ function makeView(overrides = {}) {
     gates: [],
     wormholes: overrides.wormholes ?? [],
     contacts: [],
-    mines: [],
+    torpedoes: [],
     blackholes: [],
     tracers: [],
     debris: [],

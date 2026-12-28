@@ -13,6 +13,10 @@ export function ratePerYear(ratePerSimSec: number): number {
   return ratePerSimSec;
 }
 
+export function formatSpeedPerYear(speed: number): string {
+  return `${Math.round(ratePerYear(speed))} km${t('time.per_year')}`;
+}
+
 /** Format an elapsed game timestamp (in years) for clocks, logs, and extraction summaries. */
 export function formatYearClock(simSec: number): string {
   const yr = secondsToYears(simSec);

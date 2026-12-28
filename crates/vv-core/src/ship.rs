@@ -5,11 +5,15 @@ use serde::{Deserialize, Serialize};
 
 pub type ShipId = u16;
 
-pub const FACILITY_SLOTS: usize = 16;
-pub const BASE_FUEL_CAP: f64 = 120.0;
-pub const BASE_BIOMASS_CAP: f64 = 120.0;
-pub const BASE_MINERAL_CAP: f64 = 120.0;
-pub const BASE_POP_CAP: f64 = 80.0;
+pub const FACILITY_SLOTS: usize = 6;
+pub const BASE_FUEL_CAP: f64 = 200.0;
+pub const BASE_BIOMASS_CAP: f64 = 200.0;
+pub const BASE_MINERAL_CAP: f64 = 220.0;
+pub const BASE_POP_CAP: f64 = 60.0;
+pub const BASE_POP_GROWTH_RATE: f64 = 0.28;
+pub const BASE_FACTORY_WORK_RATE: f64 = 1.8;
+/// Fixed rate (in pop/yr) at which crew enter/leave hibernation or move between facilities.
+pub const CREW_TRANSFER_RATE: f64 = 2.0;
 pub const BASE_MAX_HP: f64 = 180.0;
 pub const BASE_SENSOR_RANGE: f64 = 1250.0;
 /// Lv2 vision multiplier relative to Lv1 sensor range (reveals stars' planets & anomalies).
@@ -80,6 +84,18 @@ pub struct ModuleItem {
     pub blueprint: BlueprintId,
 }
 
+/// Three operational states for an installed facility slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FacilityMode {
+    /// Shut off: target workers = 0, no fuel upkeep or output while offline.
+    Off,
+    /// Normal (implicit): shares remaining active crew after prioritized facilities are filled.
+    Normal,
+    /// Prioritized: filled first up to workstation capacity before normal facilities.
+    Prioritized,
+}
+
 /// Tagged state machine for a facility slot: invalid states are unrepresentable.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -92,7 +108,9 @@ pub enum FacilitySlot {
     },
     Active {
         module: ModuleItem,
-        enabled: bool,
+        mode: FacilityMode,
+        workers: f64,
+        target_workers: f64,
     },
 }
 
@@ -105,6 +123,16 @@ impl FacilitySlot {
             total,
         }
     }
+
+    pub(crate) fn active(module: ModuleItem, mode: FacilityMode) -> Self {
+        Self::Active {
+            module,
+            mode,
+            workers: 0.0,
+            target_workers: 0.0,
+        }
+    }
+
     #[inline]
     pub fn is_empty(&self) -> bool {
         matches!(self, Self::Empty)
@@ -112,7 +140,29 @@ impl FacilitySlot {
 
     #[inline]
     pub fn is_working(&self) -> bool {
-        matches!(self, Self::Active { enabled: true, .. })
+        matches!(
+            self,
+            Self::Active {
+                mode: FacilityMode::Normal | FacilityMode::Prioritized,
+                ..
+            }
+        )
+    }
+
+    #[inline]
+    pub fn mode(&self) -> Option<FacilityMode> {
+        match self {
+            Self::Active { mode, .. } => Some(*mode),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn workers(&self) -> f64 {
+        match self {
+            Self::Active { workers, .. } => *workers,
+            _ => 0.0,
+        }
     }
 
     #[inline]
@@ -120,7 +170,8 @@ impl FacilitySlot {
         match self {
             Self::Active {
                 module,
-                enabled: true,
+                mode: FacilityMode::Normal | FacilityMode::Prioritized,
+                ..
             } => Some(module.blueprint),
             _ => None,
         }
@@ -141,6 +192,8 @@ pub struct ResourceFlows {
     pub mineral_in_rocky: f64,
     pub mineral_in_ringed: f64,
     pub mineral_in_debris: f64,
+    pub mineral_out_repair: f64,
+    pub mineral_out_weapons: f64,
     pub factory_mineral_rate: f64,
     pub factory_fuel_rate: f64,
     pub factory_biomass_rate: f64,
@@ -155,6 +208,7 @@ pub struct EconomyRates {
     pub research_rate: f64,
     pub pulsar_bonus: f64,
     pub active_population: f64,
+    pub target_active_population: f64,
     pub workers_per_slot: f64,
     pub refueling_star: Option<u16>,
     pub extracting_planet: Option<u16>,
@@ -177,6 +231,7 @@ pub struct ShipEconomy {
     pub population: f64,
     pub max_population: f64,
     pub active_ratio: f64,
+    pub standby_crew: f64,
     pub biomass_depleted: bool,
     pub slots: [FacilitySlot; FACILITY_SLOTS],
     pub inventory: Vec<ModuleItem>,
@@ -185,6 +240,42 @@ pub struct ShipEconomy {
     pub factory_progress: f64,
     pub active_special_project: Option<u32>,
     pub rates: EconomyRates,
+}
+
+fn distribute_waterfill(
+    caps: &[f64; FACILITY_SLOTS],
+    mask: &[bool; FACILITY_SLOTS],
+    mut budget: f64,
+    out: &mut [f64; FACILITY_SLOTS],
+) -> f64 {
+    for _ in 0..FACILITY_SLOTS {
+        if budget <= 1e-12 {
+            break;
+        }
+        let mut count = 0usize;
+        for s in 0..FACILITY_SLOTS {
+            if mask[s] && out[s] + 1e-12 < caps[s] {
+                count += 1;
+            }
+        }
+        if count == 0 {
+            break;
+        }
+        let share = budget / count as f64;
+        let mut spent = 0.0;
+        for s in 0..FACILITY_SLOTS {
+            if mask[s] && out[s] + 1e-12 < caps[s] {
+                let give = (caps[s] - out[s]).min(share);
+                out[s] += give;
+                spent += give;
+            }
+        }
+        budget = (budget - spent).max(0.0);
+        if spent <= 1e-12 {
+            break;
+        }
+    }
+    budget
 }
 
 impl ShipEconomy {
@@ -204,6 +295,7 @@ impl ShipEconomy {
             job.blueprint = tech.current_blueprint(job.blueprint);
         }
         self.recompute_caps();
+        self.recompute_worker_targets();
     }
 
     pub fn active_slot_count(&self) -> usize {
@@ -222,23 +314,278 @@ impl ShipEconomy {
     }
 
     pub fn recompute_caps(&mut self) {
-        let mut caps = ResourcePool::new(BASE_FUEL_CAP, BASE_BIOMASS_CAP, BASE_MINERAL_CAP);
-        let mut pop_cap = BASE_POP_CAP;
-        for slot in &self.slots {
-            if let FacilitySlot::Active { module, .. } = slot {
-                let spec = module.blueprint.spec();
-                caps.fuel += spec.storage_bonus.fuel;
-                caps.biomass += spec.storage_bonus.biomass;
-                caps.mineral += spec.storage_bonus.mineral;
-                pop_cap += spec.pop_cap_bonus;
-            }
-        }
+        let caps = ResourcePool::new(BASE_FUEL_CAP, BASE_BIOMASS_CAP, BASE_MINERAL_CAP);
+        let pop_cap = BASE_POP_CAP;
         self.caps = caps;
         self.max_population = pop_cap;
         self.resources.fuel = self.resources.fuel.min(caps.fuel);
         self.resources.biomass = self.resources.biomass.min(caps.biomass);
         self.resources.mineral = self.resources.mineral.min(caps.mineral);
         self.population = self.population.min(pop_cap);
+    }
+
+    /// Recompute each active slot's target workers according to `Off` / `Prioritized` / `Normal`
+    /// rules and the active crew budget (`population * active_ratio`).
+    /// Returns the target bridge standby crew (at most 1.0 when all facilities are off and slider > 0).
+    pub fn recompute_worker_targets(&mut self) -> f64 {
+        let budget = if self.biomass_depleted || self.active_ratio <= 0.0 {
+            0.0
+        } else {
+            (self.population * self.active_ratio).clamp(0.0, self.population)
+        };
+
+        let mut caps = [0.0f64; FACILITY_SLOTS];
+        let mut prio_mask = [false; FACILITY_SLOTS];
+        let mut norm_mask = [false; FACILITY_SLOTS];
+        let mut targets = [0.0f64; FACILITY_SLOTS];
+        let mut has_working = false;
+
+        for (s, slot) in self.slots.iter().enumerate() {
+            if let FacilitySlot::Active { module, mode, .. } = *slot {
+                let cap = f64::from(module.blueprint.spec().workstations);
+                caps[s] = cap;
+                match mode {
+                    FacilityMode::Off => {}
+                    FacilityMode::Prioritized => {
+                        prio_mask[s] = true;
+                        has_working = true;
+                    }
+                    FacilityMode::Normal => {
+                        norm_mask[s] = true;
+                        has_working = true;
+                    }
+                }
+            }
+        }
+
+        let rem = distribute_waterfill(&caps, &prio_mask, budget, &mut targets);
+        let _ = distribute_waterfill(&caps, &norm_mask, rem, &mut targets);
+
+        let mut target_sum = 0.0;
+        for (s, slot) in self.slots.iter_mut().enumerate() {
+            if let FacilitySlot::Active {
+                ref mut target_workers,
+                ..
+            } = slot
+            {
+                *target_workers = targets[s];
+                target_sum += targets[s];
+            }
+        }
+
+        let target_standby = if !has_working && budget > 0.0 {
+            budget.min(1.0)
+        } else {
+            0.0
+        };
+        self.rates.target_active_population = target_sum + target_standby;
+        self.refresh_active_crew_rates();
+        target_standby
+    }
+
+    /// Snap current workers directly to their target values (used at ship spawn).
+    pub fn snap_workers_to_targets(&mut self) {
+        let target_standby = self.recompute_worker_targets();
+        for slot in &mut self.slots {
+            if let FacilitySlot::Active {
+                ref mut workers,
+                target_workers,
+                ..
+            } = slot
+            {
+                *workers = *target_workers;
+            }
+        }
+        self.standby_crew = target_standby;
+        self.refresh_active_crew_rates();
+    }
+
+    /// Advance crew hibernation and inter-facility reassignment at fixed `CREW_TRANSFER_RATE` pop/yr.
+    pub fn step_crew_transfer(&mut self, dt: f64) {
+        let target_standby = self.recompute_worker_targets();
+
+        if self.biomass_depleted {
+            for slot in &mut self.slots {
+                if let FacilitySlot::Active {
+                    ref mut workers, ..
+                } = slot
+                {
+                    *workers = 0.0;
+                }
+            }
+            self.standby_crew = 0.0;
+            self.refresh_active_crew_rates();
+            return;
+        }
+
+        let max_step = CREW_TRANSFER_RATE * dt;
+
+        // 1. Departures: off slots + excess standby first, then Normal excess, then Prioritized excess.
+        let mut dep_rem = max_step;
+        // Tier 0: Off slots and standby excess.
+        {
+            let mut tier_excess = (self.standby_crew - target_standby).max(0.0);
+            for slot in &self.slots {
+                if let FacilitySlot::Active {
+                    mode: FacilityMode::Off,
+                    workers,
+                    target_workers,
+                    ..
+                } = *slot
+                {
+                    tier_excess += (workers - target_workers).max(0.0);
+                }
+            }
+            if tier_excess > 1e-12 && dep_rem > 1e-12 {
+                let take = dep_rem.min(tier_excess);
+                let frac = take / tier_excess;
+                let st_ex = (self.standby_crew - target_standby).max(0.0);
+                self.standby_crew = (self.standby_crew - st_ex * frac).max(target_standby);
+                for slot in &mut self.slots {
+                    if let FacilitySlot::Active {
+                        mode: FacilityMode::Off,
+                        ref mut workers,
+                        target_workers,
+                        ..
+                    } = slot
+                    {
+                        let ex = (*workers - *target_workers).max(0.0);
+                        *workers = (*workers - ex * frac).max(*target_workers);
+                    }
+                }
+                dep_rem = (dep_rem - take).max(0.0);
+            }
+        }
+        // Tier 1 & 2: Normal excess, then Prioritized excess.
+        for tier_mode in [FacilityMode::Normal, FacilityMode::Prioritized] {
+            if dep_rem <= 1e-12 {
+                break;
+            }
+            let mut tier_excess = 0.0;
+            for slot in &self.slots {
+                if let FacilitySlot::Active {
+                    mode,
+                    workers,
+                    target_workers,
+                    ..
+                } = *slot
+                {
+                    if mode == tier_mode {
+                        tier_excess += (workers - target_workers).max(0.0);
+                    }
+                }
+            }
+            if tier_excess > 1e-12 {
+                let take = dep_rem.min(tier_excess);
+                let frac = take / tier_excess;
+                for slot in &mut self.slots {
+                    if let FacilitySlot::Active {
+                        mode,
+                        ref mut workers,
+                        target_workers,
+                        ..
+                    } = slot
+                    {
+                        if *mode == tier_mode {
+                            let ex = (*workers - *target_workers).max(0.0);
+                            *workers = (*workers - ex * frac).max(*target_workers);
+                        }
+                    }
+                }
+                dep_rem = (dep_rem - take).max(0.0);
+            }
+        }
+
+        // 2. Arrivals: Prioritized deficits first, then Normal deficits, then standby crew.
+        let mut current_total = self.standby_crew;
+        for slot in &self.slots {
+            current_total += slot.workers();
+        }
+        let headroom = (self.population - current_total).max(0.0);
+        let mut arr_rem = max_step.min(headroom);
+
+        for tier_mode in [FacilityMode::Prioritized, FacilityMode::Normal] {
+            if arr_rem <= 1e-12 {
+                break;
+            }
+            let mut tier_deficit = 0.0;
+            for slot in &self.slots {
+                if let FacilitySlot::Active {
+                    mode,
+                    workers,
+                    target_workers,
+                    ..
+                } = *slot
+                {
+                    if mode == tier_mode {
+                        tier_deficit += (target_workers - workers).max(0.0);
+                    }
+                }
+            }
+            if tier_deficit > 1e-12 {
+                let give = arr_rem.min(tier_deficit);
+                let frac = give / tier_deficit;
+                for slot in &mut self.slots {
+                    if let FacilitySlot::Active {
+                        mode,
+                        ref mut workers,
+                        target_workers,
+                        ..
+                    } = slot
+                    {
+                        if *mode == tier_mode {
+                            let def = (*target_workers - *workers).max(0.0);
+                            *workers = (*workers + def * frac).min(*target_workers);
+                        }
+                    }
+                }
+                arr_rem = (arr_rem - give).max(0.0);
+            }
+        }
+        if arr_rem > 1e-12 && self.standby_crew < target_standby {
+            let add = arr_rem.min(target_standby - self.standby_crew);
+            self.standby_crew = (self.standby_crew + add).min(target_standby);
+        }
+
+        // Snap dust so steady-state slots stop mutating.
+        for slot in &mut self.slots {
+            if let FacilitySlot::Active {
+                ref mut workers,
+                target_workers,
+                ..
+            } = slot
+            {
+                if (*workers - *target_workers).abs() < 1e-9 {
+                    *workers = *target_workers;
+                }
+            }
+        }
+        if (self.standby_crew - target_standby).abs() < 1e-9 {
+            self.standby_crew = target_standby;
+        }
+
+        self.refresh_active_crew_rates();
+    }
+
+    pub fn refresh_active_crew_rates(&mut self) {
+        let mut total_assigned = 0.0;
+        let mut working_assigned = 0.0;
+        let mut working_slots = 0usize;
+        for slot in &self.slots {
+            if let FacilitySlot::Active { mode, workers, .. } = *slot {
+                total_assigned += workers;
+                if mode != FacilityMode::Off {
+                    working_assigned += workers;
+                    working_slots += 1;
+                }
+            }
+        }
+        self.rates.active_population = total_assigned + self.standby_crew;
+        self.rates.workers_per_slot = if working_slots > 0 {
+            working_assigned / working_slots as f64
+        } else {
+            0.0
+        };
     }
 }
 
@@ -547,6 +894,19 @@ pub struct ShipCombat {
 }
 
 impl ShipCombat {
+    /// First staffed, enabled mount off cooldown. The caller checks the shot cost.
+    pub(crate) fn ready_slot(
+        &self,
+        econ: &ShipEconomy,
+        kind: FacilityKind,
+    ) -> Option<(usize, BlueprintId)> {
+        econ.slots.iter().enumerate().find_map(|(i, slot)| {
+            let bp = slot.active_blueprint()?;
+            (self.cooldowns[i] <= 0.0 && slot.workers() >= 1.0 && bp.spec().kind == kind)
+                .then_some((i, bp))
+        })
+    }
+
     #[inline]
     pub fn target_ship(&self) -> Option<ShipId> {
         match self.target {
