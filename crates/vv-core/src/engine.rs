@@ -4,10 +4,9 @@ use crate::catalog::{
     StaticCatalog, TechCategory, TechId, ALL_TECHS, BLUEPRINTS, SPECIAL_PROJECTS, TECHS, TECH_COUNT,
 };
 use crate::combat::{
-    CombatTracer, DebrisField, Mine, MiniBlackhole, ProjectileKind, DEBRIS_LOOT_RADIUS,
-    DEBRIS_MODULE_SALVAGE_TIME, DEBRIS_RESOURCE_SIPHON_RATE, MINE_ARM_TIME, MINE_BLAST_RADIUS,
-    MINE_DAMAGE, MINE_EJECT_SPEED, MINE_LIFETIME, MINE_TRIGGER_RADIUS, MINI_BLACKHOLE_MU,
-    MINI_BLACKHOLE_RADIUS,
+    CombatTracer, DebrisField, MiniBlackhole, ProjectileKind, Torpedo, DEBRIS_LOOT_RADIUS,
+    DEBRIS_MODULE_SALVAGE_TIME, DEBRIS_RESOURCE_SIPHON_RATE, MINI_BLACKHOLE_MU,
+    MINI_BLACKHOLE_RADIUS, TORPEDO_BLAST_RADIUS, TORPEDO_DAMAGE, TORPEDO_LIFETIME,
 };
 use crate::history::WorldHistory;
 use crate::math::{Rng, Vec2, TAU};
@@ -15,12 +14,12 @@ use crate::npc::{
     NonCivEntity, NonCivId, GATE_GUARDIANS_PER_GATE, NON_CIV_ATTACKER_SENTINEL,
 };
 use crate::physics::{
-    predict_route, step_ship_physics, DynamicTargets, GRAVITY_RANGE_SQ, FULL_GRAVITY_RANGE_SQ,
-    SHIP_RADIUS, SIM_DT,
+    predict_route, step_ship_physics, step_torpedo, DynamicTargets, FULL_GRAVITY_RANGE_SQ,
+    GRAVITY_RANGE_SQ, SHIP_RADIUS, SIM_DT,
 };
 use crate::protocol::{
     CivSummary, Command, ContactShipView, DebrisView, GameEvent, MatchConfig, MatchState,
-    MineView, MiniBlackholeView, NonCivEntityView, OwnShipView, PlanetView, PlayerView,
+    TorpedoView, MiniBlackholeView, NonCivEntityView, OwnShipView, PlanetView, PlayerView,
     SpecialProjectView, StarView, WarpGateView, WormholeView,
 };
 use crate::ship::{
@@ -114,7 +113,7 @@ pub struct GameWorld {
 
     // Dynamic world objects
     pub entities: Vec<NonCivEntity>,
-    pub mines: Vec<Mine>,
+    pub torpedoes: Vec<Torpedo>,
     pub blackholes: Vec<MiniBlackhole>,
     pub tracers: Vec<CombatTracer>,
     pub debris: Vec<DebrisField>,
@@ -175,7 +174,7 @@ impl GameWorld {
             intels: Vec::with_capacity(total_ships),
             events: Vec::with_capacity(total_ships),
             entities: Vec::new(),
-            mines: Vec::new(),
+            torpedoes: Vec::new(),
             blackholes: Vec::new(),
             tracers: Vec::new(),
             debris: Vec::new(),
@@ -637,77 +636,40 @@ impl GameWorld {
             Command::SetAutoEngage { enabled } => {
                 self.combats[idx].auto_engage = enabled;
             }
-            Command::DeployMine { dir_x, dir_y } => {
-                // Find first ready, staffed active MineLauncher slot.
-                let mut launcher_slot = None;
-                for s in 0..FACILITY_SLOTS {
-                    if let FacilitySlot::Active {
-                        module,
-                        mode,
-                        workers,
-                        ..
-                    } = self.economies[idx].slots[s]
-                    {
-                        if mode != FacilityMode::Off
-                            && workers >= 1.0
-                            && module.blueprint.spec().kind == FacilityKind::MineLauncher
-                            && self.combats[idx].cooldowns[s] <= 0.0
-                        {
-                            launcher_slot = Some((s, module.blueprint));
-                            break;
-                        }
-                    }
+            Command::LaunchTorpedo { vx, vy } => {
+                let velocity = Vec2::new(vx, vy);
+                let speed_sq = velocity.len_sq();
+                if !speed_sq.is_finite() || speed_sq == 0.0 {
+                    return;
                 }
-                if let Some((slot_i, bp)) = launcher_slot {
-                    let w = bp.spec().weapon.unwrap();
-                    if self.economies[idx].resources.fuel >= w.fuel_per_shot {
-                        self.economies[idx].resources.fuel -= w.fuel_per_shot;
-                        self.economies[idx].rates.flows.fuel_out_weapons +=
-                            w.fuel_per_shot / WEAPON_FUEL_RATE_TAU;
-                        self.combats[idx].cooldowns[slot_i] = w.cooldown;
-                        let dir = Vec2::new(dir_x, dir_y).normalized_or_zero();
-                        let eject_dir = if dir.len_sq() > 0.1 {
-                            dir
-                        } else {
-                            Vec2::from_angle(self.physics[idx].heading + std::f64::consts::PI)
-                        };
-                        let mine_id = self.next_entity_id;
-                        self.next_entity_id += 1;
-                        self.mines.push(Mine {
-                            id: mine_id,
-                            owner: ship_id,
-                            pos: self.physics[idx].pos + eject_dir * 22.0,
-                            vel: self.physics[idx].vel + eject_dir * MINE_EJECT_SPEED,
-                            arm_timer: MINE_ARM_TIME,
-                            lifetime: MINE_LIFETIME,
-                        });
-                    }
+                let econ = &mut self.economies[idx];
+                let Some((slot, bp)) = self.combats[idx].ready_slot(econ, FacilityKind::TorpedoLauncher)
+                else {
+                    return;
+                };
+                let weapon = bp.spec().weapon.unwrap();
+                if econ.resources.fuel < weapon.fuel_per_shot {
+                    return;
                 }
+                econ.resources.fuel -= weapon.fuel_per_shot;
+                econ.rates.flows.fuel_out_weapons += weapon.fuel_per_shot / WEAPON_FUEL_RATE_TAU;
+                self.combats[idx].cooldowns[slot] = weapon.cooldown;
+                self.torpedoes.push(Torpedo {
+                    id: self.next_entity_id,
+                    owner: ship_id,
+                    pos: self.physics[idx].pos,
+                    vel: velocity.clamped_len(weapon.range),
+                    lifetime: TORPEDO_LIFETIME,
+                });
+                self.next_entity_id += 1;
             }
             Command::Teleport { x, y } => {
                 if !x.is_finite() || !y.is_finite() {
                     return;
                 }
-                let mut ready_slot = None;
-                for s in 0..FACILITY_SLOTS {
-                    if let FacilitySlot::Active {
-                        module,
-                        mode,
-                        workers,
-                        ..
-                    } = self.economies[idx].slots[s]
-                    {
-                        if mode != FacilityMode::Off
-                            && workers >= 1.0
-                            && module.blueprint.spec().kind == FacilityKind::Teleporter
-                            && self.combats[idx].cooldowns[s] <= 0.0
-                        {
-                            ready_slot = Some((s, module.blueprint));
-                            break;
-                        }
-                    }
-                }
-                if let Some((slot_i, bp)) = ready_slot {
+                if let Some((slot_i, bp)) =
+                    self.combats[idx].ready_slot(&self.economies[idx], FacilityKind::Teleporter)
+                {
                     let ability = bp.spec().ability.unwrap();
                     if self.economies[idx].resources.fuel >= ability.fuel_cost {
                         let origin = self.physics[idx].pos;
@@ -751,26 +713,9 @@ impl GameWorld {
                 if !x.is_finite() || !y.is_finite() {
                     return;
                 }
-                let mut ready_slot = None;
-                for s in 0..FACILITY_SLOTS {
-                    if let FacilitySlot::Active {
-                        module,
-                        mode,
-                        workers,
-                        ..
-                    } = self.economies[idx].slots[s]
-                    {
-                        if mode != FacilityMode::Off
-                            && workers >= 1.0
-                            && module.blueprint.spec().kind == FacilityKind::BlackholeGenerator
-                            && self.combats[idx].cooldowns[s] <= 0.0
-                        {
-                            ready_slot = Some((s, module.blueprint));
-                            break;
-                        }
-                    }
-                }
-                if let Some((slot_i, bp)) = ready_slot {
+                if let Some((slot_i, bp)) =
+                    self.combats[idx].ready_slot(&self.economies[idx], FacilityKind::BlackholeGenerator)
+                {
                     let ability = bp.spec().ability.unwrap();
                     if self.economies[idx].resources.fuel >= ability.fuel_cost {
                         let origin = self.physics[idx].pos;
@@ -1083,7 +1028,7 @@ impl GameWorld {
         // 7. Intel / Fog of War update.
         self.update_intel();
 
-        // 8. Combat (Artillery, Drones, Mines, Tracers) & Debris Looting.
+        // 8. Combat and debris looting.
         self.step_combat_and_loot(dt);
 
         // 9. Record per-civilization fog sweeps and movement/visibility history.
@@ -2199,89 +2144,51 @@ impl GameWorld {
             }
         }
 
-        // 3. Step Mines (drift, dynamic blackhole gravity, arm, trigger on non-owner ships & non-civ entities).
-        let mut detonated_mines: Vec<usize> = Vec::new();
-        for (m_idx, mine) in self.mines.iter_mut().enumerate() {
-            if !self.blackholes.is_empty() {
-                for bh in &self.blackholes {
-                    let d = bh.pos - mine.pos;
-                    let r2 = d.len_sq();
-                    if r2 < GRAVITY_RANGE_SQ {
-                        let fade = ((GRAVITY_RANGE_SQ - r2)
-                            / (GRAVITY_RANGE_SQ - FULL_GRAVITY_RANGE_SQ))
-                            .min(1.0);
-                        let safe_r2 = r2.max(bh.radius * bh.radius);
-                        let range = safe_r2.sqrt();
-                        mine.vel += d * ((bh.mu * fade) / (safe_r2 * range) * dt);
-                    }
-                }
-            }
-            mine.pos += mine.vel * dt;
-            mine.vel = mine.vel * (1.0 - 0.55 * dt);
-            mine.lifetime -= dt;
-            if mine.arm_timer > 0.0 {
-                mine.arm_timer = (mine.arm_timer - dt).max(0.0);
-                continue;
-            }
-            if mine.lifetime <= 0.0 {
-                detonated_mines.push(m_idx);
-                continue;
-            }
-            // Check proximity trigger against any living enemy ship or non-civ entity.
-            let triggered_ship = (0..ship_count).any(|s| {
-                s as ShipId != mine.owner
-                    && self.physics[s].alive
-                    && !self.physics[s].extracted
-                    && self.physics[s].pos.dist_sq(mine.pos)
-                        <= MINE_TRIGGER_RADIUS * MINE_TRIGGER_RADIUS
+        // 3. Only enemies trigger the fuse, but everyone in the blast takes damage.
+        self.torpedoes.retain_mut(|torpedo| {
+            let owner = torpedo.owner;
+            let ships = self.physics.iter().enumerate().filter_map(|(i, ship)| {
+                (i != owner as usize && ship.alive && !ship.extracted).then_some(ship.pos)
             });
-            let triggered_entity = !triggered_ship
-                && self.entities.iter().any(|e| {
-                    e.alive
-                        && e.pos.dist_sq(mine.pos) <= MINE_TRIGGER_RADIUS * MINE_TRIGGER_RADIUS
-                });
-            if triggered_ship || triggered_entity {
-                detonated_mines.push(m_idx);
-                let tracer_id = self.next_entity_id;
-                self.next_entity_id += 1;
-                self.tracers.push(CombatTracer {
-                    id: tracer_id,
-                    kind: ProjectileKind::MineBlast,
-                    attacker: mine.owner,
-                    from: mine.pos,
-                    to: mine.pos,
-                    hit: true,
-                    ttl: 0.65,
-                    max_ttl: 0.65,
-                });
-                let owner_name = self.metas[mine.owner as usize].name.clone();
-                for s in 0..ship_count {
-                    if self.physics[s].alive
-                        && !self.physics[s].extracted
-                        && self.physics[s].pos.dist_sq(mine.pos)
-                            <= MINE_BLAST_RADIUS * MINE_BLAST_RADIUS
-                    {
-                        pending_ship_damage.push((
-                            owner_name.clone(),
-                            s as ShipId,
-                            MINE_DAMAGE,
-                            ProjectileKind::MineBlast,
-                        ));
-                    }
-                }
-                for e in &self.entities {
-                    if e.alive
-                        && e.pos.dist_sq(mine.pos) <= MINE_BLAST_RADIUS * MINE_BLAST_RADIUS
-                    {
-                        pending_entity_damage.push((mine.owner, e.id, MINE_DAMAGE));
-                    }
+            let guardians = self.entities.iter().filter(|e| e.alive).map(|e| e.pos);
+            let detonated = step_torpedo(
+                torpedo, &self.galaxy, self.time, dt, &self.blackholes, ships.chain(guardians),
+            );
+            if !detonated {
+                torpedo.lifetime -= dt;
+                return torpedo.lifetime > 0.0;
+            }
+
+            let pos = torpedo.pos;
+            self.tracers.push(CombatTracer {
+                id: self.next_entity_id,
+                kind: ProjectileKind::TorpedoBlast,
+                attacker: owner,
+                from: pos,
+                to: pos,
+                hit: true,
+                ttl: 0.65,
+                max_ttl: 0.65,
+            });
+            self.next_entity_id += 1;
+            let in_blast = |p: Vec2| p.dist_sq(pos) <= TORPEDO_BLAST_RADIUS * TORPEDO_BLAST_RADIUS;
+            for (i, ship) in self.physics.iter().enumerate() {
+                if ship.alive && !ship.extracted && in_blast(ship.pos) {
+                    pending_ship_damage.push((
+                        self.metas[owner as usize].name.clone(),
+                        i as ShipId,
+                        TORPEDO_DAMAGE,
+                        ProjectileKind::TorpedoBlast,
+                    ));
                 }
             }
-        }
-        // Remove detonated/expired mines in reverse order.
-        for &m_idx in detonated_mines.iter().rev() {
-            self.mines.swap_remove(m_idx);
-        }
+            for e in &self.entities {
+                if e.alive && in_blast(e.pos) {
+                    pending_entity_damage.push((owner, e.id, TORPEDO_DAMAGE));
+                }
+            }
+            false
+        });
 
         // Apply all combat damage to civ ships cleanly.
         for (atk_name, victim, dmg, kind) in pending_ship_damage {
@@ -2296,7 +2203,7 @@ impl GameWorld {
                     if self.time - time < ATTACK_NOTICE_INTERVAL
                         && attacker_name == &atk_name)
             });
-            if !recently_warned || kind == ProjectileKind::MineBlast {
+            if !recently_warned || kind == ProjectileKind::TorpedoBlast {
                 self.push_event(
                     victim,
                     GameEvent::UnderAttack {
@@ -2702,17 +2609,17 @@ impl GameWorld {
             }
         }
 
-        // Mines: own mines always visible; enemy mines only inside Lv1 vision.
-        let mines: Vec<MineView> = self
-            .mines
+        // Own torpedoes remain visible outside sensor range.
+        let torpedoes = self
+            .torpedoes
             .iter()
-            .filter(|m| m.owner == viewer_id || is_visible(m.pos))
-            .map(|m| MineView {
-                id: m.id,
-                owner: m.owner,
-                is_friendly: m.owner == viewer_id,
-                pos: m.pos,
-                armed: m.is_armed(),
+            .filter(|t| t.owner == viewer_id || is_visible(t.pos))
+            .map(|t| TorpedoView {
+                id: t.id,
+                owner: t.owner,
+                is_friendly: t.owner == viewer_id,
+                pos: t.pos,
+                vel: t.vel,
             })
             .collect();
 
@@ -2921,7 +2828,7 @@ impl GameWorld {
             wormholes,
             contacts,
             entities,
-            mines,
+            torpedoes,
             blackholes,
             tracers,
             debris,
@@ -3784,12 +3691,11 @@ mod tests {
         w.galaxy.gates[0].status = GateStatus::Active { closes_at_tick: 1800 };
         let hidden_pos = Vec2::new(10_000.0, 10_000.0);
         w.physics[0].pos = hidden_pos;
-        w.mines.push(Mine {
+        w.torpedoes.push(Torpedo {
             id: 1,
             owner: 0,
             pos: hidden_pos,
             vel: Vec2::ZERO,
-            arm_timer: 0.0,
             lifetime: 10.0,
         });
         w.kill_ship(1, DeathReason::HullDestroyed);
@@ -3807,7 +3713,7 @@ mod tests {
 
         let normal = w.build_player_view(2);
         assert!(!normal.contacts.iter().any(|ship| ship.id == 0));
-        assert!(normal.mines.is_empty());
+        assert!(normal.torpedoes.is_empty());
         assert!(normal.debris.is_empty());
         assert!(normal.tracers.is_empty());
         assert!(normal.planets.len() < w.galaxy.planets.len());
@@ -3824,7 +3730,7 @@ mod tests {
         assert!(map.stars.iter().all(|star| star.surveyed));
         assert_eq!(map.gates[0].status, Some(GateStatus::Active { closes_at_tick: 1800 }));
         assert_eq!(map.contacts.len(), w.metas.len() - 2);
-        assert_eq!(map.mines[0].id, 1);
+        assert_eq!(map.torpedoes[0].id, 1);
         assert_eq!(map.debris[0].id, w.debris[0].id);
         assert_eq!(map.tracers[0].from, hidden_pos);
     }
@@ -3861,10 +3767,66 @@ mod tests {
     }
 
     #[test]
-    fn combat_mine_detonation_spawns_debris_and_allows_looting() {
+    fn launcher_preserves_world_velocity_and_only_charges_for_valid_shots() {
         let mut w = GameWorld::new(MatchConfig::default());
-        w.techs[0].completed_mask |= TechId::ProximityMines.bit();
-        let launcher = w.alloc_item(BlueprintId::MineLauncher);
+        let launcher = w.alloc_item(BlueprintId::TorpedoLauncher);
+        w.economies[0].slots[3] = FacilitySlot::active(launcher, FacilityMode::Normal);
+        w.economies[0].snap_workers_to_targets();
+        w.physics[0].vel = Vec2::new(40.0, -30.0);
+        let fuel = w.economies[0].resources.fuel;
+        for vx in [0.0, f64::NAN, f64::INFINITY] {
+            w.apply_command(0, Command::LaunchTorpedo { vx, vy: 0.0 });
+        }
+        assert!(w.torpedoes.is_empty());
+        assert_eq!(w.economies[0].resources.fuel, fuel);
+        assert_eq!(w.combats[0].cooldowns[3], 0.0);
+
+        w.apply_command(0, Command::LaunchTorpedo { vx: -30.0, vy: 60.0 });
+        w.apply_command(0, Command::LaunchTorpedo { vx: 300.0, vy: 400.0 });
+        let view = w.build_player_view(0);
+        assert_eq!(view.torpedoes.len(), 1);
+        assert_eq!(view.torpedoes[0].pos, w.physics[0].pos);
+        assert_eq!(view.torpedoes[0].vel, Vec2::new(-30.0, 60.0));
+        assert_eq!(view.self_ship.resources.fuel, fuel - 2.0);
+        assert_eq!(view.self_ship.weapon_cooldowns[3], 9.0);
+
+        w.combats[0].cooldowns[3] = 0.0;
+        w.apply_command(0, Command::LaunchTorpedo { vx: 300.0, vy: 400.0 });
+        assert_eq!(w.torpedoes[1].vel, Vec2::new(144.0, 192.0));
+    }
+
+    #[test]
+    fn torpedo_fuse_ignores_owner_and_extracted_ships_but_blast_hits_nearby_hulls() {
+        let mut w = GameWorld::new(MatchConfig { ai_count: 2, ..MatchConfig::default() });
+        // Isolate the fuse from celestial bodies, guardians and automatic weapons.
+        let pos = Vec2::new(40_000.0, 0.0);
+        for (ship, combat) in w.physics.iter_mut().zip(&mut w.combats) {
+            ship.pos = pos;
+            combat.auto_engage = false;
+        }
+        w.physics[1].extracted = true;
+        w.physics[2].pos.x += 84.0;
+        w.torpedoes.push(Torpedo {
+            id: 1, owner: 0, pos, vel: Vec2::new(240.0, 0.0), lifetime: TORPEDO_LIFETIME,
+        });
+        let hp = w.hulls[0].hp;
+        w.step_combat_and_loot(SIM_DT);
+        assert_eq!(w.torpedoes[0].pos.x, pos.x + 4.0);
+        w.step_combat_and_loot(SIM_DT);
+        assert!(w.torpedoes.is_empty());
+        assert_eq!(w.tracers.len(), 1);
+        assert_eq!(w.tracers[0].kind, ProjectileKind::TorpedoBlast);
+        assert_eq!(w.tracers[0].from.x, pos.x + 6.0);
+        assert_eq!(w.hulls[0].hp, hp - TORPEDO_DAMAGE);
+        assert_eq!(w.hulls[1].hp, w.hulls[1].max_hp);
+        assert_eq!(w.hulls[2].hp, w.hulls[2].max_hp - TORPEDO_DAMAGE);
+    }
+
+    #[test]
+    fn combat_torpedo_detonation_spawns_debris_and_allows_looting() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.techs[0].completed_mask |= TechId::ProximityTorpedoes.bit();
+        let launcher = w.alloc_item(BlueprintId::TorpedoLauncher);
         w.economies[0].slots[3] = FacilitySlot::active(launcher, FacilityMode::Normal);
         w.economies[0].snap_workers_to_targets();
         // Position ship 0 and enemy ship 1 near origin in open space.
@@ -3878,17 +3840,10 @@ mod tests {
         w.navs[1].mode = NavMode::Manual;
         w.hulls[1].hp = 40.0;
 
-        // Deploy mine toward ship 1.
-        w.apply_command(
-            0,
-            Command::DeployMine {
-                dir_x: 1.0,
-                dir_y: 0.0,
-            },
-        );
-        assert_eq!(w.mines.len(), 1);
+        w.apply_command(0, Command::LaunchTorpedo { vx: 120.0, vy: 0.0 });
+        assert_eq!(w.torpedoes.len(), 1);
 
-        // Advance 3 seconds -> mine arms, drifts into ship 1, detonates, kills ship 1 -> spawns debris.
+        // The proximity blast kills ship 1 and leaves salvageable debris.
         w.step_ticks(180);
         assert!(!w.physics[1].alive);
         assert!(!w.debris.is_empty());
@@ -4532,7 +4487,7 @@ mod tests {
             w.navs[i] = ShipNav::default();
             w.economies[i].population = 40.0;
             w.economies[i].active_ratio = 1.0;
-            for (slot, bp) in [(2, BlueprintId::RailArtillery), (3, BlueprintId::MineLauncher),
+            for (slot, bp) in [(2, BlueprintId::RailArtillery), (3, BlueprintId::TorpedoLauncher),
                 (4, BlueprintId::SingularityGenerator)] {
                 let module = w.alloc_item(bp);
                 w.economies[i].slots[slot] = FacilitySlot::active(module, FacilityMode::Normal);
@@ -4557,7 +4512,7 @@ mod tests {
             let range = Vec2::new(x, y).dist(w.entities[1].pos);
             assert!((760.0..1220.0).contains(&range));
         }
-        assert!(w.blackholes.is_empty() && w.mines.is_empty());
+        assert!(w.blackholes.is_empty() && w.torpedoes.is_empty());
         w.destroy_non_civ_entity(1);
         w.destroy_non_civ_entity(0);
         w.step_ticks(10);
@@ -4632,7 +4587,7 @@ mod tests {
         w.run_ai_decisions();
         assert_eq!(w.combats[1].target, None);
         assert!(!w.combats[1].auto_engage);
-        assert!(w.blackholes.is_empty() && w.mines.is_empty());
+        assert!(w.blackholes.is_empty() && w.torpedoes.is_empty());
         w.techs[1].completed_mask = 0;
         w.step_ticks(60 * 25);
         assert!(w.physics[1].extracted && w.physics[2].extracted);

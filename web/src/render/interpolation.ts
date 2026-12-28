@@ -80,11 +80,11 @@ export class RenderInterpolator {
     const planets = this.blendEntities(previous.planets, from.planets, view.planets, snapDistance);
     const contacts = this.blendEntities(previous.contacts, from.contacts, view.contacts, snapDistance);
     const entities = this.blendEntities(previous.entities ?? [], from.entities ?? [], view.entities ?? [], snapDistance);
-    const mines = this.blendEntities(previous.mines, from.mines, view.mines, snapDistance);
+    const torpedoes = this.blendEntities(previous.torpedoes, from.torpedoes, view.torpedoes, snapDistance);
     const debris = this.blendEntities(previous.debris, from.debris, view.debris, snapDistance);
     const walls = this.blendWalls(previous.walls, from.walls, view.walls, snapDistance);
     if (this.translations.length || this.rotations.length || this.wallMotion) {
-      this.frame = { ...view, self_ship, planets, contacts, entities, mines, debris, walls };
+      this.frame = { ...view, self_ship, planets, contacts, entities, torpedoes, debris, walls };
     }
   }
 

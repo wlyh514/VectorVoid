@@ -40,6 +40,19 @@ test('ship deltas preserve omitted fields and apply zero, false, null, and empty
   assert.equal(next.self_ship.death_reason, 'hull_destroyed');
 });
 
+test('torpedo snapshots and deltas distinguish zero velocity from missing velocity', () => {
+  const torpedo = { id: 4, owner: 0, isFriendly: true, pos: { x: 15, y: -2 }, vel: { x: -12.5, y: 4 } };
+  const before = view({ torpedoes: [torpedo] });
+  const stopped = patch(before, { torpedoes: { upserts: [{ ...torpedo, vel: {} }] } });
+  assert.deepEqual(before.torpedoes, [{
+    id: 4, owner: 0, is_friendly: true, pos: { x: 15, y: -2 }, vel: { x: -12.5, y: 4 },
+  }]);
+  assert.deepEqual(stopped.torpedoes[0].vel, { x: 0, y: 0 });
+  assert.throws(() => patch(before, { torpedoes: { upserts: [{ id: 4, pos: {} }] } }), /torpedo velocity/);
+  const detonated = patch(stopped, { torpedoes: { removals: [4], order: {} } });
+  assert.deepEqual(detonated.torpedoes, []);
+});
+
 test('planet and contact deltas preserve static data across movement and visibility changes', () => {
   const planet = { id: 5, starId: 6, name: 'Ringed world', kind: 2, pos: { x: 40 }, radius: 3, orbitRange: 40, seed: 90, currentlyVisible: true };
   const scout = { id: 0, name: 'Scout', color: '#fff', pos: { x: 1 }, vel: { y: 1 }, exposedByPulsar: true };

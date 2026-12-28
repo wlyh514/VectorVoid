@@ -894,6 +894,19 @@ pub struct ShipCombat {
 }
 
 impl ShipCombat {
+    /// First staffed, enabled mount off cooldown. The caller checks the shot cost.
+    pub(crate) fn ready_slot(
+        &self,
+        econ: &ShipEconomy,
+        kind: FacilityKind,
+    ) -> Option<(usize, BlueprintId)> {
+        econ.slots.iter().enumerate().find_map(|(i, slot)| {
+            let bp = slot.active_blueprint()?;
+            (self.cooldowns[i] <= 0.0 && slot.workers() >= 1.0 && bp.spec().kind == kind)
+                .then_some((i, bp))
+        })
+    }
+
     #[inline]
     pub fn target_ship(&self) -> Option<ShipId> {
         match self.target {

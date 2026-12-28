@@ -63,7 +63,7 @@ async function lobby(label) {
 async function game(label, ticket, joinConfig, spectator = false, denied = false) {
   const url = new URL(gameplayUrl);
   url.searchParams.set('ticket', ticket);
-  const { socket, receive } = channel(url, label, 'vv.protobuf.v3');
+  const { socket, receive } = channel(url, label, 'vv.protobuf.v4');
   const opened = await receive('gameplay handshake', event => {
     if (event.type === 'open') return true;
     if (event.type === 'close' || event.type === 'error') return false;

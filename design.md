@@ -74,7 +74,7 @@ Combats are mostly automatic, players can only control whether to attack a targe
 Types of weapons: 
 - Artilery: long distance, mid accuracy. high atk, long cd
 - Drones: short distance, high accuracy, mid atk, reduces opponent artilery accuracy on self  
-- Mine: manually deployed (ejected with velocity), activated by other ships at short distance, high damage
+- Torpedo: research Proximity Torpedoes after Core Drills and equip a Torpedo Launcher. Press M or select the launcher, then click or tap the chart. Aim direction and distance set the initial world velocity (1 km per km/year, up to 240 km/year), independent of the ship’s motion. Gravity bends the flight path. The torpedo detonates on contact with a planet, star or mini black hole, or within 78 km of an enemy ship or guardian. The blast deals 68 damage within 118 km, including to the launching ship. Each shot costs 2 fuel, recharges in 9 years and expires after 140 years.
 - Phase Blink: instantly travel up to 1,350 km for 14 fuel, with a 12-year cooldown.
 - Mini black hole: deflects ships on impact, dealing 3 damage plus 0.04 per unit of impact speed.
 

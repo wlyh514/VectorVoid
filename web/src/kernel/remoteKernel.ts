@@ -66,7 +66,7 @@ export class RemoteWsKernel implements GameKernel {
   connect(config: MatchConfig, onDisconnect?: () => void): Promise<{ shipId: number; catalog: StaticCatalog }> {
     this.disconnect();
     return new Promise((resolve, reject) => {
-      const socket = new WebSocket(this.url, 'vv.protobuf.v3');
+      const socket = new WebSocket(this.url, 'vv.protobuf.v4');
       socket.binaryType = 'arraybuffer';
       const page = typeof document === 'undefined' ? null : document;
       let timer: ReturnType<typeof setTimeout> | undefined;

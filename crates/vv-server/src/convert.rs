@@ -7,8 +7,8 @@ use vv_core::{
     combat::{CombatTracer, ProjectileKind},
     npc::NonCivKind,
     protocol::{
-        CivSummary, CivTraceView, ContactShipView, DebrisView, FogStampView, MineView,
-        MiniBlackholeView, NonCivEntityView, OwnShipView, PlanetView, SpecialProjectView, StarView,
+        CivSummary, CivTraceView, ContactShipView, DebrisView, FogStampView, MiniBlackholeView,
+        NonCivEntityView, OwnShipView, PlanetView, SpecialProjectView, StarView, TorpedoView,
         TracePointView, TraceSegmentView, ViewHistory, WarpGateView, WormholeView,
     },
     ship::{EconomyRates, ResourceFlows},
@@ -51,22 +51,22 @@ struct Decoded<T>(T);
 wire_enum!(FacilityMode { Off, Normal, Prioritized }, decode);
 wire_enum!(BlueprintId {
     ResearchLab, QuantumObservatory, LightArtillery, RailArtillery, DefenseDrones, SwarmDrones,
-    MineLauncher, RepairBay, PhaseTeleporter, SingularityGenerator,
+    TorpedoLauncher, RepairBay, PhaseTeleporter, SingularityGenerator,
 }, decode);
 wire_enum!(TechId {
     WidebandSensors, DeepScanArray, QuantumOptics, IonInjectors, SolarCollectors, ClosedLoopBio,
-    CoreDrills, CompositeHull, RailBallistics, SwarmGuidance, ProximityMines, AncientCipher,
+    CoreDrills, CompositeHull, RailBallistics, SwarmGuidance, ProximityTorpedoes, AncientCipher,
     WarpGateActivation, PhaseFolding, SingularityForge,
     ClassicalMechanics, FieldTheory, StatisticalMechanics, QuantumTheory, WormholeStabilization,
 }, decode);
 wire_enum!(FacilityKind {
-    Research, Artillery, Drones, MineLauncher, Repair, Teleporter, BlackholeGenerator,
+    Research, Artillery, Drones, TorpedoLauncher, Repair, Teleporter, BlackholeGenerator,
 });
 wire_enum!(TechCategory { Surveillance, Efficiency, Blueprints, Extraction, TheoreticalPhysics });
 wire_enum!(StarStyle { Ember, Gold, Blue, Pulsar });
 wire_enum!(PlanetKind { Habitable, Rocky, Ringed });
 wire_enum!(DeathReason { HullDestroyed, StarImpact, DeathWall });
-wire_enum!(ProjectileKind { Artillery, DroneBeam, MineBlast, TeleportBlink });
+wire_enum!(ProjectileKind { Artillery, DroneBeam, TorpedoBlast, TeleportBlink });
 wire_enum!(NavMode { Manual, Autopilot, Orbiting, Following });
 wire_enum!(SpecialProjectQueue { Research, Manufacture });
 wire_enum!(SpecialProjectKind {
@@ -90,7 +90,7 @@ impl From<PlayerView> for wire::PlayerView {
             gates: v.gates.into_iter().map(Into::into).collect(),
             contacts: v.contacts.into_iter().map(Into::into).collect(),
             entities: v.entities.into_iter().map(Into::into).collect(),
-            mines: v.mines.into_iter().map(Into::into).collect(),
+            torpedoes: v.torpedoes.into_iter().map(Into::into).collect(),
             tracers: v.tracers.into_iter().map(Into::into).collect(),
             debris: v.debris.into_iter().map(Into::into).collect(),
             route_preview: Some(v.route_preview.into()),
@@ -469,14 +469,14 @@ impl From<NonCivEntityView> for wire::NonCivEntityView {
     }
 }
 
-impl From<MineView> for wire::MineView {
-    fn from(v: MineView) -> Self {
+impl From<TorpedoView> for wire::TorpedoView {
+    fn from(v: TorpedoView) -> Self {
         Self {
             id: v.id,
             owner: v.owner.into(),
             is_friendly: v.is_friendly,
             pos: Some(v.pos.into()),
-            armed: v.armed,
+            vel: Some(v.vel.into()),
         }
     }
 }
@@ -898,7 +898,7 @@ impl TryFrom<wire::Command> for Command {
                 target_id: v.target_id,
             },
             Action::SetAutoEngage(v) => Self::SetAutoEngage { enabled: v.enabled },
-            Action::DeployMine(v) => Self::DeployMine { dir_x: finite(v.dir_x, "dir_x")?, dir_y: finite(v.dir_y, "dir_y")? },
+            Action::LaunchTorpedo(v) => Self::LaunchTorpedo { vx: finite(v.vx, "vx")?, vy: finite(v.vy, "vy")? },
             Action::Teleport(v) => Self::Teleport { x: finite(v.x, "x")?, y: finite(v.y, "y")? },
             Action::SpawnBlackhole(v) => Self::SpawnBlackhole { x: finite(v.x, "x")?, y: finite(v.y, "y")? },
             Action::StartSpecialProject(v) => Self::StartSpecialProject { project_id: v.project_id },
@@ -934,6 +934,24 @@ mod tests {
             action: Some(Action::SetTargetShip(SetTargetShip { target_id: Some(65536) })),
         })
         .is_err());
+    }
+
+    #[test]
+    fn torpedo_launch_preserves_signed_velocity_and_rejects_nonfinite_components() {
+        use wire::command::{Action, LaunchTorpedo};
+
+        let decode = |vx, vy| {
+            let bytes = wire::Command {
+                action: Some(Action::LaunchTorpedo(LaunchTorpedo { vx, vy })),
+            }
+            .encode_to_vec();
+            Command::try_from(wire::Command::decode(bytes.as_slice()).unwrap())
+        };
+        for (x, y) in [(0.0, 0.0), (-125.25, 80.5)] {
+            assert!(matches!(decode(x, y), Ok(Command::LaunchTorpedo { vx, vy }) if vx == x && vy == y));
+        }
+        assert!(decode(f64::NAN, 0.0).is_err());
+        assert!(decode(0.0, f64::INFINITY).is_err());
     }
 
     #[test]

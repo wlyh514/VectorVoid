@@ -1,5 +1,5 @@
 import { GATE_MIN_ACTIVE_CREW, gateActivationPercent } from '../gateActivation.ts';
-import { deployMine, mineStatus } from '../mine.ts';
+import { activeAbility, type ActiveAbilityKind } from '../abilities.ts';
 import {
   formatSpecialReward,
   t,
@@ -44,7 +44,7 @@ import {
   renderResourceAmount,
   renderResourceTextHtml,
 } from './resourceIcons.ts';
-import { formatDurationYears, formatSignedPerYear, ratePerYear } from './timeFormat.ts';
+import { formatDurationYears, formatSignedPerYear, formatSpeedPerYear, ratePerYear } from './timeFormat.ts';
 import { routePlan, type RoutePlan } from './routePlan.ts';
 
 export type WindowId = 'resources' | 'ship' | 'factory' | 'tech' | 'nav' | 'combat';
@@ -66,6 +66,7 @@ export interface PanelUiState {
 export interface PanelCallbacks {
   send(cmd: Command): void;
   clearSelection(): void;
+  triggerAbility?: (kind: ActiveAbilityKind) => void;
   focusWorldPoint?: (x: number, y: number) => void;
   selectWormhole?: (wormholeId: number) => void;
   setResourceFocus?: (focus: ResourceFocus) => void;
@@ -98,7 +99,7 @@ export const GAMEPLAY_ACTIONS: Record<string, true> = {
   'lock-entity': true,
   'clear-target': true,
   'follow-ship': true,
-  'deploy-mine': true,
+  'aim-torpedo': true,
   'order-orbit-star': true,
   'queue-orbit-star': true,
   'order-orbit-planet': true,
@@ -162,7 +163,7 @@ function facilityCategoryOf(kind: FacilityKind): FacilityCategory {
       return 'abilities';
     case 'artillery':
     case 'drones':
-    case 'mine_launcher':
+    case 'torpedo_launcher':
       return 'weapons';
   }
 }
@@ -171,7 +172,7 @@ export const FACILITY_ACCENTS: Record<FacilityKind, string> = {
   research: '#b38cf7',
   artillery: '#ef6c72',
   drones: '#4fd1c5',
-  mine_launcher: '#f28c6d',
+  torpedo_launcher: ICON_COLORS.rocket,
   repair: FACILITY_CATEGORY_META.repair.accent,
   teleporter: '#c084fc',
   blackhole_generator: '#f472b6',
@@ -228,12 +229,16 @@ function blueprintMatchesFilter(bp: BlueprintSpec, filter: BlueprintFilter): boo
     return (
       bp.kind === 'artillery' ||
       bp.kind === 'drones' ||
-      bp.kind === 'mine_launcher' ||
+      bp.kind === 'torpedo_launcher' ||
       bp.kind === 'teleporter' ||
       bp.kind === 'blackhole_generator'
     );
   }
   return bp.kind === 'research' || bp.kind === 'repair';
+}
+
+function weaponLimit(kind: FacilityKind, range: number): string {
+  return kind === 'torpedo_launcher' ? formatSpeedPerYear(range) : `${Math.round(range)}km`;
 }
 
 export function blueprintStatChips(bp: BlueprintSpec): string[] {
@@ -250,7 +255,7 @@ export function blueprintStatChips(bp: BlueprintSpec): string[] {
     }
   }
   if (bp.weapon) {
-    stats.push(`${Math.round(bp.weapon.range)}km · ${Math.round(bp.weapon.damage)} dmg`);
+    stats.push(`${weaponLimit(bp.kind, bp.weapon.range)} · ${Math.round(bp.weapon.damage)} dmg`);
     if (bp.weapon.mineral_per_shot > 0) {
       stats.push(formatResourceTextPlain(t('ship.shot_mineral', { cost: bp.weapon.mineral_per_shot.toFixed(1) })));
     }
@@ -285,7 +290,7 @@ export function blueprintStatChipsHtml(bp: BlueprintSpec): string[] {
     }
   }
   if (bp.weapon) {
-    stats.push(esc(`${Math.round(bp.weapon.range)}km · ${Math.round(bp.weapon.damage)} dmg`));
+    stats.push(esc(`${weaponLimit(bp.kind, bp.weapon.range)} · ${Math.round(bp.weapon.damage)} dmg`));
     if (bp.weapon.mineral_per_shot > 0) {
       stats.push(renderResourceAmount('mineral', `-${bp.weapon.mineral_per_shot.toFixed(1)}/shot`, 11));
     }
@@ -742,7 +747,7 @@ const TECH_MAP: Record<TechId, [number, number, TablerIconName]> = {
   closed_loop_bio: [164, 8.25, 'leaf'],
   core_drills: [62, 9.75, 'tool'],
   composite_hull: [164, 9.25, 'shield-half'],
-  proximity_mines: [164, 10.25, 'bomb'],
+  proximity_torpedoes: [164, 10.25, 'rocket'],
 };
 
 function positionTechPopover(tree: HTMLElement): void {
@@ -1469,7 +1474,7 @@ export function renderDrawerPanel(
         ${actionBtnHtml ? `<div class="tech-detail-actions">${actionBtnHtml}</div>` : ''}
       </div>`;
     }
-    const canvasHeight = centerY(TECH_MAP.proximity_mines[1]) + halfBox + 38;
+    const canvasHeight = centerY(TECH_MAP.proximity_torpedoes[1]) + halfBox + 38;
     patchHtml(container, `<section class="tech-tree" data-key="tech-tree" data-open-tech="${esc(openTech)}" data-open-mode="${esc(openMode)}" aria-label="${esc(t('tech.tree'))}">
       <div class="tech-viewport" tabindex="0" role="region" aria-label="${esc(t('tech.tree'))}">
         <div class="tech-canvas" style="width:${TECH_CANVAS_W}px;height:${canvasHeight}px">
@@ -1624,8 +1629,7 @@ export function renderDrawerPanel(
     const lockedColor = lockedContact?.color ?? lockedEntity?.color ?? null;
     const hasLockedTarget = ship.target_ship !== null || ship.target_entity !== null;
     const weaponRows: string[] = [];
-    const launcher = mineStatus(ship, catalog);
-    const hasReadyMine = launcher === 'ready';
+    const launcher = activeAbility(ship, catalog, 'torpedo');
     let maxWeaponRange = 0;
 
     const transferRate = catalog.crew_transfer_rate || 2.0;
@@ -1635,7 +1639,7 @@ export function renderDrawerPanel(
       if (!spec?.weapon) return;
       const cd = ship.weapon_cooldowns[i] ?? 0;
       const pct = cd <= 0 ? 100 : Math.max(0, Math.round((1 - cd / spec.weapon.cooldown) * 100));
-      if (slot.mode !== 'off' && spec.kind !== 'mine_launcher' && spec.weapon.range > maxWeaponRange) {
+      if (slot.mode !== 'off' && spec.kind !== 'torpedo_launcher' && spec.weapon.range > maxWeaponRange) {
         maxWeaponRange = spec.weapon.range;
       }
       const accent = FACILITY_ACCENTS[spec.kind];
@@ -1655,7 +1659,7 @@ export function renderDrawerPanel(
           ${dryAmmo ? `<span class="meta-pill warn-pill slot-warn-pill">${renderResourceTextHtml(t('ship.no_mineral_short'), 10)}</span>` : ''}
         </div>
         <div class="weapon-sub">
-          <span class="weapon-sub-stats">${Math.round(spec.weapon.range)}km · ${Math.round(spec.weapon.damage)}dmg${ammoChip}</span>
+          <span class="weapon-sub-stats">${esc(weaponLimit(spec.kind, spec.weapon.range))} · ${Math.round(spec.weapon.damage)}dmg${ammoChip}</span>
           <span class="mono-val">${cd <= 0 ? ti('circle-check', { size: 13, title: t('combat.ready') }) : esc(formatDurationYears(cd))}</span>
         </div>
         <div class="mini-bar"><span style="width:${pct}%;background:${accent}"></span></div>
@@ -1749,11 +1753,11 @@ export function renderDrawerPanel(
             .join('')}</div>`;
 
     const jamPct = Math.round(ship.drone_jamming * 100);
-    const mineTitle = hasReadyMine
-      ? t('action.deploy_mine')
-      : launcher === 'blocked'
-        ? t('combat.mine_recharging')
-        : t('combat.mine_need_module');
+    const launcherTitle = launcher.status === 'ready'
+      ? t('action.aim_torpedo')
+      : launcher.status === 'missing'
+        ? t('combat.torpedo_need_module')
+        : t('combat.torpedo_unavailable');
     patchHtml(
       container,
       `
@@ -1784,9 +1788,9 @@ export function renderDrawerPanel(
       <section class="panel-block" data-key="combat-weapons">
         <div class="block-head">
           <h3>${esc(t('combat.weapons_title'))}</h3>
-          <button type="button" class="btn-sm primary icon-inline-btn" data-action="deploy-mine" ${hasReadyMine ? '' : 'disabled'} title="${esc(mineTitle)}">
-            ${ti('bomb', { size: 13 })}
-            <span>${esc(t('combat.deploy_mine'))}</span>
+          <button type="button" class="btn-sm primary icon-inline-btn" data-action="aim-torpedo" ${launcher.status === 'ready' ? '' : 'disabled'} title="${esc(launcherTitle)}">
+            ${ti('rocket', { size: 15 })}
+            <span>${esc(t('combat.aim_torpedo'))}</span>
           </button>
         </div>
         ${weaponRows.length > 0 ? `<div class="weapon-grid" data-key="weapon-list">${weaponRows.join('')}</div>` : `<p class="muted-note" data-key="weapons-empty">${esc(t('combat.no_weapons'))}</p>`}
@@ -2251,10 +2255,9 @@ export function bindPanelActions(
         }
         break;
       }
-      case 'deploy-mine': {
-        cb.send(deployMine(view.self_ship));
+      case 'aim-torpedo':
+        cb.triggerAbility?.('torpedo');
         break;
-      }
       case 'close-inspect':
         cb.clearSelection();
         break;

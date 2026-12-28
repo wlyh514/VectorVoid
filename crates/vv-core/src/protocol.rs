@@ -177,9 +177,10 @@ pub enum Command {
     SetAutoEngage {
         enabled: bool,
     },
-    DeployMine {
-        dir_x: f64,
-        dir_y: f64,
+    /// Initial world velocity in km/year, limited by the launcher's aim radius.
+    LaunchTorpedo {
+        vx: f64,
+        vy: f64,
     },
     Teleport {
         x: f64,
@@ -384,12 +385,12 @@ pub struct NonCivEntityView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MineView {
+pub struct TorpedoView {
     pub id: u32,
     pub owner: ShipId,
     pub is_friendly: bool,
     pub pos: Vec2,
-    pub armed: bool,
+    pub vel: Vec2,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -452,7 +453,7 @@ pub struct PlayerView {
     pub wormholes: Vec<WormholeView>,
     pub contacts: Vec<ContactShipView>,
     pub entities: Vec<NonCivEntityView>,
-    pub mines: Vec<MineView>,
+    pub torpedoes: Vec<TorpedoView>,
     pub blackholes: Vec<MiniBlackholeView>,
     pub tracers: Vec<CombatTracer>,
     pub debris: Vec<DebrisView>,

@@ -185,15 +185,15 @@ export const MOCK_BLUEPRINTS: readonly BlueprintSpec[] = [
     },
   },
   {
-    id: 'mine_launcher',
-    kind: 'mine_launcher',
+    id: 'torpedo_launcher',
+    kind: 'torpedo_launcher',
     tier: 1,
     equip_time: 11,
     build_cost: { fuel: 8, biomass: 0, mineral: 40 },
     build_work: 30,
     fuel_upkeep: 0.08,
     workstations: 3,
-    unlock_tech: 'proximity_mines',
+    unlock_tech: 'proximity_torpedoes',
     research_per_worker: 0,
     weapon: {
       range: 240,
@@ -260,7 +260,7 @@ export const MOCK_TECHS: readonly TechSpec[] = [
   { id: 'composite_hull', category: 'efficiency', cost: 52, tier: 3, researchable: true, prereq_a: 'core_drills', prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 80, research_bonus: 0, unlocks_gate_activation: false, unlocks_wormhole_travel: false, unlocks_blueprint: 'repair_bay' },
   { id: 'rail_ballistics', category: 'blueprints', cost: 68, tier: 3, researchable: true, prereq_a: 'ion_injectors', prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_wormhole_travel: false, unlocks_blueprint: 'rail_artillery' },
   { id: 'swarm_guidance', category: 'blueprints', cost: 64, tier: 4, researchable: true, prereq_a: 'wideband_sensors', prereq_b: null, sensor_bonus: 200, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_wormhole_travel: false, unlocks_blueprint: 'swarm_drones' },
-  { id: 'proximity_mines', category: 'blueprints', cost: 48, tier: 3, researchable: true, prereq_a: 'core_drills', prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_wormhole_travel: false, unlocks_blueprint: 'mine_launcher' },
+  { id: 'proximity_torpedoes', category: 'blueprints', cost: 48, tier: 3, researchable: true, prereq_a: 'core_drills', prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_wormhole_travel: false, unlocks_blueprint: 'torpedo_launcher' },
   { id: 'ancient_cipher', category: 'extraction', cost: 76, tier: 1, researchable: true, prereq_a: null, prereq_b: null, sensor_bonus: 250, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0.12, unlocks_gate_activation: false, unlocks_wormhole_travel: false, unlocks_blueprint: null },
   { id: 'warp_gate_activation', category: 'extraction', cost: 0, tier: 2, researchable: false, prereq_a: null, prereq_b: null, sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: true, unlocks_wormhole_travel: false, unlocks_blueprint: null },
   { id: 'phase_folding', category: 'blueprints', cost: 64, tier: 4, researchable: true, prereq_a: 'ion_injectors', prereq_b: 'wideband_sensors', sensor_bonus: 0, fuel_efficiency_bonus: 0, solar_refuel_bonus: 0, bio_efficiency_bonus: 0, mining_bonus: 0, max_hp_bonus: 0, research_bonus: 0, unlocks_gate_activation: false, unlocks_wormhole_travel: false, unlocks_blueprint: 'phase_teleporter' },
@@ -353,7 +353,7 @@ function makeSlots(repairBay: boolean, biomassDepleted = false): FacilitySlot[] 
     { state: 'active', module: { item_id: 1, blueprint: 'research_lab' }, mode: 'normal', workers: z(5.2), target_workers: z(7.0) },
     { state: 'active', module: { item_id: 2, blueprint: 'light_artillery' }, mode: 'prioritized', workers: z(6.0), target_workers: z(6.0) },
     { state: 'active', module: { item_id: 3, blueprint: 'defense_drones' }, mode: 'normal', workers: z(5.0), target_workers: z(5.0) },
-    { state: 'active', module: { item_id: 4, blueprint: 'mine_launcher' }, mode: 'off', workers: z(1.4), target_workers: 0 },
+    { state: 'active', module: { item_id: 4, blueprint: 'torpedo_launcher' }, mode: 'normal', workers: z(1.4), target_workers: z(3) },
     repairBay
       ? { state: 'active', module: { item_id: 5, blueprint: 'repair_bay' }, mode: 'prioritized', workers: z(4.2), target_workers: z(5.0) }
       : { state: 'equipping', module: { item_id: 6, blueprint: 'phase_teleporter' }, remaining: 4.2, total: 10 },
@@ -366,7 +366,7 @@ export function createMockPlayerView(overrides?: {
   lowFuel?: boolean;
   criticalHull?: boolean;
   incomingAttack?: boolean;
-  mineCooldown?: number;
+  torpedoCooldown?: number;
   pulsarBoost?: boolean;
   researchProgressMultiplier?: number;
   phase?: PlayerView['match_state'];
@@ -375,7 +375,7 @@ export function createMockPlayerView(overrides?: {
   autoEquip?: boolean;
   yearsPerSecond?: number;
 }): PlayerView {
-  // Mechanics, field and quantum theory plus sensors, injectors, drills and mines.
+  // Mechanics, field and quantum theory plus sensors, injectors, drills and torpedoes.
   const repairBay = overrides?.repairBay ?? false;
   const completedMask = (1 << 0) | (1 << 3) | (1 << 6) | (1 << 10)
     | (1 << 15) | (1 << 16) | (1 << 18) | (repairBay ? 1 << 7 : 0);
@@ -434,7 +434,7 @@ export function createMockPlayerView(overrides?: {
       active_ratio: biomassDepleted ? 0 : 0.85,
       biomass_depleted: biomassDepleted,
       slots: makeSlots(repairBay, biomassDepleted),
-      weapon_cooldowns: [0, 2.3, 0.4, overrides?.mineCooldown ?? 0, 0, 0],
+      weapon_cooldowns: [0, 2.3, 0.4, overrides?.torpedoCooldown ?? 0, 0, 0],
       inventory: [
         { item_id: 21, blueprint: 'research_lab' },
         { item_id: 22, blueprint: 'defense_drones' },
@@ -450,7 +450,7 @@ export function createMockPlayerView(overrides?: {
         research_rate: (pulsarBoost ? 4.2 : 1.75) * researchProgressMultiplier,
         pulsar_bonus: pulsarBoost ? 1.4 : 0,
         active_population: biomassDepleted ? 0 : repairBay ? 21.8 : 17.6,
-        target_active_population: biomassDepleted ? 0 : repairBay ? 23.0 : 18.0,
+        target_active_population: biomassDepleted ? 0 : repairBay ? 26.0 : 21.0,
         workers_per_slot: biomassDepleted ? 0 : repairBay ? 5.1 : 5.4,
         refueling_star: lowFuel ? null : 0,
         extracting_planet: 1,
@@ -584,9 +584,9 @@ export function createMockPlayerView(overrides?: {
         anchor_gate_id: 0,
       },
     ],
-    mines: [
-      { id: 90, owner: 0, is_friendly: true, pos: { x: 1680, y: -1020 }, armed: true },
-      { id: 91, owner: 1, is_friendly: false, pos: { x: 1380, y: -810 }, armed: true },
+    torpedoes: [
+      { id: 90, owner: 0, is_friendly: true, pos: { x: 1610, y: -1130 }, vel: { x: -162, y: 92 } },
+      { id: 91, owner: 1, is_friendly: false, pos: { x: 1940, y: -904 }, vel: { x: -64, y: -198 } },
     ],
     blackholes: [
       {
@@ -701,7 +701,7 @@ export function createMockPlayerView(overrides?: {
     },
     events: [
       { kind: 'tech_completed', time: 54, tech: 'wideband_sensors' },
-      { kind: 'module_built', time: 92, blueprint: 'mine_launcher' },
+      { kind: 'module_built', time: 92, blueprint: 'torpedo_launcher' },
       { kind: 'ship_destroyed', time: 136, ship_name: 'Serein Drift', reason: 'hull_destroyed' },
       { kind: 'ship_destroyed', time: 140, ship_name: 'Ashen Meridian', reason: 'star_impact' },
       { kind: 'under_attack', time: 172, attacker_name: 'Khorne Vector', weapon: 'artillery' },
@@ -775,7 +775,7 @@ export function createFinalStandings(): PlayerView {
     },
     contacts: [],
     tracers: [],
-    mines: [],
+    torpedoes: [],
     civs: view.civs.map((civ) => {
       if (civ.id === 2 || civ.id === 3) return { ...civ, alive: true, extracted: true };
       return { ...civ, alive: false, extracted: false };

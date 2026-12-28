@@ -1,3 +1,4 @@
+import { aimVector, type ActiveAbilityKind } from '../abilities.ts';
 import { gateActivationPercent } from '../gateActivation.ts';
 import {
   BODY_LOOKS,
@@ -43,7 +44,7 @@ import type {
   Vec2,
   ViewHistory,
 } from '../protocol.ts';
-import { formatDurationYears } from '../ui/timeFormat.ts';
+import { formatDurationYears, formatSpeedPerYear } from '../ui/timeFormat.ts';
 import {
   getIconPathStrings,
   ICON_COLORS,
@@ -105,9 +106,9 @@ const PLANET_RESOURCE_ICONS: Record<PlanetKind, readonly MapResourceIcon[]> = {
 const wrap = (n: number, len: number) => ((n % len) + len) % len;
 
 export interface AbilityTargetingOverlay {
-  readonly mode: 'teleport' | 'blackhole';
+  readonly mode: ActiveAbilityKind;
   readonly range: number;
-  readonly cursorWorld: Vec2 | null;
+  readonly cursorClient: Vec2 | null;
 }
 
 export interface ChartDrawOptions {
@@ -1583,34 +1584,54 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       ctx.restore();
     }
 
-    // 2. Mines
-    for (const m of view.mines) {
-      const x = sx(m.pos.x);
-      const y = sy(m.pos.y);
-      if (x < -30 || x > width + 30 || y < -30 || y > height + 30) continue;
-      const pulse = 0.65 + 0.35 * Math.sin(exhaustTime * 7 + m.id);
+    // 2. Torpedo noses follow the current velocity, not the original launch direction.
+    for (const torpedo of view.torpedoes) {
+      const x = sx(torpedo.pos.x);
+      const y = sy(torpedo.pos.y);
+      if (x < -40 || x > width + 40 || y < -40 || y > height + 40) continue;
+      const { vel, is_friendly } = torpedo;
+      const speed = Math.hypot(vel.x, vel.y);
+      const color = is_friendly ? '#74e2f2' : '#f47272';
       ctx.save();
-      ctx.translate(x, y);
-      ctx.fillStyle = m.is_friendly ? '#74e2f2' : '#f47272';
-      ctx.globalAlpha = m.armed ? pulse : 0.45;
-      ctx.beginPath();
-      ctx.arc(0, 0, 3.8, 0, TAU);
-      ctx.fill();
-      if (m.armed && zoom > 0.2) {
-        ctx.strokeStyle = m.is_friendly ? '#74e2f244' : '#f4727255';
+      if (zoom > 0.2) {
+        // The circle is the proximity fuse, not a weapon range.
+        ctx.strokeStyle = is_friendly ? '#74e2f244' : '#f4727255';
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.arc(0, 0, 78 * zoom, 0, TAU);
+        ctx.arc(x, y, 78 * zoom, 0, TAU);
         ctx.stroke();
+        ctx.font = '600 10px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        fillTextShadowed(formatSpeedPerYear(speed), x, y + (vel.y > 0 ? 18 : -12), color);
       }
+      ctx.translate(x, y);
+      ctx.rotate(Math.atan2(vel.y, vel.x));
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.55;
+      ctx.beginPath();
+      ctx.moveTo(-3, -2);
+      ctx.lineTo(-5 - Math.min(32, speed * 0.12), 0);
+      ctx.lineTo(-3, 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.moveTo(8, 0);
+      ctx.lineTo(-6, -4);
+      ctx.lineTo(-3, 0);
+      ctx.lineTo(-6, 4);
+      ctx.closePath();
+      ctx.strokeStyle = '#050a12';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.fill();
       ctx.restore();
     }
 
-    // 3. Combat tracers, teleport blinks & mine blasts
+    // 3. Combat tracers, teleport blinks & torpedo blasts
     for (const tr of view.tracers) {
       const frac = Math.max(0, tr.ttl / tr.max_ttl);
       ctx.save();
-      if (tr.kind === 'mine_blast') {
+      if (tr.kind === 'torpedo_blast') {
         const x = sx(tr.from.x);
         const y = sy(tr.from.y);
         const r = (1 - frac) * 118 * zoom + 10;
@@ -2251,6 +2272,57 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     ctx.restore();
   }
 
+  function paintTorpedoAim(x: number, y: number, velocity: Vec2): void {
+    const speed = Math.hypot(velocity.x, velocity.y);
+    if (speed === 0) return;
+    // Show a velocity vector, never a destination or a straight-line flight prediction.
+    const accent = ICON_COLORS.rocket;
+    const length = Math.max(36, speed * zoom);
+    const tipX = x + (velocity.x / speed) * length;
+    const tipY = y + (velocity.y / speed) * length;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.atan2(velocity.y, velocity.x));
+    ctx.beginPath();
+    ctx.moveTo(17, 0);
+    ctx.lineTo(length - 7, 0);
+    ctx.strokeStyle = '#050a12';
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(length, 0);
+    ctx.lineTo(length - 14, -6);
+    ctx.lineTo(length - 10, 0);
+    ctx.lineTo(length - 14, 6);
+    ctx.closePath();
+    ctx.fillStyle = accent;
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.font = '700 12px ui-monospace, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const label = formatSpeedPerYear(speed);
+    const w = ctx.measureText(label).width + 16;
+    const bx = Math.max(w / 2 + 4, Math.min(width - w / 2 - 4, tipX));
+    // Keep the readout clear of the launch controls when aiming down on a small chart.
+    const below = velocity.y > 0 && tipY + 46 < height - 176;
+    const by = Math.max(14, Math.min(height - 14, tipY + (below ? 24 : -24)));
+    tracePillPath(bx, by, w, 21);
+    ctx.fillStyle = '#0a1421';
+    ctx.fill();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.fillStyle = '#e8eef6';
+    ctx.fillText(label, bx, by + 0.5);
+    ctx.restore();
+  }
+
   function paintAbilityTargeting(view: PlayerView, target: AbilityTargetingOverlay | null | undefined): void {
     if (!target) return;
     const ship = view.self_ship;
@@ -2258,6 +2330,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
 
     const shipX = sx(ship.pos.x);
     const shipY = sy(ship.pos.y);
+    // Reproject even a stationary pointer after camera tracking, panning or zooming.
+    const cursor = target.cursorClient;
+    const offset = cursor ? aimVector(ship.pos, screenToWorld(cursor.x, cursor.y), target.range) : null;
+    if (target.mode === 'torpedo') {
+      if (offset) paintTorpedoAim(shipX, shipY, offset);
+      return;
+    }
     const rangePx = target.range * zoom;
     const isTeleport = target.mode === 'teleport';
     const accent = isTeleport ? '#4fd1c5' : '#c084fc';
@@ -2275,15 +2354,9 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    if (target.cursorWorld) {
-      const dx = target.cursorWorld.x - ship.pos.x;
-      const dy = target.cursorWorld.y - ship.pos.y;
-      const dist = Math.hypot(dx, dy);
-      const scale = dist > target.range && dist > 1e-6 ? target.range / dist : 1;
-      const wx = ship.pos.x + dx * scale;
-      const wy = ship.pos.y + dy * scale;
-      const tx = sx(wx);
-      const ty = sy(wy);
+    if (offset) {
+      const tx = shipX + offset.x * zoom;
+      const ty = shipY + offset.y * zoom;
 
       // Link line from ship to target point
       ctx.strokeStyle = `${accent}aa`;
@@ -2855,10 +2928,9 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     // Hover ring feedback
     paintHoverRing(view, opts.hover);
 
-    // 7. Combat objects (mini blackholes, debris, mines, tracers, damage numbers)
+    // 7. Combat objects (mini blackholes, debris, torpedoes, tracers, damage numbers)
     paintBlackholes(view);
     paintCombatObjects(view, selection);
-    paintAbilityTargeting(view, opts.abilityTarget);
 
     // 8. Visible enemy contacts & non-civ entities
     for (const c of view.contacts) {
@@ -2953,6 +3025,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         paintAccelerationVectors(view);
       }
     }
+
+    paintAbilityTargeting(view, opts.abilityTarget);
 
     // 9. Off-screen directional indicators (open gates, nearby threats, own ship)
     paintOffscreenIndicators(view);

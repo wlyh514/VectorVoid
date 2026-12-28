@@ -9,9 +9,8 @@ use crate::physics::{
 };
 use crate::protocol::Command;
 use crate::ship::{
-    AiPersonality, CombatTarget, FacilityMode, FacilitySlot, NavMode, OrbitFollowLock, RouteStop,
+    AiPersonality, FacilityMode, FacilitySlot, NavMode, OrbitFollowLock, RouteStop,
     ShipCombat, ShipEconomy, ShipHull, ShipId, ShipIntel, ShipMeta, ShipNav, ShipPhysics, ShipTech,
-    FACILITY_SLOTS,
 };
 use crate::world::{
     Galaxy, GateStatus, PlanetKind, ProjectHost, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS,
@@ -92,7 +91,7 @@ fn tech_priority(personality: AiPersonality) -> &'static [TechId] {
         AiPersonality::Sentinel => &[
             TechId::CoreDrills,
             TechId::CompositeHull,
-            TechId::ProximityMines,
+            TechId::ProximityTorpedoes,
             TechId::RailBallistics,
             TechId::PhaseFolding,
             TechId::SingularityForge,
@@ -103,7 +102,7 @@ fn tech_priority(personality: AiPersonality) -> &'static [TechId] {
             TechId::CoreDrills,
             TechId::CompositeHull,
             TechId::RailBallistics,
-            TechId::ProximityMines,
+            TechId::ProximityTorpedoes,
             TechId::PhaseFolding,
             TechId::SingularityForge,
             TechId::SolarCollectors,
@@ -152,7 +151,7 @@ fn personality_targets(
         ],
         AiPersonality::Sentinel => &[
             (FacilityKind::Artillery, 2, BlueprintId::RailArtillery, BlueprintId::LightArtillery),
-            (FacilityKind::MineLauncher, 1, BlueprintId::MineLauncher, BlueprintId::MineLauncher),
+            (FacilityKind::TorpedoLauncher, 1, BlueprintId::TorpedoLauncher, BlueprintId::TorpedoLauncher),
             (FacilityKind::Drones, 1, BlueprintId::SwarmDrones, BlueprintId::DefenseDrones),
             (FacilityKind::Repair, 1, BlueprintId::RepairBay, BlueprintId::RepairBay),
             (FacilityKind::BlackholeGenerator, 1, BlueprintId::SingularityGenerator, BlueprintId::SingularityGenerator),
@@ -181,7 +180,7 @@ fn combat_readiness(econ: &ShipEconomy, hull: &ShipHull) -> (f64, f64) {
     let mut weapon_score = 0.0;
     let mut range = 0.0f64;
     let mut has_repair = false;
-    let mut has_mine = false;
+    let mut has_torpedo = false;
     let mut has_bh = false;
     let has_ammo = econ.resources.mineral >= 6.0;
     for slot in &econ.slots {
@@ -205,7 +204,7 @@ fn combat_readiness(econ: &ShipEconomy, hull: &ShipHull) -> (f64, f64) {
                     }
                 }
                 FacilityKind::Repair => has_repair = has_ammo,
-                FacilityKind::MineLauncher => has_mine = true,
+                FacilityKind::TorpedoLauncher => has_torpedo = true,
                 FacilityKind::BlackholeGenerator => has_bh = true,
                 _ => {}
             }
@@ -214,7 +213,7 @@ fn combat_readiness(econ: &ShipEconomy, hull: &ShipHull) -> (f64, f64) {
     if has_repair {
         weapon_score += 1.2;
     }
-    if has_mine {
+    if has_torpedo {
         weapon_score += 0.8;
     }
     if has_bh {
@@ -230,6 +229,7 @@ struct VisibleEntity {
     id: NonCivId,
     phys_dist: f64,
     pos: Vec2,
+    vel: Vec2,
     hp: f64,
     anchor_gate_id: Option<u8>,
 }
@@ -291,7 +291,7 @@ fn module_priority_score(bp: BlueprintId, personality: AiPersonality) -> i32 {
         (AiPersonality::Warlord, FacilityKind::Artillery | FacilityKind::Drones) => 24,
         (AiPersonality::Archivist, FacilityKind::Research) => 28,
         (AiPersonality::Fabricator, FacilityKind::Artillery) => 22,
-        (AiPersonality::Sentinel, FacilityKind::MineLauncher | FacilityKind::Artillery) => 25,
+        (AiPersonality::Sentinel, FacilityKind::TorpedoLauncher | FacilityKind::Artillery) => 25,
         (AiPersonality::Nomad, FacilityKind::Drones) => 22,
         (AiPersonality::Opportunist, FacilityKind::Research | FacilityKind::Drones) => 22,
         _ => 12,
@@ -562,31 +562,9 @@ fn find_ready_ability(
     combat: &ShipCombat,
     kind: FacilityKind,
 ) -> Option<(usize, crate::catalog::AbilityStats)> {
-    for s in 0..FACILITY_SLOTS {
-        if combat.cooldowns[s] > 0.0 {
-            continue;
-        }
-        if let FacilitySlot::Active {
-            module,
-            mode,
-            workers,
-            ..
-        } = econ.slots[s]
-        {
-            if mode == FacilityMode::Off || workers < 1.0 {
-                continue;
-            }
-            let spec = module.blueprint.spec();
-            if spec.kind == kind {
-                if let Some(ab) = spec.ability {
-                    if econ.resources.fuel >= ab.fuel_cost {
-                        return Some((s, ab));
-                    }
-                }
-            }
-        }
-    }
-    None
+    let (slot, bp) = combat.ready_slot(econ, kind)?;
+    let ability = bp.spec().ability?;
+    (econ.resources.fuel >= ability.fuel_cost).then_some((slot, ability))
 }
 
 fn safe_blink_point(ctx: &AiContext<'_>, desired: Vec2, origin: Vec2, max_range: f64) -> Option<Vec2> {
@@ -1413,6 +1391,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                 id: entity.id,
                 phys_dist: phys.pos.dist(entity.pos),
                 pos: entity.pos,
+                vel: entity.vel,
                 hp: entity.hp,
                 anchor_gate_id: entity.anchor_gate_id(),
             };
@@ -1680,7 +1659,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                         FacilityMode::Off
                     }
                 }
-                FacilityKind::MineLauncher | FacilityKind::BlackholeGenerator => {
+                FacilityKind::TorpedoLauncher | FacilityKind::BlackholeGenerator => {
                     if econ.resources.fuel > 16.0 && (if was_on { combat_hysteresis } else { combat_imminent }) {
                         FacilityMode::Prioritized
                     } else {

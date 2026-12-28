@@ -99,7 +99,7 @@ pub enum FacilityKind {
     Research,
     Artillery,
     Drones,
-    MineLauncher,
+    TorpedoLauncher,
     Repair,
     Teleporter,
     BlackholeGenerator,
@@ -108,14 +108,14 @@ pub enum FacilityKind {
 impl FacilityKind {
     #[inline]
     pub const fn is_weapon(self) -> bool {
-        matches!(self, Self::Artillery | Self::Drones | Self::MineLauncher)
+        matches!(self, Self::Artillery | Self::Drones | Self::TorpedoLauncher)
     }
 
     #[inline]
     pub const fn is_active_ability(self) -> bool {
         matches!(
             self,
-            Self::MineLauncher | Self::Teleporter | Self::BlackholeGenerator
+            Self::TorpedoLauncher | Self::Teleporter | Self::BlackholeGenerator
         )
     }
 }
@@ -130,7 +130,7 @@ pub enum BlueprintId {
     RailArtillery = 3,
     DefenseDrones = 4,
     SwarmDrones = 5,
-    MineLauncher = 6,
+    TorpedoLauncher = 6,
     RepairBay = 7,
     PhaseTeleporter = 8,
     SingularityGenerator = 9,
@@ -152,6 +152,7 @@ impl BlueprintId {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct WeaponStats {
+    /// Direct fire range in km, or the launcher aim radius (1 km per km/year).
     pub range: f64,
     pub accuracy: f64,
     pub damage: f64,
@@ -324,22 +325,22 @@ pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
         }),
     },
     BlueprintSpec {
-        id: BlueprintId::MineLauncher,
-        kind: FacilityKind::MineLauncher,
+        id: BlueprintId::TorpedoLauncher,
+        kind: FacilityKind::TorpedoLauncher,
         tier: 1,
         equip_time: 11.0,
         build_cost: ResourcePool::new(8.0, 0.0, 40.0),
         build_work: 30.0,
         fuel_upkeep: 0.08,
         workstations: 3,
-        unlock_tech: Some(TechId::ProximityMines),
+        unlock_tech: Some(TechId::ProximityTorpedoes),
         research_per_worker: 0.0,
         hull_repair: None,
         ability: None,
         weapon: Some(WeaponStats {
             range: 240.0,
             accuracy: 1.0,
-            damage: 68.0,
+            damage: crate::combat::TORPEDO_DAMAGE,
             cooldown: 9.0,
             fuel_per_shot: 2.0,
             mineral_per_shot: 0.0,
@@ -421,7 +422,7 @@ pub enum TechId {
     CompositeHull = 7,
     RailBallistics = 8,
     SwarmGuidance = 9,
-    ProximityMines = 10,
+    ProximityTorpedoes = 10,
     AncientCipher = 11,
     WarpGateActivation = 12,
     PhaseFolding = 13,
@@ -446,7 +447,7 @@ pub const ALL_TECHS: [TechId; TECH_COUNT] = [
     TechId::CompositeHull,
     TechId::RailBallistics,
     TechId::SwarmGuidance,
-    TechId::ProximityMines,
+    TechId::ProximityTorpedoes,
     TechId::AncientCipher,
     TechId::WarpGateActivation,
     TechId::PhaseFolding,
@@ -720,7 +721,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         unlocks_blueprint: Some(BlueprintId::SwarmDrones),
     },
     TechSpec {
-        id: TechId::ProximityMines,
+        id: TechId::ProximityTorpedoes,
         category: TechCategory::Blueprints,
         cost: 48.0,
         tier: 3,
@@ -736,7 +737,7 @@ pub const TECHS: [TechSpec; TECH_COUNT] = [
         research_bonus: 0.0,
         unlocks_gate_activation: false,
         unlocks_wormhole_travel: false,
-        unlocks_blueprint: Some(BlueprintId::MineLauncher),
+        unlocks_blueprint: Some(BlueprintId::TorpedoLauncher),
     },
     TechSpec {
         id: TechId::AncientCipher,

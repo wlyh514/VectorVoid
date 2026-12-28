@@ -62,7 +62,7 @@ pub fn diff(old: &wire::PlayerView, new: &wire::PlayerView) -> wire::ViewPatch {
         gates: keyed!(gates, GatesPatch),
         contacts: sparse!(contacts, ContactsPatch, contact_update),
         entities: sparse!(entities, NonCivEntitiesPatch, entity_update),
-        mines: keyed!(mines, MinesPatch),
+        torpedoes: keyed!(torpedoes, TorpedoesPatch),
         tracers: keyed!(tracers, TracersPatch),
         debris: keyed!(debris, DebrisPatch),
         route_preview: replacement(&old.route_preview, &new.route_preview).flatten(),
@@ -334,6 +334,26 @@ mod tests {
         assert!(json.get("name").is_none());
         assert_eq!(json["hp"], 0.0);
         assert_eq!(json["route"]["items"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn torpedo_velocity_changes_to_zero_survive_replication() {
+        let old = wire::PlayerView {
+            torpedoes: vec![wire::TorpedoView {
+                id: 7,
+                owner: 1,
+                is_friendly: true,
+                pos: Some(wire::Vec2 { x: 10.0, y: 3.0 }),
+                vel: Some(wire::Vec2 { x: -12.5, y: 0.0 }),
+            }],
+            ..Default::default()
+        };
+        let mut new = old.clone();
+        new.torpedoes[0].vel = Some(wire::Vec2::default());
+
+        let bytes = diff(&old, &new).encode_to_vec();
+        let patch = wire::ViewPatch::decode(bytes.as_slice()).unwrap();
+        assert_eq!(patch.torpedoes.unwrap().upserts, new.torpedoes);
     }
 
     #[test]

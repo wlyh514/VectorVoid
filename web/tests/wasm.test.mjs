@@ -128,6 +128,32 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
   assert.equal(new Set(v30.civs.map((c) => c.name)).size, 31);
 });
 
+test('a researched, staffed torpedo launcher fires the requested world velocity once per cooldown', async () => {
+  const { ex, withIn, apply, view } = await openWasm();
+  assert.equal(withIn({
+    seed: 42071, player_name: 'Vanguard', player_color: '#74e2f2', ai_count: 1,
+    wall_close_speed: 0, research_progress_multiplier: 10,
+  }, (p, l) => ex.vv_init(p, l, 0)), 1);
+  for (const tech of ['classical_mechanics', 'core_drills', 'proximity_torpedoes']) {
+    assert.equal(apply({ type: 'set_research_projects', projects: [tech] }), 1);
+    ex.vv_step(240);
+  }
+  assert.equal(apply({ type: 'queue_factory', blueprint: 'torpedo_launcher' }), 1);
+  ex.vv_step(60 * 32);
+  const ship = view().self_ship;
+  const launch = { type: 'launch_torpedo', vx: -85, vy: 110 };
+  assert.equal(apply(launch), 1);
+  apply(launch);
+  const fired = view();
+  assert.equal(fired.torpedoes.length, 1);
+  const [torpedo] = fired.torpedoes;
+  assert.equal(torpedo.owner, ship.id);
+  assert.deepEqual(torpedo.pos, ship.pos);
+  assert.deepEqual(torpedo.vel, { x: -85, y: 110 });
+  ex.vv_step(1);
+  assert.notDeepEqual(view().torpedoes[0].vel, torpedo.vel);
+});
+
 test('spectator matches run every civilization as AI and switch between map and private POVs', async () => {
   const { ex, readOut, withIn, apply, view } = await openWasm();
   assert.equal(withIn({

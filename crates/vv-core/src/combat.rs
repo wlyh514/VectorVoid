@@ -3,12 +3,10 @@ use crate::math::Vec2;
 use crate::ship::{ModuleItem, ShipId};
 use serde::{Deserialize, Serialize};
 
-pub const MINE_ARM_TIME: f64 = 1.8;
-pub const MINE_TRIGGER_RADIUS: f64 = 78.0;
-pub const MINE_BLAST_RADIUS: f64 = 118.0;
-pub const MINE_DAMAGE: f64 = 68.0;
-pub const MINE_LIFETIME: f64 = 140.0;
-pub const MINE_EJECT_SPEED: f64 = 74.0;
+pub const TORPEDO_TRIGGER_RADIUS: f64 = 78.0;
+pub const TORPEDO_BLAST_RADIUS: f64 = 118.0;
+pub const TORPEDO_DAMAGE: f64 = 68.0;
+pub const TORPEDO_LIFETIME: f64 = 140.0;
 
 pub const DEBRIS_LOOT_RADIUS: f64 = 145.0;
 pub const DEBRIS_RESOURCE_SIPHON_RATE: f64 = 16.0; // units/s per resource
@@ -32,20 +30,12 @@ pub struct MiniBlackhole {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct Mine {
+pub struct Torpedo {
     pub id: u32,
     pub owner: ShipId,
     pub pos: Vec2,
     pub vel: Vec2,
-    pub arm_timer: f64,
     pub lifetime: f64,
-}
-
-impl Mine {
-    #[inline]
-    pub fn is_armed(&self) -> bool {
-        self.arm_timer <= 0.0
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,7 +43,7 @@ impl Mine {
 pub enum ProjectileKind {
     Artillery,
     DroneBeam,
-    MineBlast,
+    TorpedoBlast,
     TeleportBlink,
 }
 

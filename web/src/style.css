@@ -4981,6 +4981,12 @@ body[data-screen='game'] > #front-shell {
   transition: transform 0.12s ease, border-color 0.14s ease, box-shadow 0.14s ease;
 }
 
+@media (min-width: 721px) {
+  .ability-btn[data-ability="torpedo"] {
+    min-width: 218px;
+  }
+}
+
 .ability-btn:hover:not(:disabled) {
   transform: translateY(-1px);
   border-color: var(--ab-accent, var(--cyan));
@@ -4989,8 +4995,8 @@ body[data-screen='game'] > #front-shell {
 
 .ability-btn.is-targeting {
   border-color: var(--ab-accent, var(--cyan));
-  box-shadow: 0 0 0 2px rgba(79, 209, 197, 0.35), 0 0 22px rgba(192, 132, 252, 0.35);
-  background: linear-gradient(180deg, rgba(34, 28, 62, 0.96), rgba(15, 22, 40, 0.98));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ab-accent) 35%, transparent);
+  background: color-mix(in srgb, var(--ab-accent) 13%, var(--deck));
 }
 
 .ability-btn:disabled {
@@ -5080,9 +5086,9 @@ body[data-screen='game'] > #front-shell {
   z-index: 36;
   padding: 6px 14px;
   border-radius: 999px;
-  border: 1px solid rgba(192, 132, 252, 0.65);
-  background: rgba(14, 18, 36, 0.94);
-  color: #f3e8ff;
+  border: 1px solid var(--ab-accent);
+  background: var(--deck-glass);
+  color: var(--text);
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -5331,8 +5337,13 @@ body[data-screen='game'] > #front-shell {
     bottom: 122px;
   }
 
+  .viewport:has(.ability-target-banner:not([hidden])) :is(.context-inspector, .chart-footer) {
+    display: none;
+  }
+
   .ability-target-banner {
     bottom: 126px;
+    width: max-content;
     max-width: calc(100% - 20px);
     white-space: normal;
     text-align: center;
@@ -5353,7 +5364,7 @@ body[data-screen='game'] > #front-shell {
     padding: 5px 6px 7px;
   }
 
-  .ability-btn-meta > span:nth-child(n + 3) {
+  .ability-btn:not(:only-child) .ability-btn-meta > span:nth-child(n + 3) {
     display: none;
   }
 

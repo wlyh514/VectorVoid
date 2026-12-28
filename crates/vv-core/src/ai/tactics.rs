@@ -1,9 +1,11 @@
 use super::{
-    find_ready_ability, is_orbiting_host, safe_blink_point, AiContext, AiPersonality, CombatTarget, Command,
+    find_ready_ability, is_orbiting_host, safe_blink_point, AiContext, AiPersonality, Command,
     FacilityKind, GateStatus, NonCivId, ProjectHost, RouteStop, ShipId, TechId, Vec2, VisibleEntity,
     GATE_EXTRACT_RADIUS, GUARDIAN_AGGRO_RADIUS,
 };
+use crate::combat::{TORPEDO_BLAST_RADIUS, TORPEDO_TRIGGER_RADIUS};
 use crate::npc::GUARDIAN_LEASH_RADIUS;
+use crate::ship::CombatTarget;
 
 // Long enough to observe a second artillery volley, never a permanent alliance.
 const CONTACT_WINDOW: f64 = 8.0;
@@ -12,6 +14,7 @@ const CONTACT_WINDOW: f64 = 8.0;
 pub(super) struct Rival {
     pub id: ShipId,
     pub pos: Vec2,
+    vel: Vec2,
     pub distance: f64,
     pub travel: f64,
     hp: f64,
@@ -26,6 +29,7 @@ impl Rival {
         Self {
             id: j as ShipId,
             pos: ctx.physics[j].pos,
+            vel: ctx.physics[j].vel,
             hp: ctx.hulls[j].hp,
             distance,
             travel,
@@ -171,6 +175,7 @@ pub(super) fn contest(
 struct Aim {
     target: CombatTarget,
     pos: Vec2,
+    vel: Vec2,
     distance: f64,
 }
 
@@ -179,6 +184,7 @@ impl From<Rival> for Aim {
         Self {
             target: CombatTarget::Ship { id: r.id },
             pos: r.pos,
+            vel: r.vel,
             distance: r.distance,
         }
     }
@@ -189,6 +195,7 @@ impl From<VisibleEntity> for Aim {
         Self {
             target: CombatTarget::Entity { id: g.id },
             pos: g.pos,
+            vel: g.vel,
             distance: g.phys_dist,
         }
     }
@@ -391,27 +398,16 @@ pub(super) fn engage(ctx: &AiContext<'_>, contacts: &Contacts<'_>, plan: Plan, o
             }
         }
     }
-    if a.distance < 460.0
+    // The fuse is live from launch. Stay clear of our own blast and lead the visible target.
+    if a.distance > TORPEDO_BLAST_RADIUS + TORPEDO_TRIGGER_RADIUS
+        && a.distance < 460.0
         && econ.resources.fuel > 12.0
-        && econ.slots.iter().enumerate().any(|(s, slot)| {
-            combat.cooldowns[s] <= 0.0
-                && matches!(
-                    slot,
-                    crate::ship::FacilitySlot::Active {
-                        module,
-                        mode,
-                        workers,
-                        ..
-                    } if *mode != crate::ship::FacilityMode::Off
-                        && *workers >= 1.0
-                        && module.blueprint.spec().kind == FacilityKind::MineLauncher
-                )
-        })
     {
-        let dir = (a.pos - pos).normalized_or_zero();
-        out.push(Command::DeployMine {
-            dir_x: dir.x,
-            dir_y: dir.y,
-        });
+        if let Some((_, bp)) = combat.ready_slot(econ, FacilityKind::TorpedoLauncher) {
+            let speed = bp.spec().weapon.unwrap().range;
+            let lead = a.vel * (a.distance / speed);
+            let vel = (a.pos + lead - pos).normalized_or_zero() * speed;
+            out.push(Command::LaunchTorpedo { vx: vel.x, vy: vel.y });
+        }
     }
 }

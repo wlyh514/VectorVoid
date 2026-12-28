@@ -1,9 +1,13 @@
-import { deployMine } from './mine.ts';
-import type { Command, FacilityKind, OwnShipView, StaticCatalog } from './protocol.ts';
+import type { Command, OwnShipView, StaticCatalog, Vec2 } from './protocol.ts';
 
-export type ActiveAbilityKind = 'teleport' | 'blackhole' | 'mine';
+const ABILITIES = {
+  teleport: { facilityKind: 'teleporter', hotkey: 'Q' },
+  blackhole: { facilityKind: 'blackhole_generator', hotkey: 'E' },
+  torpedo: { facilityKind: 'torpedo_launcher', hotkey: 'M' },
+} as const;
 
-export type AbilityTargetMode = 'none' | 'teleport' | 'blackhole';
+export type ActiveAbilityKind = keyof typeof ABILITIES;
+export type AbilityTargetMode = 'none' | ActiveAbilityKind;
 
 export interface ActiveAbilityState {
   readonly kind: ActiveAbilityKind;
@@ -15,13 +19,12 @@ export interface ActiveAbilityState {
   readonly cooldownTotal: number;
 }
 
-function inspectFacilityAbility(
+export function activeAbility(
   ship: OwnShipView,
   catalog: StaticCatalog,
-  facilityKind: FacilityKind,
   kind: ActiveAbilityKind,
-  hotkey: string,
 ): ActiveAbilityState {
+  const { facilityKind, hotkey } = ABILITIES[kind];
   let installed = false;
   let anyEnabled = false;
   let anyStaffed = false;
@@ -51,7 +54,7 @@ function inspectFacilityAbility(
     anyStaffed = true;
     const cd = ship.weapon_cooldowns[i] ?? 0;
     if (cd < bestCooldown) bestCooldown = cd;
-    if (cd <= 0.01) {
+    if (cd <= 0) {
       hasReadySlot = true;
       if (ship.resources.fuel >= abFuel) {
         hasReadyFuel = true;
@@ -119,12 +122,29 @@ export function computeActiveAbilities(
   catalog: StaticCatalog,
 ): readonly ActiveAbilityState[] {
   return [
-    inspectFacilityAbility(ship, catalog, 'teleporter', 'teleport', 'Q'),
-    inspectFacilityAbility(ship, catalog, 'blackhole_generator', 'blackhole', 'E'),
-    inspectFacilityAbility(ship, catalog, 'mine_launcher', 'mine', 'M'),
+    activeAbility(ship, catalog, 'teleport'),
+    activeAbility(ship, catalog, 'blackhole'),
+    activeAbility(ship, catalog, 'torpedo'),
   ];
 }
 
-export function buildMineCommand(ship: OwnShipView): Command {
-  return deployMine(ship);
+/** For a torpedo, one km of chart displacement sets one km/year of initial world velocity. */
+export function aimVector(origin: Vec2, cursor: Vec2, limit: number): Vec2 {
+  const dx = cursor.x - origin.x;
+  const dy = cursor.y - origin.y;
+  const distance = Math.hypot(dx, dy);
+  const scale = distance > limit ? limit / distance : 1;
+  return { x: dx * scale, y: dy * scale };
+}
+
+export function targetedAbilityCommand(ability: ActiveAbilityState, origin: Vec2, cursor: Vec2): Command | null {
+  const { x, y } = aimVector(origin, cursor, ability.range);
+  switch (ability.kind) {
+    case 'torpedo':
+      return x === 0 && y === 0 ? null : { type: 'launch_torpedo', vx: x, vy: y };
+    case 'teleport':
+      return { type: 'teleport', x: origin.x + x, y: origin.y + y };
+    case 'blackhole':
+      return { type: 'spawn_blackhole', x: origin.x + x, y: origin.y + y };
+  }
 }

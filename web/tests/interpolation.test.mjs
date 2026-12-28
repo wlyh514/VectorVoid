@@ -8,7 +8,7 @@ const planet = (id, x, currently_visible = true) => ({ ...at(id, x), currently_v
 const walls = (inset = 0) => ({ min_x: inset, min_y: inset, max_x: 200 - inset, max_y: 200 - inset, active: true });
 const view = (tick, x, overrides = {}) => Object.freeze({
   tick, time: tick / 60, match_state: { phase: 'running' }, self_ship: Object.freeze(ship(0, x)),
-  planets: [], contacts: [], mines: [], debris: [], walls: walls(), ...overrides,
+  planets: [], contacts: [], torpedoes: [], debris: [], walls: walls(), ...overrides,
 });
 
 function pair(previous, latest, receivedAt = 50) {
@@ -20,13 +20,14 @@ function pair(previous, latest, receivedAt = 50) {
 
 test('blends chart motion and keeps gameplay data authoritative without mutating publications', () => {
   const previous = view(6, 0, {
-    contacts: [ship(1, 10)], planets: [planet(2, 20)], mines: [at(3, 30, 5)], debris: [at(4, 40)],
+    contacts: [ship(1, 10)], planets: [planet(2, 20)], debris: [at(4, 40)],
+    torpedoes: [{ ...at(3, 30, 5), vel: { x: 200, y: 80 } }],
     walls: walls(4),
   });
   const latest = view(9, 10, {
     self_ship: Object.freeze({ ...ship(0, 10), hp: 73, vel: { x: 210, y: 0 } }),
     contacts: [Object.freeze({ ...ship(1, 20), hp: 37 })], planets: [planet(2, 30)],
-    mines: [{ ...at(3, 40, 9), armed: true }], debris: [{ ...at(4, 50), salvage_progress: 0.4 }],
+    torpedoes: [{ ...at(3, 40, 9), vel: { x: 201, y: 78 } }], debris: [{ ...at(4, 50), salvage_progress: 0.4 }],
     walls: Object.freeze(walls(6)), tracers: [{ id: 5 }], route_preview: { points: [10, 0, 100, 60] },
     events: [{ kind: 'under_attack' }],
   });
@@ -36,7 +37,7 @@ test('blends chart motion and keeps gameplay data authoritative without mutating
   assert.equal(frame.self_ship.pos.x, 5);
   assert.equal(frame.contacts[0].pos.x, 15);
   assert.equal(frame.planets[0].pos.x, 25);
-  assert.deepEqual(frame.mines[0].pos, { x: 35, y: 7 });
+  assert.deepEqual(frame.torpedoes[0].pos, { x: 35, y: 7 });
   assert.equal(frame.debris[0].pos.x, 45);
   assert.deepEqual(frame.walls, walls(5));
   assert.equal(frame.tick, latest.tick);
@@ -44,7 +45,7 @@ test('blends chart motion and keeps gameplay data authoritative without mutating
   assert.equal(frame.self_ship.hp, 73);
   assert.equal(frame.self_ship.vel.x, 210);
   assert.equal(frame.contacts[0].hp, 37);
-  assert.equal(frame.mines[0].armed, true);
+  assert.deepEqual(frame.torpedoes[0].vel, { x: 201, y: 78 });
   assert.equal(frame.debris[0].salvage_progress, 0.4);
   assert.equal(frame.tracers, latest.tracers);
   assert.equal(frame.events, latest.events);
@@ -70,19 +71,19 @@ test('renders latest visibility and order, interpolating only entities present a
   const previous = view(3, 0, {
     contacts: [ship(1, 10), ship(2, 20), ship(3, 30)],
     planets: [planet(11, 10), planet(12, 20, false), planet(13, 30, false)],
-    mines: [at(4, 40)], debris: [at(5, 50)],
+    torpedoes: [at(4, 40)], debris: [at(5, 50)],
   });
   const latest = view(6, 5, {
     contacts: [ship(3, 35), ship(9, 90), ship(2, 24)],
     planets: [planet(11, 15, false), planet(12, 25), planet(13, 35, false), planet(15, 55)],
-    mines: [], debris: [at(6, 60)],
+    torpedoes: [], debris: [at(6, 60)],
   });
   const frame = pair(previous, latest).sample(75);
   assert.deepEqual(frame.contacts.map((c) => [c.id, c.pos.x]), [[3, 32.5], [9, 90], [2, 22]]);
   assert.deepEqual(frame.planets.map((p) => [p.id, p.pos.x, p.currently_visible]), [
     [11, 15, false], [12, 25, true], [13, 32.5, false], [15, 55, true],
   ]);
-  assert.deepEqual(frame.mines, []);
+  assert.deepEqual(frame.torpedoes, []);
   assert.deepEqual(frame.debris.map((d) => [d.id, d.pos.x]), [[6, 60]]);
 });
 
@@ -137,13 +138,13 @@ test('phase changes snap immediately on both pause and resume', () => {
 });
 
 test('snaps large jumps without interrupting ordinary motion of unrelated bodies', () => {
-  const previous = view(3, 0, { contacts: [ship(3, 0)], mines: [at(4, 10)] });
-  const latest = view(6, 800, { contacts: [ship(3, 850, Math.PI)], mines: [at(4, 20)] });
+  const previous = view(3, 0, { contacts: [ship(3, 0)], torpedoes: [at(4, 10)] });
+  const latest = view(6, 800, { contacts: [ship(3, 850, Math.PI)], torpedoes: [at(4, 20)] });
   const frame = pair(previous, latest).sample(75);
   assert.equal(frame.self_ship.pos.x, 800);
   assert.equal(frame.contacts[0].pos.x, 850);
   assert.equal(frame.contacts[0].heading, Math.PI);
-  assert.equal(frame.mines[0].pos.x, 15);
+  assert.equal(frame.torpedoes[0].pos.x, 15);
 });
 
 test('switching ships does not inherit the old ship’s motion', () => {

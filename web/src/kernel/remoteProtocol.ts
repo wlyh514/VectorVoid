@@ -31,7 +31,7 @@ const blueprint = enumCodec<Domain.BlueprintId, Wire.BlueprintId>({
   rail_artillery: Wire.BlueprintId.RAIL_ARTILLERY,
   defense_drones: Wire.BlueprintId.DEFENSE_DRONES,
   swarm_drones: Wire.BlueprintId.SWARM_DRONES,
-  mine_launcher: Wire.BlueprintId.MINE_LAUNCHER,
+  torpedo_launcher: Wire.BlueprintId.TORPEDO_LAUNCHER,
   repair_bay: Wire.BlueprintId.REPAIR_BAY,
   phase_teleporter: Wire.BlueprintId.PHASE_TELEPORTER,
   singularity_generator: Wire.BlueprintId.SINGULARITY_GENERATOR,
@@ -47,7 +47,7 @@ const tech = enumCodec<Domain.TechId, Wire.TechId>({
   composite_hull: Wire.TechId.COMPOSITE_HULL,
   rail_ballistics: Wire.TechId.RAIL_BALLISTICS,
   swarm_guidance: Wire.TechId.SWARM_GUIDANCE,
-  proximity_mines: Wire.TechId.PROXIMITY_MINES,
+  proximity_torpedoes: Wire.TechId.PROXIMITY_TORPEDOES,
   ancient_cipher: Wire.TechId.ANCIENT_CIPHER,
   warp_gate_activation: Wire.TechId.WARP_GATE_ACTIVATION,
   phase_folding: Wire.TechId.PHASE_FOLDING,
@@ -62,7 +62,7 @@ const facilityKind = enumCodec<Domain.FacilityKind, Wire.FacilityKind>({
   research: Wire.FacilityKind.RESEARCH,
   artillery: Wire.FacilityKind.ARTILLERY,
   drones: Wire.FacilityKind.DRONES,
-  mine_launcher: Wire.FacilityKind.MINE_LAUNCHER,
+  torpedo_launcher: Wire.FacilityKind.TORPEDO_LAUNCHER,
   repair: Wire.FacilityKind.REPAIR,
   teleporter: Wire.FacilityKind.TELEPORTER,
   blackhole_generator: Wire.FacilityKind.BLACKHOLE_GENERATOR,
@@ -108,7 +108,7 @@ const deathReason = enumCodec<Domain.DeathReason, Wire.DeathReason>({
 const projectileKind = enumCodec<Domain.ProjectileKind, Wire.ProjectileKind>({
   artillery: Wire.ProjectileKind.ARTILLERY,
   drone_beam: Wire.ProjectileKind.DRONE_BEAM,
-  mine_blast: Wire.ProjectileKind.MINE_BLAST,
+  torpedo_blast: Wire.ProjectileKind.TORPEDO_BLAST,
   teleport_blink: Wire.ProjectileKind.TELEPORT_BLINK,
 });
 const navMode = enumCodec<Domain.NavMode, Wire.NavMode>({
@@ -490,8 +490,11 @@ function applyEntity(e: Domain.NonCivEntityView, u: Wire.NonCivEntityUpdate): Do
   };
 }
 
-function fromMine(m: Wire.MineView): Domain.MineView {
-  return { id: m.id, owner: m.owner, is_friendly: m.isFriendly, pos: fromVec(required(m.pos, 'mine position')), armed: m.armed };
+function fromTorpedo(t: Wire.TorpedoView): Domain.TorpedoView {
+  return {
+    id: t.id, owner: t.owner, is_friendly: t.isFriendly,
+    pos: fromVec(required(t.pos, 'torpedo position')), vel: fromVec(required(t.vel, 'torpedo velocity')),
+  };
 }
 
 function fromTracer(t: Wire.CombatTracer): Domain.CombatTracer {
@@ -569,7 +572,7 @@ export function fromPlayerView(v: Wire.PlayerView): Domain.PlayerView {
     wormholes: v.wormholes.map(fromWormhole),
     contacts: v.contacts.map(fromContact),
     entities: v.entities.map(fromEntity),
-    mines: v.mines.map(fromMine), blackholes: v.blackholes.map(fromBlackhole),
+    torpedoes: v.torpedoes.map(fromTorpedo), blackholes: v.blackholes.map(fromBlackhole),
     tracers: v.tracers.map(fromTracer), debris: v.debris.map(fromDebris),
     special_projects: v.specialProjects.map(fromSpecialProject),
     dust_clouds: v.dustClouds.map(fromDustCloud),
@@ -616,7 +619,7 @@ export function applyViewPatch(v: Domain.PlayerView, p: Wire.ViewPatch): Domain.
     wormholes: applyEntities(v.wormholes, p.wormholes, fromWormhole),
     contacts: applyEntities(v.contacts, p.contacts, fromContact, applyContact),
     entities: applyEntities(v.entities, p.entities, fromEntity, applyEntity),
-    mines: applyEntities(v.mines, p.mines, fromMine),
+    torpedoes: applyEntities(v.torpedoes, p.torpedoes, fromTorpedo),
     blackholes: applyEntities(v.blackholes, p.blackholes, fromBlackhole),
     tracers: applyEntities(v.tracers, p.tracers, fromTracer),
     debris: applyEntities(v.debris, p.debris, fromDebris),
@@ -662,7 +665,7 @@ export function toCommand(c: Domain.Command): MessageInitShape<typeof Wire.Comma
     case 'set_target_entity':
       return { action: { case: 'setTargetEntity', value: c.target_id === null ? {} : { targetId: c.target_id } } };
     case 'set_auto_engage': return { action: { case: 'setAutoEngage', value: { enabled: c.enabled } } };
-    case 'deploy_mine': return { action: { case: 'deployMine', value: { dirX: c.dir_x, dirY: c.dir_y } } };
+    case 'launch_torpedo': return { action: { case: 'launchTorpedo', value: { vx: c.vx, vy: c.vy } } };
     case 'teleport': return { action: { case: 'teleport', value: { x: c.x, y: c.y } } };
     case 'spawn_blackhole': return { action: { case: 'spawnBlackhole', value: { x: c.x, y: c.y } } };
     case 'start_special_project': return { action: { case: 'startSpecialProject', value: { projectId: c.project_id } } };

@@ -124,7 +124,7 @@ message Command {
   message SetTargetShip { optional uint32 target_id = 1; }
   message SetTargetEntity { optional uint32 target_id = 1; }
   message SetAutoEngage { bool enabled = 1; }
-  message DeployMine { double dir_x = 1; double dir_y = 2; }
+  message LaunchTorpedo { double vx = 1; double vy = 2; }
   message StartSpecialProject { uint32 project_id = 1; }
   message SetPaused { bool paused = 1; }
   message SetGameSpeed { double speed = 1; }
@@ -145,7 +145,7 @@ message Command {
     SetResearchProjects set_research_projects = 13;
     SetTargetShip set_target_ship = 14;
     SetAutoEngage set_auto_engage = 15;
-    DeployMine deploy_mine = 16;
+    LaunchTorpedo launch_torpedo = 16;
     SetPaused set_paused = 17;
     SetGameSpeed set_game_speed = 18;
     Vec2 teleport = 19;
@@ -170,7 +170,7 @@ message PlayerView {
   repeated PlanetView planets = 10;
   repeated WarpGateView gates = 11;
   repeated ContactShipView contacts = 12;
-  repeated MineView mines = 13;
+  repeated TorpedoView torpedoes = 13;
   repeated CombatTracer tracers = 14;
   repeated DebrisView debris = 15;
   RoutePreview route_preview = 16;
@@ -198,7 +198,7 @@ message ViewPatch {
   PlanetsPatch planets = 10;
   GatesPatch gates = 11;
   ContactsPatch contacts = 12;
-  MinesPatch mines = 13;
+  TorpedoesPatch torpedoes = 13;
   TracersPatch tracers = 14;
   DebrisPatch debris = 15;
   RoutePreview route_preview = 16;
@@ -244,8 +244,8 @@ message NonCivEntitiesPatch {
   Order order = 3;
   repeated NonCivEntityUpdate updates = 4;
 }
-message MinesPatch {
-  repeated MineView upserts = 1;
+message TorpedoesPatch {
+  repeated TorpedoView upserts = 1;
   repeated uint32 removals = 2;
   Order order = 3;
 }
@@ -635,12 +635,12 @@ message NonCivEntityUpdate {
   AnchorGateValue anchor_gate_id = 13;
 }
 
-message MineView {
+message TorpedoView {
   uint32 id = 1;
   uint32 owner = 2;
   bool is_friendly = 3;
   Vec2 pos = 4;
-  bool armed = 5;
+  Vec2 vel = 5;
 }
 
 message CombatTracer {
@@ -871,7 +871,7 @@ enum BlueprintId {
   BLUEPRINT_ID_RAIL_ARTILLERY = 3;
   BLUEPRINT_ID_DEFENSE_DRONES = 4;
   BLUEPRINT_ID_SWARM_DRONES = 5;
-  BLUEPRINT_ID_MINE_LAUNCHER = 6;
+  BLUEPRINT_ID_TORPEDO_LAUNCHER = 6;
   BLUEPRINT_ID_REPAIR_BAY = 7;
   BLUEPRINT_ID_PHASE_TELEPORTER = 8;
   BLUEPRINT_ID_SINGULARITY_GENERATOR = 9;
@@ -888,7 +888,7 @@ enum TechId {
   TECH_ID_COMPOSITE_HULL = 7;
   TECH_ID_RAIL_BALLISTICS = 8;
   TECH_ID_SWARM_GUIDANCE = 9;
-  TECH_ID_PROXIMITY_MINES = 10;
+  TECH_ID_PROXIMITY_TORPEDOES = 10;
   TECH_ID_ANCIENT_CIPHER = 11;
   TECH_ID_WARP_GATE_ACTIVATION = 12;
   TECH_ID_PHASE_FOLDING = 13;
@@ -904,7 +904,7 @@ enum FacilityKind {
   FACILITY_KIND_RESEARCH = 0;
   FACILITY_KIND_ARTILLERY = 1;
   FACILITY_KIND_DRONES = 2;
-  FACILITY_KIND_MINE_LAUNCHER = 3;
+  FACILITY_KIND_TORPEDO_LAUNCHER = 3;
   FACILITY_KIND_REPAIR = 4;
   FACILITY_KIND_TELEPORTER = 5;
   FACILITY_KIND_BLACKHOLE_GENERATOR = 6;
@@ -958,7 +958,7 @@ enum DeathReason {
 enum ProjectileKind {
   PROJECTILE_KIND_ARTILLERY = 0;
   PROJECTILE_KIND_DRONE_BEAM = 1;
-  PROJECTILE_KIND_MINE_BLAST = 2;
+  PROJECTILE_KIND_TORPEDO_BLAST = 2;
   PROJECTILE_KIND_TELEPORT_BLINK = 3;
 }
 

@@ -337,7 +337,7 @@ export function computeFlowBreakdown(
     research: 0,
     artillery: 0,
     drones: 0,
-    mine_launcher: 0,
+    torpedo_launcher: 0,
     repair: 0,
     teleporter: 0,
     blackhole_generator: 0,
@@ -389,7 +389,7 @@ export function computeFlowBreakdown(
       const weaponWorkers =
         workersByKind.artillery +
         workersByKind.drones +
-        workersByKind.mine_launcher +
+        workersByKind.torpedo_launcher +
         workersByKind.teleporter +
         workersByKind.blackhole_generator;
       const standbyWorkers = Math.max(0, ship.rates.active_population - totalSlotWorkers);

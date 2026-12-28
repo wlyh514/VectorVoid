@@ -128,7 +128,7 @@ async fn main() {
     axum::serve(listener, app).await.unwrap();
 }
 
-const PROTOCOL: &str = "vv.protobuf.v3";
+const PROTOCOL: &str = "vv.protobuf.v4";
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]

@@ -15,7 +15,7 @@ export type FacilityKind =
   | 'research'
   | 'artillery'
   | 'drones'
-  | 'mine_launcher'
+  | 'torpedo_launcher'
   | 'repair'
   | 'teleporter'
   | 'blackhole_generator';
@@ -29,7 +29,7 @@ export type BlueprintId =
   | 'rail_artillery'
   | 'defense_drones'
   | 'swarm_drones'
-  | 'mine_launcher'
+  | 'torpedo_launcher'
   | 'repair_bay'
   | 'phase_teleporter'
   | 'singularity_generator';
@@ -45,7 +45,7 @@ export type TechId =
   | 'composite_hull'
   | 'rail_ballistics'
   | 'swarm_guidance'
-  | 'proximity_mines'
+  | 'proximity_torpedoes'
   | 'ancient_cipher'
   | 'warp_gate_activation'
   | 'phase_folding'
@@ -163,7 +163,7 @@ export interface StaticCatalog {
 export type StarStyle = 'ember' | 'gold' | 'blue' | 'pulsar';
 export type PlanetKind = 'habitable' | 'rocky' | 'ringed';
 export type DeathReason = 'hull_destroyed' | 'star_impact' | 'death_wall';
-export type ProjectileKind = 'artillery' | 'drone_beam' | 'mine_blast' | 'teleport_blink';
+export type ProjectileKind = 'artillery' | 'drone_beam' | 'torpedo_blast' | 'teleport_blink';
 export type NavMode = 'manual' | 'autopilot' | 'orbiting' | 'following';
 
 export interface ModuleItem {
@@ -384,12 +384,12 @@ export interface NonCivEntityView {
   readonly anchor_gate_id: number | null;
 }
 
-export interface MineView {
+export interface TorpedoView {
   readonly id: number;
   readonly owner: number;
   readonly is_friendly: boolean;
   readonly pos: Vec2;
-  readonly armed: boolean;
+  readonly vel: Vec2;
 }
 
 export interface CombatTracer {
@@ -493,7 +493,7 @@ export interface PlayerView {
   readonly wormholes: readonly WormholeView[];
   readonly contacts: readonly ContactShipView[];
   readonly entities: readonly NonCivEntityView[];
-  readonly mines: readonly MineView[];
+  readonly torpedoes: readonly TorpedoView[];
   readonly blackholes: readonly MiniBlackholeView[];
   readonly tracers: readonly CombatTracer[];
   readonly debris: readonly DebrisView[];
@@ -567,7 +567,7 @@ export type Command =
   | { readonly type: 'set_target_ship'; readonly target_id: number | null }
   | { readonly type: 'set_target_entity'; readonly target_id: number | null }
   | { readonly type: 'set_auto_engage'; readonly enabled: boolean }
-  | { readonly type: 'deploy_mine'; readonly dir_x: number; readonly dir_y: number }
+  | { readonly type: 'launch_torpedo'; readonly vx: number; readonly vy: number }
   | { readonly type: 'teleport'; readonly x: number; readonly y: number }
   | { readonly type: 'spawn_blackhole'; readonly x: number; readonly y: number }
   | { readonly type: 'start_special_project'; readonly project_id: number }

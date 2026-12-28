@@ -7,19 +7,19 @@ import { ClientFrameSchema, ServerFrameSchema } from '../src/kernel/wire_pb.ts';
 
 const url = process.argv[2];
 assert.ok(url, 'Expected the WebSocket URL of a disposable server');
-// A client using the previous patch format must never receive state or claim a slot.
-await new Promise((resolve, reject) => {
-  const old = new WebSocket(url);
+// A missing or obsolete protocol must never receive state or claim a slot.
+await Promise.all([[], ['vv.protobuf.v3']].map(protocols => new Promise((resolve, reject) => {
+  const old = new WebSocket(url, protocols);
   const timeout = setTimeout(() => {
     old.close();
     reject(new Error('Legacy connection was not rejected'));
   }, 3000);
   old.onmessage = () => reject(new Error('State delivered without protocol negotiation'));
-  old.onclose = () => {
+  old.onerror = old.onclose = () => {
     clearTimeout(timeout);
     resolve();
   };
-});
+})));
 let drop = null;
 const snapshots = new Map();
 const sockets = [];

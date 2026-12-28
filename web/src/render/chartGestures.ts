@@ -73,6 +73,7 @@ export interface ChartGestureCallbacks {
   readonly hasView: () => boolean;
   readonly isNearOwnShip: (clientX: number, clientY: number) => boolean;
   readonly isFollowingShip: () => boolean;
+  readonly isTargeting?: () => boolean;
   readonly onHover: (clientX: number, clientY: number) => void;
   readonly onHoverLeave: () => void;
   readonly onWaypointClick: (clientX: number, clientY: number) => void;
@@ -82,7 +83,7 @@ export interface ChartGestureCallbacks {
   readonly onPinchZoom: (factor: number, anchorX: number, anchorY: number) => void;
 }
 
-type DragMode = 'none' | 'thrust' | 'pan' | 'pinch';
+type DragMode = 'none' | 'thrust' | 'pan' | 'pinch' | 'aim';
 
 interface Point {
   x: number;
@@ -164,11 +165,18 @@ export class ChartGestureController {
       this.downPos = { x: e.clientX, y: e.clientY };
       this.lastPos = { x: e.clientX, y: e.clientY };
       this.moved = false;
-      this.mode = this.cb.isNearOwnShip(e.clientX, e.clientY) ? 'thrust' : 'pan';
+      if (e.pointerType === 'touch' && this.cb.isTargeting?.()) {
+        // Touch has no hover: preview while aiming and confirm on release.
+        this.mode = 'aim';
+        this.cb.onHover(e.clientX, e.clientY);
+      } else {
+        this.mode = this.cb.isNearOwnShip(e.clientX, e.clientY) ? 'thrust' : 'pan';
+      }
       return true;
     }
 
     // Second (or additional) pointer transitions cleanly into two-finger pinch zoom.
+    if (this.mode === 'aim') this.cb.onHoverLeave();
     this.mode = 'pinch';
     this.primaryPointerId = null;
     this.moved = true;
@@ -231,6 +239,10 @@ export class ChartGestureController {
     }
 
     if (e.pointerId !== this.primaryPointerId) return;
+    if (this.mode === 'aim') {
+      if (this.cb.isTargeting?.()) this.cb.onHover(e.clientX, e.clientY);
+      return;
+    }
 
     const dx = e.clientX - this.lastPos.x;
     const dy = e.clientY - this.lastPos.y;
@@ -278,7 +290,12 @@ export class ChartGestureController {
       return;
     }
 
-    if (
+    if (this.mode === 'aim') {
+      if (!cancelled && this.cb.hasView() && this.cb.isTargeting?.()) {
+        this.cb.onSelectTap(e.clientX, e.clientY);
+      }
+      this.cb.onHoverLeave();
+    } else if (
       !cancelled &&
       !this.moved &&
       this.cb.hasView() &&

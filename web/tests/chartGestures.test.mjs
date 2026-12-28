@@ -69,6 +69,34 @@ test('Shift + right click and a stationary touch hold append once without select
   assert.deepEqual(events, [['append', 10, 20], ['append', 30, 40], ['tap', 30, 40]]);
 });
 
+test('touch aiming previews during drag and confirms only a single, uncancelled release', () => {
+  const events = [];
+  const ctrl = new ChartGestureController({
+    hasView: () => true,
+    isTargeting: () => true,
+    isFollowingShip: () => true,
+    onHover: (x, y) => events.push(['preview', x, y]),
+    onHoverLeave: () => events.push(['clear']),
+    onSelectTap: (x, y) => events.push(['fire', x, y]),
+  });
+  const start = touch(1, 100, 120);
+  const end = touch(1, 170, 180);
+  ctrl.pointerDown(start);
+  ctrl.pointerMove(end);
+  assert.deepEqual(events, [['preview', 100, 120], ['preview', 170, 180]]);
+  ctrl.pointerEnd(end, false);
+  assert.deepEqual(events.slice(2), [['fire', 170, 180], ['clear']]);
+
+  events.length = 0;
+  ctrl.pointerDown(start);
+  ctrl.pointerEnd(end, true);
+  ctrl.pointerDown(start);
+  ctrl.pointerDown(touch(2, 130, 140));
+  ctrl.pointerEnd(start, false);
+  ctrl.pointerEnd(touch(2, 130, 140), false);
+  assert.deepEqual(events, [['preview', 100, 120], ['clear'], ['preview', 100, 120], ['clear']]);
+});
+
 test('two-finger pinch zooms smoothly around midpoint and never triggers accidental taps', () => {
   const events = [];
   let following = false;
