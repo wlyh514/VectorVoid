@@ -16,28 +16,25 @@ A core component of the game. Be flexible when coding this part as more resource
 
 - Fuel: Engine manuvor costs fuel, and staying near a star slowly refuels, just like in the gravity prototype. Additionally, other facilities on ship like research stations and artileries also consume fuel. 
 - Biomass: Consumption ~ on board active population. Depletion deactivates all population on board. Can be extracted when orbiting an inhabitable (a planet type, players can't actually send population there)  planet. 
-- Mineral: For building modules. Can be extracted when orbiting a rock planet. 
+- Mineral: For building modules, firing Artillery, and running Repair Bays. Can be extracted when orbiting a rock planet. 
 - Items: Non fungible resources, like facility modules
 
 ## Facilities
 
-Each ship has a fixed slots for facilities (make it 16 for now). Repurposing slots for different facilities is the major way of controlling resource production and consumption. Code should be ready for future extension 
+Each ship has 6 facility slots. Storage capacity (200 fuel / 200 biomass / 220 mineral), onboard fabrication rate (1.8 work/yr while powered), population cap (60), and population growth (0.28 pop/yr whenever biomass > 1) are constant hull baselines rather than separate facilities.
 
-Each ship starts with two different modules in cargo, drawn from the blueprints unlocked by its starting technologies. The match seed determines the draw.
+Each ship starts with a Research Station and Defense Drones installed, plus two different modules in cargo drawn from the blueprints unlocked by its starting technologies. The match seed determines the draw.
 
-Researching a higher tier replaces lower-tier facilities of that kind in slots, cargo, factory orders and production options. Orders keep their accumulated work and original payment. Equipping timers and enabled states stay unchanged.
+Researching a higher tier replaces lower-tier facilities of that kind in slots, cargo, factory orders and production options. Orders keep their accumulated work and original payment. Equipping timers and operational modes stay unchanged.
 
 Auto-equip is on by default. When a module finishes in the factory queue, it starts equipping in the first empty slot. If all slots are occupied or auto-equip is off, the module goes into cargo. Equipping takes the same time whether started automatically or manually. Changing the setting leaves existing cargo and slots alone.
 
-- Residential District: Increase the population on the ship by people working on such facilities * some factor
 - Research Station: Each lab supports up to seven researchers. Add labs to use a larger crew, or upgrade a lab to increase output per researcher.
-- Repair Bay: Research Gravitic Theory → Core Drills → Composite Hull to unlock. Each enabled, powered bay draws 0.12 fuel per year and restores 0.1 hull HP per worker per year, up to five workers. Repairs stop at maximum HP.
-- Weapon: see the combat section
-- Storage: extends resource storage cap
-- Factory: creates facility modules
+- Repair Bay: Research Gravitic Theory → Core Drills → Composite Hull to unlock. Each enabled, powered bay draws 0.12 fuel per year and restores 0.35 hull HP per worker per year (up to five workers, 1.75 HP/yr), consuming 0.40 mineral per HP repaired. Repairs stop at maximum HP or when minerals run out.
+- Weapon: see the combat section (Artilleries also consume mineral per shot).
 - Empty: Does not hold population, does nothing. 
 
-Ratio of active / non-active population can be adjusted with a slider. All active population are evenly distributed accross non-empty facilities. 
+Active crew limit can be adjusted with a slider. Each installed facility has three states: **Off** (target workers = 0, no fuel upkeep), **Normal** (implicit, shares remaining crew evenly after prioritized facilities are filled), and **Prioritized** (filled first up to workstation capacity). Hibernating, waking, or moving workers between facilities takes time at a fixed rate (2.0 pop/yr). Unneeded crew hibernate automatically. 
 
 ## Tech Tree
 

@@ -8,7 +8,7 @@ export function mineStatus(ship: Ship, catalog: StaticCatalog): 'missing' | 'blo
   for (const [i, slot] of ship.slots.entries()) {
     if (slot.state !== 'active' || slot.module.blueprint !== 'mine_launcher') continue;
     installed = true;
-    if (!slot.enabled || (ship.weapon_cooldowns[i] ?? 0) > 0) continue;
+    if (slot.mode === 'off' || slot.workers < 1.0 || (ship.weapon_cooldowns[i] ?? 0) > 0) continue;
     const weapon = catalog.blueprints.find(bp => bp.id === slot.module.blueprint)?.weapon;
     if (weapon && ship.resources.fuel >= weapon.fuel_per_shot) return 'ready';
   }

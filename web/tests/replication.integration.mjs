@@ -76,7 +76,7 @@ try {
   const pilotSocket = sockets.at(-1);
   assert.equal(shipId, 0);
   assert.equal(kernel.isHost, false);
-  assert.equal(catalog.facility_slots, 16);
+  assert.equal(catalog.facility_slots, 6);
   assert.ok(catalog.blueprints.length > 0);
   const first = await until((v) => v.tick > 0);
   const next = await until((v) => v.tick > first.tick);

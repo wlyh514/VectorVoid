@@ -8,7 +8,7 @@ export type AbilityTargetMode = 'none' | 'teleport' | 'blackhole';
 export interface ActiveAbilityState {
   readonly kind: ActiveAbilityKind;
   readonly hotkey: string;
-  readonly status: 'missing' | 'disabled' | 'cooldown' | 'no_fuel' | 'ready';
+  readonly status: 'missing' | 'disabled' | 'staffing' | 'cooldown' | 'no_fuel' | 'ready';
   readonly range: number;
   readonly fuelCost: number;
   readonly cooldownRemaining: number;
@@ -24,6 +24,7 @@ function inspectFacilityAbility(
 ): ActiveAbilityState {
   let installed = false;
   let anyEnabled = false;
+  let anyStaffed = false;
   let bestCooldown = Infinity;
   let totalCooldown = 1;
   let range = 0;
@@ -44,8 +45,10 @@ function inspectFacilityAbility(
     fuelCost = abFuel;
     totalCooldown = abCd;
 
-    if (!slot.enabled) continue;
+    if (slot.mode === 'off') continue;
     anyEnabled = true;
+    if (slot.workers < 1.0) continue;
+    anyStaffed = true;
     const cd = ship.weapon_cooldowns[i] ?? 0;
     if (cd < bestCooldown) bestCooldown = cd;
     if (cd <= 0.01) {
@@ -72,6 +75,17 @@ function inspectFacilityAbility(
       kind,
       hotkey,
       status: 'disabled',
+      range,
+      fuelCost,
+      cooldownRemaining: 0,
+      cooldownTotal: totalCooldown,
+    };
+  }
+  if (!anyStaffed) {
+    return {
+      kind,
+      hotkey,
+      status: 'staffing',
       range,
       fuelCost,
       cooldownRemaining: 0,

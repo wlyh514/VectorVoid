@@ -6,7 +6,8 @@ use crate::math::Vec2;
 use crate::npc::{NonCivId, NonCivKind};
 use crate::physics::RoutePreview;
 use crate::ship::{
-    DeathReason, EconomyRates, FacilitySlot, ModuleItem, NavMode, RouteStop, ShipId, FACILITY_SLOTS,
+    DeathReason, EconomyRates, FacilityMode, FacilitySlot, ModuleItem, NavMode, RouteStop, ShipId,
+    FACILITY_SLOTS,
 };
 use crate::world::{
     DeathWalls, DustCloud, GalaxyConfig, GateStatus, PlanetKind, ProjectHost, StarStyle,
@@ -151,9 +152,9 @@ pub enum Command {
     UnequipSlot {
         slot_index: usize,
     },
-    ToggleSlot {
+    SetSlotMode {
         slot_index: usize,
-        enabled: bool,
+        mode: FacilityMode,
     },
     SetAutoEquip {
         enabled: bool,

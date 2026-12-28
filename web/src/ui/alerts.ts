@@ -220,13 +220,16 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
     });
   }
 
-  // 7. Idle factory build queue
-  const hasWorkingFactory = s.slots.some((slot) => {
-    if (slot.state !== 'active' || !slot.enabled) return false;
-    const spec = catalog.blueprints.find((b) => b.id === slot.module.blueprint);
-    return spec?.kind === 'factory';
-  });
-  if (activeSpQueue !== 'manufacture' && hasWorkingFactory && s.factory_queue.length === 0) {
+  // 7. Idle ship fabricator when open facility slots & minerals exist
+  const emptySlots = s.slots.filter((slot) => slot.state === 'empty').length;
+  if (
+    activeSpQueue !== 'manufacture' &&
+    emptySlots > 0 &&
+    s.inventory.length === 0 &&
+    s.factory_queue.length === 0 &&
+    s.resources.mineral >= 28 &&
+    s.resources.fuel >= 12
+  ) {
     alerts.push({
       id: 'idle-factory',
       tone: 'warn',
@@ -241,7 +244,6 @@ export function computeAlerts(view: PlayerView, catalog: StaticCatalog): AlertBu
   }
 
   // 8. Unequipped cargo modules ready to install into open facility slots
-  const emptySlots = s.slots.filter((slot) => slot.state === 'empty').length;
   if (s.inventory.length > 0 && emptySlots > 0) {
     alerts.push({
       id: 'cargo-ready',
