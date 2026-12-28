@@ -1,8 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/html-vite';
+import type { AbilityTargetMode, ActiveAbilityKind, ActiveAbilityState } from '../abilities.ts';
 import { DEFAULT_MATCH_CONFIG, DEFAULT_SESSION_SETTINGS } from '../configStorage.ts';
 import { t } from '../i18n/index.ts';
 import type { LobbyState } from '../kernel/lobbyClient.ts';
 import type { ChartSelection } from '../protocol.ts';
+import { renderAbilityControls } from '../ui/abilityBar.ts';
 import { createAlertTray } from '../ui/alerts.ts';
 import { ti } from '../ui/icons.ts';
 import { gameMenuHtml, type MenuState } from '../ui/gameMenu.ts';
@@ -775,6 +777,70 @@ export const SpecialProjectRewardPopups: StoryObj = {
     }
 
     stage.append(controlsBar, frame, log, gallery);
+    return stage;
+  },
+};
+
+export const ActiveAbilityBar: StoryObj = {
+  render: () => {
+    const stage = document.createElement('div');
+    stage.className = 'sb-stage';
+
+    const makeFrame = (
+      id: string,
+      abilities: readonly ActiveAbilityState[],
+      initialMode: AbilityTargetMode,
+    ): HTMLElement => {
+      const frame = document.createElement('div');
+      frame.style.position = 'relative';
+      frame.style.width = '100%';
+      frame.style.height = '260px';
+      frame.style.border = '1px solid var(--line)';
+      frame.style.borderRadius = '4px';
+      frame.style.background = 'radial-gradient(circle at 50% 35%, #0c1b30, #050a12)';
+      frame.style.setProperty('--dock-w', '0px');
+
+      const banner = document.createElement('div');
+      banner.className = 'ability-target-banner';
+      banner.hidden = true;
+
+      const bar = document.createElement('div');
+      bar.className = 'ability-bar';
+      bar.id = id;
+      bar.setAttribute('role', 'toolbar');
+
+      let mode: AbilityTargetMode = initialMode;
+      const sync = () => renderAbilityControls(bar, banner, abilities, mode);
+      bar.addEventListener('click', (event) => {
+        const btn = (event.target as Element | null)?.closest<HTMLButtonElement>('[data-ability]');
+        if (!btn || btn.getAttribute('aria-disabled') === 'true') return;
+        const kind = btn.dataset['ability'] as ActiveAbilityKind | undefined;
+        if (!kind) return;
+        mode = mode === kind ? 'none' : kind;
+        sync();
+      });
+
+      sync();
+      frame.append(banner, bar);
+      return frame;
+    };
+
+    const combatReady: readonly ActiveAbilityState[] = [
+      { kind: 'teleport', hotkey: 'Q', status: 'ready', range: 1350, fuelCost: 14, cooldownRemaining: 0, cooldownTotal: 12, duration: 0 },
+      { kind: 'blackhole', hotkey: 'E', status: 'cooldown', range: 640, fuelCost: 28, cooldownRemaining: 7.4, cooldownTotal: 22, duration: 4 },
+      { kind: 'torpedo', hotkey: 'M', status: 'ready', range: 240, fuelCost: 2, cooldownRemaining: 0, cooldownTotal: 9, duration: 0 },
+    ];
+
+    const blockedStates: readonly ActiveAbilityState[] = [
+      { kind: 'teleport', hotkey: 'Q', status: 'no_fuel', range: 1350, fuelCost: 14, cooldownRemaining: 0, cooldownTotal: 12, duration: 0 },
+      { kind: 'blackhole', hotkey: 'E', status: 'staffing', range: 640, fuelCost: 28, cooldownRemaining: 0, cooldownTotal: 22, duration: 4 },
+      { kind: 'torpedo', hotkey: 'M', status: 'disabled', range: 240, fuelCost: 2, cooldownRemaining: 0, cooldownTotal: 9, duration: 0 },
+    ];
+
+    stage.append(
+      makeFrame('sb-ab-live', combatReady, 'none'),
+      makeFrame('sb-ab-blocked', blockedStates, 'none'),
+    );
     return stage;
   },
 };

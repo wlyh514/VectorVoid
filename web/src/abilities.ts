@@ -17,6 +17,7 @@ export interface ActiveAbilityState {
   readonly fuelCost: number;
   readonly cooldownRemaining: number;
   readonly cooldownTotal: number;
+  readonly duration: number;
 }
 
 export function activeAbility(
@@ -32,6 +33,7 @@ export function activeAbility(
   let totalCooldown = 1;
   let range = 0;
   let fuelCost = 0;
+  let duration = 0;
   let hasReadyFuel = false;
   let hasReadySlot = false;
 
@@ -44,9 +46,11 @@ export function activeAbility(
     const abRange = spec.ability?.range ?? spec.weapon?.range ?? 0;
     const abFuel = spec.ability?.fuel_cost ?? spec.weapon?.fuel_per_shot ?? 0;
     const abCd = spec.ability?.cooldown ?? spec.weapon?.cooldown ?? 1;
+    const abDur = spec.ability?.duration ?? 0;
     range = Math.max(range, abRange);
     fuelCost = abFuel;
     totalCooldown = abCd;
+    duration = Math.max(duration, abDur);
 
     if (slot.mode === 'off') continue;
     anyEnabled = true;
@@ -71,6 +75,7 @@ export function activeAbility(
       fuelCost,
       cooldownRemaining: 0,
       cooldownTotal: totalCooldown,
+      duration,
     };
   }
   if (!anyEnabled) {
@@ -82,6 +87,7 @@ export function activeAbility(
       fuelCost,
       cooldownRemaining: 0,
       cooldownTotal: totalCooldown,
+      duration,
     };
   }
   if (!anyStaffed) {
@@ -93,6 +99,7 @@ export function activeAbility(
       fuelCost,
       cooldownRemaining: 0,
       cooldownTotal: totalCooldown,
+      duration,
     };
   }
   if (hasReadySlot) {
@@ -104,6 +111,7 @@ export function activeAbility(
       fuelCost,
       cooldownRemaining: 0,
       cooldownTotal: totalCooldown,
+      duration,
     };
   }
   return {
@@ -114,6 +122,7 @@ export function activeAbility(
     fuelCost,
     cooldownRemaining: Number.isFinite(bestCooldown) ? bestCooldown : totalCooldown,
     cooldownTotal: totalCooldown,
+    duration,
   };
 }
 
