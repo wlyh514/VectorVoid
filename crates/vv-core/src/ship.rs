@@ -12,7 +12,9 @@ pub const BASE_MINERAL_CAP: f64 = 220.0;
 pub const BASE_POP_CAP: f64 = 60.0;
 pub const BASE_POP_GROWTH_RATE: f64 = 0.28;
 pub const BASE_FACTORY_WORK_RATE: f64 = 1.8;
-/// Fixed rate (in pop/yr) at which crew enter/leave hibernation or move between facilities.
+/// Rate (in pop/yr) at which hibernating crew wake/activate (much slower than job moves/hibernation).
+pub const CREW_ACTIVATE_RATE: f64 = 1.0;
+/// Rate (in pop/yr) at which active crew move between jobs/standby or enter hibernation.
 pub const CREW_TRANSFER_RATE: f64 = 2.0;
 pub const BASE_MAX_HP: f64 = 180.0;
 pub const BASE_SENSOR_RANGE: f64 = 1250.0;
@@ -321,12 +323,38 @@ impl ShipEconomy {
         self.resources.fuel = self.resources.fuel.min(caps.fuel);
         self.resources.biomass = self.resources.biomass.min(caps.biomass);
         self.resources.mineral = self.resources.mineral.min(caps.mineral);
+        let prev_pop = self.population;
         self.population = self.population.min(pop_cap);
+        self.rescale_active_ratio_for_pop_change(prev_pop);
+    }
+
+    /// Preserve the desired active crew headcount when total population changes so the ratio
+    /// slider knob moves along the `0..population` track instead of silently waking extra crew.
+    pub fn rescale_active_ratio_for_pop_change(&mut self, prev_pop: f64) {
+        if (self.population - prev_pop).abs() <= 1e-12 {
+            return;
+        }
+        if self.population <= 1e-12 {
+            self.active_ratio = 0.0;
+        } else if prev_pop > 1e-12 {
+            let target_count = prev_pop * self.active_ratio;
+            self.active_ratio = (target_count / self.population).clamp(0.0, 1.0);
+        }
+        self.recompute_worker_targets();
+    }
+
+    /// Add `delta` population (clamped to `0..=max_population`), updating `active_ratio` so
+    /// target active crew stays constant and returning the actual population delta applied.
+    pub fn add_population(&mut self, delta: f64) -> f64 {
+        let prev = self.population;
+        self.population = (self.population + delta).clamp(0.0, self.max_population);
+        self.rescale_active_ratio_for_pop_change(prev);
+        self.population - prev
     }
 
     /// Recompute each active slot's target workers according to `Off` / `Prioritized` / `Normal`
     /// rules and the active crew budget (`population * active_ratio`).
-    /// Returns the target bridge standby crew (at most 1.0 when all facilities are off and slider > 0).
+    /// Returns the target unassigned active crew (any active crew beyond open workstation demand).
     pub fn recompute_worker_targets(&mut self) -> f64 {
         let budget = if self.biomass_depleted || self.active_ratio <= 0.0 {
             0.0
@@ -338,7 +366,6 @@ impl ShipEconomy {
         let mut prio_mask = [false; FACILITY_SLOTS];
         let mut norm_mask = [false; FACILITY_SLOTS];
         let mut targets = [0.0f64; FACILITY_SLOTS];
-        let mut has_working = false;
 
         for (s, slot) in self.slots.iter().enumerate() {
             if let FacilitySlot::Active { module, mode, .. } = *slot {
@@ -348,11 +375,9 @@ impl ShipEconomy {
                     FacilityMode::Off => {}
                     FacilityMode::Prioritized => {
                         prio_mask[s] = true;
-                        has_working = true;
                     }
                     FacilityMode::Normal => {
                         norm_mask[s] = true;
-                        has_working = true;
                     }
                 }
             }
@@ -373,11 +398,7 @@ impl ShipEconomy {
             }
         }
 
-        let target_standby = if !has_working && budget > 0.0 {
-            budget.min(1.0)
-        } else {
-            0.0
-        };
+        let target_standby = (budget - target_sum).max(0.0);
         self.rates.target_active_population = target_sum + target_standby;
         self.refresh_active_crew_rates();
         target_standby
@@ -400,9 +421,11 @@ impl ShipEconomy {
         self.refresh_active_crew_rates();
     }
 
-    /// Advance crew hibernation and inter-facility reassignment at fixed `CREW_TRANSFER_RATE` pop/yr.
+    /// Advance crew activation (slow: `CREW_ACTIVATE_RATE`), inter-job/standby reassignment and
+    /// hibernation (fast: `CREW_TRANSFER_RATE`).
     pub fn step_crew_transfer(&mut self, dt: f64) {
         let target_standby = self.recompute_worker_targets();
+        let target_active = self.rates.target_active_population;
 
         if self.biomass_depleted {
             for slot in &mut self.slots {
@@ -418,10 +441,13 @@ impl ShipEconomy {
             return;
         }
 
-        let max_step = CREW_TRANSFER_RATE * dt;
+        let fast_step = CREW_TRANSFER_RATE * dt;
+        let wake_step = CREW_ACTIVATE_RATE * dt;
 
-        // 1. Departures: off slots + excess standby first, then Normal excess, then Prioritized excess.
-        let mut dep_rem = max_step;
+        // 1. Departures from overstaffed active pools at `CREW_TRANSFER_RATE`:
+        // Off slots + excess standby first, then Normal excess, then Prioritized excess.
+        let mut dep_rem = fast_step;
+        let mut departed = 0.0;
         // Tier 0: Off slots and standby excess.
         {
             let mut tier_excess = (self.standby_crew - target_standby).max(0.0);
@@ -439,8 +465,10 @@ impl ShipEconomy {
             if tier_excess > 1e-12 && dep_rem > 1e-12 {
                 let take = dep_rem.min(tier_excess);
                 let frac = take / tier_excess;
-                let st_ex = (self.standby_crew - target_standby).max(0.0);
-                self.standby_crew = (self.standby_crew - st_ex * frac).max(target_standby);
+                let st_before = self.standby_crew;
+                let st_ex = (st_before - target_standby).max(0.0);
+                self.standby_crew = (st_before - st_ex * frac).max(target_standby);
+                departed += st_before - self.standby_crew;
                 for slot in &mut self.slots {
                     if let FacilitySlot::Active {
                         mode: FacilityMode::Off,
@@ -449,8 +477,10 @@ impl ShipEconomy {
                         ..
                     } = slot
                     {
-                        let ex = (*workers - *target_workers).max(0.0);
-                        *workers = (*workers - ex * frac).max(*target_workers);
+                        let before = *workers;
+                        let ex = (before - *target_workers).max(0.0);
+                        *workers = (before - ex * frac).max(*target_workers);
+                        departed += before - *workers;
                     }
                 }
                 dep_rem = (dep_rem - take).max(0.0);
@@ -487,8 +517,10 @@ impl ShipEconomy {
                     } = slot
                     {
                         if *mode == tier_mode {
-                            let ex = (*workers - *target_workers).max(0.0);
-                            *workers = (*workers - ex * frac).max(*target_workers);
+                            let before = *workers;
+                            let ex = (before - *target_workers).max(0.0);
+                            *workers = (before - ex * frac).max(*target_workers);
+                            departed += before - *workers;
                         }
                     }
                 }
@@ -496,13 +528,30 @@ impl ShipEconomy {
             }
         }
 
-        // 2. Arrivals: Prioritized deficits first, then Normal deficits, then standby crew.
-        let mut current_total = self.standby_crew;
+        // 2. Arrivals: already-awake departed crew move into deficits at fast `CREW_TRANSFER_RATE`,
+        // leftover departed crew hibernate, and additional hibernating crew wake slowly at `CREW_ACTIVATE_RATE`.
+        let mut active_after_dep = self.standby_crew;
+        let mut total_deficit = (target_standby - self.standby_crew).max(0.0);
         for slot in &self.slots {
-            current_total += slot.workers();
+            active_after_dep += slot.workers();
+            if let FacilitySlot::Active {
+                workers,
+                target_workers,
+                ..
+            } = *slot
+            {
+                total_deficit += (target_workers - workers).max(0.0);
+            }
         }
-        let headroom = (self.population - current_total).max(0.0);
-        let mut arr_rem = max_step.min(headroom);
+        let max_keep = (self.population - active_after_dep).max(0.0);
+        let reassigned = departed.min(total_deficit).min(max_keep);
+        let active_after_reassign = active_after_dep + reassigned;
+        let wake_need = (target_active - active_after_reassign)
+            .max(0.0)
+            .min((total_deficit - reassigned).max(0.0));
+        let headroom = (self.population - active_after_reassign).max(0.0);
+        let woken = wake_need.min(wake_step).min(headroom);
+        let mut arr_rem = reassigned + woken;
 
         for tier_mode in [FacilityMode::Prioritized, FacilityMode::Normal] {
             if arr_rem <= 1e-12 {

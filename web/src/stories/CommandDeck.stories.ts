@@ -60,7 +60,7 @@ function recomputeMockTargets(
   const nextSlots = slots.map((sl, i) =>
     sl.state === 'active' ? { ...sl, target_workers: targets[i]! } : sl,
   );
-  const targetActive = targets.reduce((a, b) => a + b, 0);
+  const targetActive = Math.max(0, budget);
   return { slots: nextSlots, targetActive };
 }
 

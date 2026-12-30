@@ -34,7 +34,7 @@ Auto-equip is on by default. When a module finishes in the factory queue, it sta
 - Weapon: see the combat section (Artilleries also consume mineral per shot).
 - Empty: Does not hold population, does nothing. 
 
-Active crew limit can be adjusted with a slider. Each installed facility has three states: **Off** (target workers = 0, no fuel upkeep), **Normal** (implicit, shares remaining crew evenly after prioritized facilities are filled), and **Prioritized** (filled first up to workstation capacity). Hibernating, waking, or moving workers between facilities takes time at a fixed rate (2.0 pop/yr). Unneeded crew hibernate automatically. 
+Active crew limit can be adjusted with a slider; as total population changes, the slider knob shifts along the `0..population` track to keep the chosen active crew headcount constant. Active crew beyond open facility workstations remain awake on standby without a job (consuming biomass and ready to staff facilities quickly). Each installed facility has three states: **Off** (target workers = 0, no fuel upkeep), **Normal** (implicit, shares remaining crew evenly after prioritized facilities are filled), and **Prioritized** (filled first up to workstation capacity). Waking crew from hibernation is slow (1.0 pop/yr), while moving active crew between jobs/standby or entering hibernation is fast (2.0 pop/yr). 
 
 ## Tech Tree
 

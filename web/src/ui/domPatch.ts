@@ -22,7 +22,8 @@ function getKey(node: Node | undefined | null): string | null {
   return node instanceof Element ? node.getAttribute('data-key') : null;
 }
 
-function syncElementAttributes(cur: Element, next: Element): void {
+function syncElementAttributes(cur: Element, next: Element): boolean {
+  let skippedLiveSync = false;
   // Remove attributes that no longer exist on next
   for (let i = cur.attributes.length - 1; i >= 0; i -= 1) {
     const attr = cur.attributes[i];
@@ -47,31 +48,44 @@ function syncElementAttributes(cur: Element, next: Element): void {
         cur.checked = nextChecked;
       }
     } else if (cur.type === 'range') {
+      const nextVal = next.getAttribute('value') ?? '';
       if (!cur.matches(':active')) {
-        const nextVal = next.getAttribute('value') ?? '';
         if (cur.value !== nextVal) {
           cur.value = nextVal;
         }
+      } else if (cur.value !== nextVal) {
+        skippedLiveSync = true;
       }
-    } else if (document.activeElement !== cur) {
+    } else {
       const nextVal = next.getAttribute('value') ?? '';
-      if (cur.value !== nextVal) {
-        cur.value = nextVal;
+      if (document.activeElement !== cur) {
+        if (cur.value !== nextVal) {
+          cur.value = nextVal;
+        }
+      } else if (cur.value !== nextVal) {
+        skippedLiveSync = true;
       }
     }
   } else if (cur instanceof HTMLTextAreaElement && next instanceof HTMLTextAreaElement) {
-    if (document.activeElement !== cur && cur.value !== next.value) {
-      cur.value = next.value;
+    if (document.activeElement !== cur) {
+      if (cur.value !== next.value) {
+        cur.value = next.value;
+      }
+    } else if (cur.value !== next.value) {
+      skippedLiveSync = true;
     }
   }
+  return skippedLiveSync;
 }
 
-function morphElement(cur: Element, next: Element): void {
-  syncElementAttributes(cur, next);
-  morphChildren(cur, next);
+function morphElement(cur: Element, next: Element): boolean {
+  const attrSkipped = syncElementAttributes(cur, next);
+  const childSkipped = morphChildren(cur, next);
+  return attrSkipped || childSkipped;
 }
 
-function morphChildren(currentParent: Node, targetParent: Node): void {
+function morphChildren(currentParent: Node, targetParent: Node): boolean {
+  let skippedLiveSync = false;
   const targetNodes = Array.from(targetParent.childNodes);
 
   // Collect keys needed by the target children
@@ -117,7 +131,7 @@ function morphChildren(currentParent: Node, targetParent: Node): void {
         if (match !== curAtI) {
           currentParent.insertBefore(match, curAtI);
         }
-        morphElement(match, targetNode);
+        if (morphElement(match, targetNode)) skippedLiveSync = true;
       } else {
         currentParent.insertBefore(targetNode, currentParent.childNodes[i] ?? null);
       }
@@ -136,7 +150,7 @@ function morphChildren(currentParent: Node, targetParent: Node): void {
       if (cur instanceof Element && targetNode instanceof Element) {
         const curKey = cur.getAttribute('data-key');
         if (cur.tagName === targetNode.tagName && (curKey === null || !targetKeys.has(curKey))) {
-          morphElement(cur, targetNode);
+          if (morphElement(cur, targetNode)) skippedLiveSync = true;
           continue;
         }
       }
@@ -148,6 +162,7 @@ function morphChildren(currentParent: Node, targetParent: Node): void {
   while (currentParent.childNodes.length > targetNodes.length) {
     currentParent.lastChild?.remove();
   }
+  return skippedLiveSync;
 }
 
 /**
@@ -159,7 +174,11 @@ export function patchHtml(container: HTMLElement, html: string): boolean {
     return false;
   }
   const fragment = parseHtml(html);
-  morphChildren(container, fragment);
-  lastRenderedHtml.set(container, html);
+  const skippedLiveSync = morphChildren(container, fragment);
+  if (skippedLiveSync) {
+    lastRenderedHtml.delete(container);
+  } else {
+    lastRenderedHtml.set(container, html);
+  }
   return true;
 }

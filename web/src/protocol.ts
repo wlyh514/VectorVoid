@@ -154,6 +154,7 @@ export interface StaticCatalog {
   readonly gate_extract_radius: number;
   readonly base_factory_work_rate: number;
   readonly base_pop_growth_rate: number;
+  readonly crew_activate_rate: number;
   readonly crew_transfer_rate: number;
   readonly blueprints: readonly BlueprintSpec[];
   readonly techs: readonly TechSpec[];

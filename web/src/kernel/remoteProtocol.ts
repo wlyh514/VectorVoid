@@ -217,7 +217,7 @@ export function fromCatalog(c: Wire.StaticCatalog): Domain.StaticCatalog {
     map_half_size: c.mapHalfSize, facility_slots: c.facilitySlots, gate_activate_time: c.gateActivateTime,
     gate_dock_radius: c.gateDockRadius, gate_extract_radius: c.gateExtractRadius,
     base_factory_work_rate: c.baseFactoryWorkRate, base_pop_growth_rate: c.basePopGrowthRate,
-    crew_transfer_rate: c.crewTransferRate,
+    crew_activate_rate: c.crewActivateRate, crew_transfer_rate: c.crewTransferRate,
     blueprints: c.blueprints.map(fromBlueprint), techs: c.techs.map(fromTech),
     special_projects: c.specialProjects.map(fromSpecialProjectSpec),
   };

@@ -145,16 +145,9 @@ export function computeResourceProjection(
       ? flows.biomass_out_crew / ship.rates.active_population
       : 0.042;
   const basePopGrowth = catalog?.base_pop_growth_rate ?? (ship.rates.pop_growth > 0 ? ship.rates.pop_growth : 0.28);
+  const crewActivateRate = catalog?.crew_activate_rate ?? 1.0;
   const crewTransferRate = catalog?.crew_transfer_rate ?? 2.0;
-
-  // Total workstation cap of currently open (non-Off) facilities bounds awake demand.
-  let openWorkstations = 0;
-  for (const slot of ship.slots) {
-    if (slot.state === 'active' && slot.mode !== 'off') {
-      const spec = catalog ? findBlueprint(catalog, slot.module.blueprint) : undefined;
-      openWorkstations += spec?.workstations ?? Math.max(slot.target_workers, slot.workers);
-    }
-  }
+  const fixedTargetActive = ship.population * ship.active_ratio;
 
   const minIn = flows.mineral_in_rocky + flows.mineral_in_ringed + flows.mineral_in_debris;
   const minOut = flows.mineral_out_repair + flows.mineral_out_weapons;
@@ -186,18 +179,13 @@ export function computeResourceProjection(
       fuelFullAt = tCur;
     }
 
-    const desiredBudget = biomass > 0.01 ? pop * ship.active_ratio : 0;
-    const targetActive =
-      desiredBudget <= 0
-        ? 0
-        : openWorkstations > 0
-          ? Math.min(desiredBudget, openWorkstations)
-          : Math.min(desiredBudget, 1);
+    const targetActive = biomass > 0.01 ? Math.min(fixedTargetActive, pop) : 0;
     if (biomass <= 0.01) {
       activePop = 0;
     } else {
       const diff = targetActive - activePop;
-      const step = Math.min(Math.abs(diff), crewTransferRate * dt);
+      const rate = diff > 0 ? crewActivateRate : crewTransferRate;
+      const step = Math.min(Math.abs(diff), rate * dt);
       activePop += Math.sign(diff) * step;
     }
 
