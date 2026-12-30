@@ -1057,6 +1057,7 @@ export function renderDrawerPanel(
     const usedSlots = ship.slots.filter((s) => s.state !== 'empty').length;
     const freeSlots = Math.max(0, ship.slots.length - usedSlots);
     const popPct = Math.round(ship.active_ratio * 100);
+    const activateRate = catalog.crew_activate_rate || 1.0;
     const transferRate = catalog.crew_transfer_rate || 2.0;
     const factory = buildFactoryMarkup(view, catalog, bpFilter);
 
@@ -1261,11 +1262,13 @@ export function renderDrawerPanel(
     const isMatched = totalPop > 0.01 && Math.abs(ship.active_ratio - matchRatio) < 0.012;
     const canMatch = totalPop > 0.01 && (ship.resources.biomass > 0.5 || matchRatio === 0);
     const sliderVal = Math.round(ship.active_ratio * 1000);
+    const waking = ship.rates.target_active_population > ship.rates.active_population + 0.08;
+    const activeShiftRate = waking ? activateRate : transferRate;
     const awakeText = crewShifting
       ? t('ship.crew_awake_shifting', {
           awake: awakePop.toFixed(1),
           target: ship.rates.target_active_population.toFixed(1),
-          rate: transferRate.toFixed(1),
+          rate: activeShiftRate.toFixed(1),
         })
       : t('ship.crew_awake', { awake: awakePop.toFixed(1) });
 
@@ -2344,6 +2347,11 @@ export function bindPanelActions(
       cb.send({ type: 'set_auto_equip', enabled: input.checked });
     } else if (input.dataset['toggle'] === 'auto-engage') {
       cb.send({ type: 'set_auto_engage', enabled: input.checked });
+    } else if (input.dataset['range'] === 'pop-ratio') {
+      const view = getView();
+      if (view && view.self_ship.resources.biomass <= 0.5 && Number(input.value) > 0) {
+        input.value = String(Math.round(view.self_ship.active_ratio * 1000));
+      }
     }
   });
 }

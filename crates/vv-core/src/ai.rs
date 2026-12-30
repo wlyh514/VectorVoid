@@ -1410,8 +1410,9 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
     let plan = choose_plan(ctx, &contacts, cruise, combat_power);
 
     // 2. Active crew ratio management.
-    // Unneeded crew automatically hibernate, and moving/hibernating takes time at CREW_TRANSFER_RATE,
-    // so budget crew slightly conservatively when away from a habitable planet.
+    // Waking from cryo is slow (CREW_ACTIVATE_RATE) while moving between jobs or hibernating is
+    // fast (CREW_TRANSFER_RATE), and unassigned active crew stay awake on standby. Keep up to
+    // installed workstation capacity awake when biomass supports it, without waking useless excess.
     let can_activate = tech.has(TechId::WarpGateActivation);
     let harvest = econ.rates.flows.biomass_in_planet;
     let burn_budget = if harvest > 0.0 {
@@ -1420,7 +1421,18 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
         (econ.resources.biomass - 1.5).max(0.0) / (48.0 + GATE_ACTIVATE_TIME)
     };
     let sustainable = burn_budget / (BIOMASS_PER_ACTIVE_POP_SEC * tech.bio_efficiency_mult());
-    let desired_crew = sustainable.clamp(1.5, econ.population);
+    let installed_workstations: f64 = econ
+        .slots
+        .iter()
+        .map(|s| match *s {
+            FacilitySlot::Active { module, .. } | FacilitySlot::Equipping { module, .. } => {
+                f64::from(module.blueprint.spec().workstations)
+            }
+            FacilitySlot::Empty => 0.0,
+        })
+        .sum();
+    let max_useful_crew = installed_workstations.max(1.5).min(econ.population);
+    let desired_crew = sustainable.clamp(1.5, max_useful_crew);
     let crew = econ.active_ratio * econ.population;
     if econ.resources.biomass > 0.5 && ((crew - desired_crew).abs() > 0.5 || crew < 1.0) {
         out.push(Command::SetActivePopRatio {

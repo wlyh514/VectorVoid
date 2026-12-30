@@ -769,6 +769,7 @@ message StaticCatalog {
   double base_factory_work_rate = 9;
   double base_pop_growth_rate = 10;
   double crew_transfer_rate = 11;
+  double crew_activate_rate = 12;
 }
 
 message BlueprintSpec {

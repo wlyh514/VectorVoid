@@ -655,6 +655,7 @@ impl From<StaticCatalog> for wire::StaticCatalog {
             gate_extract_radius: v.gate_extract_radius,
             base_factory_work_rate: v.base_factory_work_rate,
             base_pop_growth_rate: v.base_pop_growth_rate,
+            crew_activate_rate: v.crew_activate_rate,
             crew_transfer_rate: v.crew_transfer_rate,
             blueprints: v.blueprints.iter().copied().map(Into::into).collect(),
             techs: v.techs.iter().copied().map(Into::into).collect(),

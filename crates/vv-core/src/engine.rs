@@ -27,8 +27,8 @@ use crate::ship::{
     NavMode, OrbitFollowLock, RouteStop, ShipCombat, ShipEconomy, ShipHull, ShipId, ShipIntel,
     ShipMeta, ShipNav, ShipPhysics, ShipTech, BASE_BIOMASS_CAP, BASE_FACTORY_WORK_RATE,
     BASE_FUEL_CAP, BASE_MAX_HP, BASE_MINERAL_CAP, BASE_POP_CAP, BASE_POP_GROWTH_RATE,
-    BASE_SENSOR_RANGE, CREW_TRANSFER_RATE, FACILITY_SLOTS, LV2_SENSOR_MULTIPLIER, MAX_CRUISE_SPEED,
-    MIN_CRUISE_SPEED,
+    BASE_SENSOR_RANGE, CREW_ACTIVATE_RATE, CREW_TRANSFER_RATE, FACILITY_SLOTS,
+    LV2_SENSOR_MULTIPLIER, MAX_CRUISE_SPEED, MIN_CRUISE_SPEED,
 };
 use crate::world::{
     Galaxy, GateStatus, PlanetKind, ProjectHost, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS,
@@ -138,6 +138,7 @@ impl GameWorld {
             gate_extract_radius: GATE_EXTRACT_RADIUS,
             base_factory_work_rate: BASE_FACTORY_WORK_RATE,
             base_pop_growth_rate: BASE_POP_GROWTH_RATE,
+            crew_activate_rate: CREW_ACTIVATE_RATE,
             crew_transfer_rate: CREW_TRANSFER_RATE,
             blueprints: &BLUEPRINTS,
             techs: &TECHS,
@@ -299,7 +300,7 @@ impl GameWorld {
             caps: ResourcePool::new(BASE_FUEL_CAP, BASE_BIOMASS_CAP, BASE_MINERAL_CAP),
             population: 24.0,
             max_population: BASE_POP_CAP,
-            active_ratio: 0.85,
+            active_ratio: 0.5,
             standby_crew: 0.0,
             biomass_depleted: false,
             slots,
@@ -519,11 +520,27 @@ impl GameWorld {
                 if let Some(inv_pos) = econ.inventory.iter().position(|m| m.item_id == item_id) {
                     let item = econ.inventory.remove(inv_pos);
                     // Return previously equipped/equipping module to inventory if occupied.
+                    // Any active workers on the replaced slot step onto standby instead of vanishing into cryo.
                     match econ.slots[slot_index] {
                         FacilitySlot::Empty => {}
-                        FacilitySlot::Equipping { module, .. }
-                        | FacilitySlot::Active { module, .. } => {
+                        FacilitySlot::Equipping { module, .. } => {
                             econ.inventory.push(module);
+                        }
+                        FacilitySlot::Active {
+                            module, workers, ..
+                        } => {
+                            econ.inventory.push(module);
+                            if workers > 0.0 {
+                                let other_workers: f64 = econ
+                                    .slots
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|&(i, _)| i != slot_index)
+                                    .map(|(_, s)| s.workers())
+                                    .sum();
+                                econ.standby_crew = (econ.standby_crew + workers)
+                                    .min((econ.population - other_workers).max(0.0));
+                            }
                         }
                     }
                     econ.slots[slot_index] = FacilitySlot::equipping(item);
@@ -538,9 +555,27 @@ impl GameWorld {
                 let econ = &mut self.economies[idx];
                 match econ.slots[slot_index] {
                     FacilitySlot::Empty => {}
-                    FacilitySlot::Equipping { module, .. }
-                    | FacilitySlot::Active { module, .. } => {
+                    FacilitySlot::Equipping { module, .. } => {
                         econ.inventory.push(module);
+                        econ.slots[slot_index] = FacilitySlot::Empty;
+                        econ.recompute_caps();
+                        econ.recompute_worker_targets();
+                    }
+                    FacilitySlot::Active {
+                        module, workers, ..
+                    } => {
+                        econ.inventory.push(module);
+                        if workers > 0.0 {
+                            let other_workers: f64 = econ
+                                .slots
+                                .iter()
+                                .enumerate()
+                                .filter(|&(i, _)| i != slot_index)
+                                .map(|(_, s)| s.workers())
+                                .sum();
+                            econ.standby_crew = (econ.standby_crew + workers)
+                                .min((econ.population - other_workers).max(0.0));
+                        }
                         econ.slots[slot_index] = FacilitySlot::Empty;
                         econ.recompute_caps();
                         econ.recompute_worker_targets();
@@ -1295,10 +1330,8 @@ impl GameWorld {
 
             // Constant population growth whenever biomass reserves exist.
             if econ.resources.biomass > 1.0 && econ.population < econ.max_population {
-                let prev = econ.population;
-                econ.population =
-                    (econ.population + BASE_POP_GROWTH_RATE * dt).min(econ.max_population);
-                econ.rates.pop_growth = (econ.population - prev) / dt;
+                let gained = econ.add_population(BASE_POP_GROWTH_RATE * dt);
+                econ.rates.pop_growth = gained / dt;
             } else {
                 econ.rates.pop_growth = 0.0;
             }
@@ -1563,7 +1596,7 @@ impl GameWorld {
                 econ.resources
                     .add_clamped(ResourceKind::Mineral, mineral, caps.mineral);
                 if pop > 0.0 {
-                    econ.population = (econ.population + pop).min(econ.max_population);
+                    econ.add_population(pop);
                 }
                 reward
             }
@@ -3265,6 +3298,163 @@ mod tests {
             w.step_economy_and_research(SIM_DT);
         }
         assert!(w.economies[0].slots[2].workers() < 1e-6);
+    }
+
+    #[test]
+    fn active_pop_can_stay_awake_without_a_job_and_staff_facilities_fast() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.galaxy.planets.clear();
+        w.economies[0].slots = [FacilitySlot::Empty; FACILITY_SLOTS];
+        // Slot 0: ResearchLab (cap 7, Normal), Slot 1: LightArtillery (cap 6, Off).
+        w.economies[0].slots[0] =
+            FacilitySlot::active(w.alloc_item(BlueprintId::ResearchLab), FacilityMode::Normal);
+        w.economies[0].slots[1] =
+            FacilitySlot::active(w.alloc_item(BlueprintId::LightArtillery), FacilityMode::Off);
+        w.economies[0].population = 24.0;
+        w.economies[0].active_ratio = 0.75; // 18.0 desired active pop vs 7 open jobs -> 11.0 unassigned active!
+        w.economies[0].resources.biomass = 100.0;
+        w.economies[0].snap_workers_to_targets();
+
+        assert!((w.economies[0].slots[0].workers() - 7.0).abs() < 1e-6);
+        assert!((w.economies[0].standby_crew - 11.0).abs() < 1e-6);
+        assert!((w.economies[0].rates.active_population - 18.0).abs() < 1e-6);
+        assert!((w.economies[0].rates.target_active_population - 18.0).abs() < 1e-6);
+
+        // Turn off ResearchLab too -> all 18 stay active without a job instead of hibernating.
+        w.apply_command(
+            0,
+            Command::SetSlotMode {
+                slot_index: 0,
+                mode: FacilityMode::Off,
+            },
+        );
+        for _ in 0..240 {
+            w.step_economy_and_research(SIM_DT);
+        }
+        assert!(w.economies[0].slots[0].workers() < 1e-6);
+        assert!((w.economies[0].standby_crew - 18.0).abs() < 1e-4);
+        assert!((w.economies[0].rates.active_population - 18.0).abs() < 1e-4);
+
+        // Turn Artillery on (Prioritized): already-awake standby crew moves in at fast CREW_TRANSFER_RATE (2.0/yr).
+        w.apply_command(
+            0,
+            Command::SetSlotMode {
+                slot_index: 1,
+                mode: FacilityMode::Prioritized,
+            },
+        );
+        for _ in 0..60 {
+            w.step_economy_and_research(SIM_DT);
+        }
+        assert!(
+            (w.economies[0].slots[1].workers() - CREW_TRANSFER_RATE).abs() < 0.05,
+            "expected fast transfer from standby ({CREW_TRANSFER_RATE}/yr), got {}",
+            w.economies[0].slots[1].workers()
+        );
+        assert!((w.economies[0].rates.active_population - 18.0).abs() < 1e-4);
+
+        // Unequipping a staffed slot releases its workers onto standby rather than cryo.
+        w.apply_command(0, Command::UnequipSlot { slot_index: 1 });
+        assert!((w.economies[0].standby_crew - 18.0).abs() < 1e-4);
+        assert!((w.economies[0].rates.active_population - 18.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn active_ratio_rescales_as_total_population_changes() {
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.galaxy.planets.clear();
+        w.economies[0].population = 24.0;
+        w.economies[0].active_ratio = 0.5; // 12.0 active crew target
+        w.economies[0].resources.biomass = 100.0;
+        w.economies[0].snap_workers_to_targets();
+
+        // Step 10 years of passive pop growth (0.28/yr -> +2.8 pop).
+        for _ in 0..(10 * 60) {
+            w.step_economy_and_research(SIM_DT);
+        }
+        let grown_pop = w.economies[0].population;
+        assert!(grown_pop > 26.5, "expected population growth, got {grown_pop}");
+        assert!(
+            (w.economies[0].active_ratio - 12.0 / grown_pop).abs() < 1e-6,
+            "expected slider ratio to move left with pop growth: ratio={}, expected={}",
+            w.economies[0].active_ratio,
+            12.0 / grown_pop
+        );
+        assert!(
+            (w.economies[0].rates.target_active_population - 12.0).abs() < 1e-6,
+            "target active crew should remain pinned at 12.0"
+        );
+
+        // Instant population gain (e.g. special project reward) rescales ratio immediately.
+        w.economies[0].add_population(8.0);
+        let boosted_pop = w.economies[0].population;
+        assert!((boosted_pop - (grown_pop + 8.0)).abs() < 1e-6);
+        assert!((w.economies[0].active_ratio - 12.0 / boosted_pop).abs() < 1e-6);
+        assert!((w.economies[0].rates.target_active_population - 12.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pop_activate_rate_is_much_slower_than_job_move_and_hibernation() {
+        assert!(CREW_ACTIVATE_RATE * 2.0 <= CREW_TRANSFER_RATE);
+
+        let mut w = GameWorld::new(MatchConfig::default());
+        w.galaxy.planets.clear();
+        w.economies[0].slots = [FacilitySlot::Empty; FACILITY_SLOTS];
+        w.economies[0].slots[0] =
+            FacilitySlot::active(w.alloc_item(BlueprintId::ResearchLab), FacilityMode::Normal);
+        w.economies[0].slots[1] =
+            FacilitySlot::active(w.alloc_item(BlueprintId::LightArtillery), FacilityMode::Off);
+        w.economies[0].population = 24.0;
+        w.economies[0].resources.biomass = 100.0;
+
+        // 1. Pure activation (waking from hibernation 0 -> 12) runs at slow CREW_ACTIVATE_RATE.
+        w.economies[0].active_ratio = 0.0;
+        w.economies[0].snap_workers_to_targets();
+        w.apply_command(0, Command::SetActivePopRatio { ratio: 0.5 });
+        for _ in 0..60 {
+            w.step_economy_and_research(SIM_DT);
+        }
+        let woke_in_1yr = w.economies[0].rates.active_population;
+        assert!(
+            (woke_in_1yr - CREW_ACTIVATE_RATE).abs() < 0.05,
+            "expected waking at {CREW_ACTIVATE_RATE}/yr, got {woke_in_1yr}"
+        );
+
+        // 2. Pure hibernation (12 -> 0) runs at fast CREW_TRANSFER_RATE.
+        w.economies[0].population = 24.0;
+        w.economies[0].active_ratio = 0.5;
+        w.economies[0].snap_workers_to_targets();
+        w.apply_command(0, Command::SetActivePopRatio { ratio: 0.0 });
+        for _ in 0..60 {
+            w.step_economy_and_research(SIM_DT);
+        }
+        let hibernated_in_1yr = 12.0 - w.economies[0].rates.active_population;
+        assert!(
+            (hibernated_in_1yr - CREW_TRANSFER_RATE).abs() < 0.05,
+            "expected hibernation at {CREW_TRANSFER_RATE}/yr, got {hibernated_in_1yr}"
+        );
+
+        // 3. Moving between jobs (active constant at 7, moving Lab -> Artillery) runs at fast CREW_TRANSFER_RATE.
+        w.economies[0].population = 24.0;
+        w.economies[0].active_ratio = 7.0 / 24.0;
+        w.economies[0].snap_workers_to_targets();
+        w.apply_command(
+            0,
+            Command::SetSlotMode {
+                slot_index: 1,
+                mode: FacilityMode::Prioritized,
+            },
+        );
+        for _ in 0..60 {
+            w.step_economy_and_research(SIM_DT);
+        }
+        let moved_in_1yr = w.economies[0].slots[1].workers();
+        assert!(
+            (moved_in_1yr - CREW_TRANSFER_RATE).abs() < 0.05,
+            "expected inter-job transfer at {CREW_TRANSFER_RATE}/yr, got {moved_in_1yr}"
+        );
+        assert!(woke_in_1yr * 1.9 <= moved_in_1yr);
+        assert!(woke_in_1yr * 1.9 <= hibernated_in_1yr);
     }
 
     #[test]

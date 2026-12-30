@@ -1097,6 +1097,7 @@ pub struct StaticCatalog {
     pub gate_extract_radius: f64,
     pub base_factory_work_rate: f64,
     pub base_pop_growth_rate: f64,
+    pub crew_activate_rate: f64,
     pub crew_transfer_rate: f64,
     pub blueprints: &'static [BlueprintSpec],
     pub techs: &'static [TechSpec],
