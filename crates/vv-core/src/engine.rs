@@ -4996,8 +4996,24 @@ mod tests {
             .position(|p| p.kind == crate::SpecialProjectKind::GateCipher)
             .expect("at least one GateCipher project");
         let sp = w.galaxy.special_projects[cipher_idx].clone();
+        let safe_offset = match sp.host {
+            ProjectHost::Star { star_id } => w.galaxy.stars[star_id as usize].radius + 55.0,
+            ProjectHost::Planet { planet_id } => w.galaxy.planets[planet_id as usize].radius + 45.0,
+        };
         let host_pos = w.galaxy.project_host_position(sp.host, w.time);
-        w.physics[0].pos = host_pos + Vec2::new(80.0, 0.0);
+        // Keep AI ships far from this cipher so they don't intercept or out-race ship 0.
+        let away = if host_pos.len_sq() > 1.0 {
+            -host_pos.normalized_or_zero() * 5000.0
+        } else {
+            Vec2::new(5000.0, 5000.0)
+        };
+        for i in 1..w.physics.len() {
+            w.physics[i].pos = away + Vec2::new((i as f64) * 180.0, 0.0);
+            w.physics[i].vel = Vec2::ZERO;
+            w.navs[i].route.clear();
+            w.navs[i].enter_manual();
+        }
+        w.physics[0].pos = host_pos + Vec2::new(safe_offset, 0.0);
         w.physics[0].vel = Vec2::ZERO;
         w.navs[0].route.clear();
         w.navs[0].enter_manual();
@@ -5008,7 +5024,7 @@ mod tests {
             w.economies[0].resources.fuel = w.economies[0].caps.fuel;
             w.economies[0].resources.biomass = w.economies[0].caps.biomass;
             let cur_host = w.galaxy.project_host_position(sp.host, w.time);
-            w.physics[0].pos = cur_host + Vec2::new(80.0, 0.0);
+            w.physics[0].pos = cur_host + Vec2::new(safe_offset, 0.0);
             w.physics[0].vel = Vec2::ZERO;
             w.step_ticks(1);
             if w.galaxy.special_projects[cipher_idx].completed {

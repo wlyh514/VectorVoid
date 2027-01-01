@@ -916,18 +916,124 @@ fn generate_dust_clouds(
     clouds
 }
 
+fn pick_uniform_cipher_stars(
+    stars: &[Star],
+    candidate_stars: &mut Vec<u16>,
+    picked_star_ids: &mut Vec<u16>,
+    target_count: usize,
+    map_half_size: f64,
+    wall_min_half: f64,
+    has_convergence: bool,
+    rng: &mut Rng,
+) {
+    let remaining = target_count
+        .saturating_sub(picked_star_ids.len())
+        .min(candidate_stars.len());
+    if remaining == 0 {
+        return;
+    }
+    if remaining == candidate_stars.len() {
+        picked_star_ids.extend(candidate_stars.drain(..));
+        return;
+    }
+
+    let margin = (map_half_size * 0.12).clamp(550.0, 1400.0);
+    let usable = (map_half_size - margin).max(1000.0);
+    let r_min = if has_convergence {
+        (wall_min_half * 0.9).min(usable * 0.25)
+    } else {
+        0.0
+    };
+    let r_min_sq = r_min * r_min;
+    let r_max_sq = usable * usable;
+
+    // Stratified angular sectors + equal-area radial bands (polar Latin hypercube)
+    // so ciphers spread evenly across inner, mid, and outer regions without rim bias.
+    let base_angle = rng.range_f64(0.0, TAU);
+    let sector_step = TAU / remaining as f64;
+    let angle_jitter = sector_step * 0.35;
+    let mut angles = Vec::with_capacity(remaining);
+    let mut radii = Vec::with_capacity(remaining);
+    for i in 0..remaining {
+        let angle = base_angle
+            + (i as f64) * sector_step
+            + rng.range_f64(-angle_jitter, angle_jitter);
+        angles.push(angle);
+        let u = (i as f64 + rng.next_f64()) / remaining as f64;
+        let r = (r_min_sq + u * (r_max_sq - r_min_sq)).sqrt();
+        radii.push(r);
+    }
+
+    // Pair sectors and radial strata via random permutations, keeping the lowest
+    // inverse-distance repulsion energy. Permuting preserves the exact area-uniform
+    // radial distribution while preventing adjacent sectors from sharing nearby radii.
+    let mut best_targets = Vec::with_capacity(remaining);
+    let mut trial_perm: Vec<usize> = (0..remaining).collect();
+    let mut trial_targets = Vec::with_capacity(remaining);
+    let perm_trials = if remaining <= 1 { 1 } else { 24 };
+    let mut best_energy = f64::INFINITY;
+
+    for _ in 0..perm_trials {
+        for i in (1..remaining).rev() {
+            let j = rng.range_usize(i + 1);
+            trial_perm.swap(i, j);
+        }
+        trial_targets.clear();
+        for i in 0..remaining {
+            trial_targets.push(Vec2::from_angle(angles[i]) * radii[trial_perm[i]]);
+        }
+        let mut energy = 0.0f64;
+        for i in 0..remaining {
+            let pi = trial_targets[i];
+            for &pid in picked_star_ids.iter() {
+                energy += 1.0 / (pi.dist_sq(stars[pid as usize].pos) + 1.0);
+            }
+            for &pj in &trial_targets[(i + 1)..] {
+                energy += 1.0 / (pi.dist_sq(pj) + 1.0);
+            }
+        }
+        if energy < best_energy {
+            best_energy = energy;
+            best_targets.clear();
+            best_targets.extend_from_slice(&trial_targets);
+        }
+    }
+
+    // Match targets to distinct candidate stars via greedy closest-pair snapping so
+    // targets near real stars claim them before void targets pull across sectors.
+    while !best_targets.is_empty() && !candidate_stars.is_empty() {
+        let mut best_t = 0usize;
+        let mut best_c = 0usize;
+        let mut best_d2 = f64::MAX;
+        for (ti, &target) in best_targets.iter().enumerate() {
+            for (ci, &sid) in candidate_stars.iter().enumerate() {
+                let d2 = target.dist_sq(stars[sid as usize].pos);
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    best_t = ti;
+                    best_c = ci;
+                }
+            }
+        }
+        best_targets.swap_remove(best_t);
+        picked_star_ids.push(candidate_stars.swap_remove(best_c));
+    }
+}
+
 fn generate_special_projects(
     stars: &[Star],
     planets: &[Planet],
     spawn_star_ids: &[u16],
     convergence_star: Option<u16>,
+    map_half_size: f64,
+    wall_min_half: f64,
     civ_count: usize,
     rng: &mut Rng,
 ) -> Vec<SpecialProject> {
     let mut projects = Vec::new();
     let mut next_id = 1u32;
 
-    // 1. Spawn exactly (civ_count / 2).max(1) Gate Cipher projects well-dispersed across the map.
+    // 1. Spawn exactly (civ_count / 2).max(1) Gate Cipher projects uniformly across the map.
     // Prefer non-starter systems first so no civ starts directly on top of a gate key.
     let gate_cipher_target = (civ_count / 2).max(1);
     let mut candidate_stars: Vec<u16> = stars
@@ -936,33 +1042,27 @@ fn generate_special_projects(
         .map(|s| s.id)
         .collect();
 
-    // Reserve one of the existing ciphers for convergence, then spread the rest
-    // across the outer sectors by farthest-point dispersion.
+    // Reserve the first cipher for the convergence system when walls close, then distribute
+    // the rest uniformly by area across the galaxy.
     let mut picked_star_ids: Vec<u16> = Vec::with_capacity(gate_cipher_target);
     if !candidate_stars.is_empty() {
-        let first = convergence_star
-            .and_then(|id| candidate_stars.iter().position(|&sid| sid == id))
-            .unwrap_or_else(|| rng.range_usize(candidate_stars.len()));
-        picked_star_ids.push(candidate_stars.swap_remove(first));
-        while picked_star_ids.len() < gate_cipher_target && !candidate_stars.is_empty() {
-            let mut best_idx = 0usize;
-            let mut best_min_d2 = -1.0f64;
-            for (idx, &sid) in candidate_stars.iter().enumerate() {
-                let cand_pos = stars[sid as usize].pos;
-                let mut min_d2 = f64::MAX;
-                for &pid in &picked_star_ids {
-                    let d2 = cand_pos.dist_sq(stars[pid as usize].pos);
-                    if d2 < min_d2 {
-                        min_d2 = d2;
-                    }
-                }
-                if min_d2 > best_min_d2 {
-                    best_min_d2 = min_d2;
-                    best_idx = idx;
-                }
-            }
-            picked_star_ids.push(candidate_stars.swap_remove(best_idx));
+        let mut has_convergence = false;
+        if let Some(conv_idx) =
+            convergence_star.and_then(|id| candidate_stars.iter().position(|&sid| sid == id))
+        {
+            picked_star_ids.push(candidate_stars.swap_remove(conv_idx));
+            has_convergence = true;
         }
+        pick_uniform_cipher_stars(
+            stars,
+            &mut candidate_stars,
+            &mut picked_star_ids,
+            gate_cipher_target,
+            map_half_size,
+            wall_min_half,
+            has_convergence,
+            rng,
+        );
     }
 
     let mut used_hosts: Vec<ProjectHost> = Vec::with_capacity(gate_cipher_target + 8);
@@ -1878,7 +1978,14 @@ impl Galaxy {
 
         // 6. Attach ancient anomalies / special projects to non-starter stars and planets.
         let special_projects = generate_special_projects(
-            &stars, &planets, &spawn_star_ids, convergence_star, civ_count, &mut rng,
+            &stars,
+            &planets,
+            &spawn_star_ids,
+            convergence_star,
+            map_half_size,
+            wall_min_half,
+            civ_count,
+            &mut rng,
         );
 
         // 7. Place paired wormholes with radial center-distance contrast and high pairwise star shortcut impact.
@@ -2396,6 +2503,94 @@ mod tests {
                     "no safe docking area: seed={seed} size={map_half_size} gates={gate_count}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn gate_ciphers_distribute_uniformly_across_radial_bands_instead_of_rim() {
+        let configs: &[(&str, usize, GalaxyConfig)] = &[
+            ("default_8civ", 8, GalaxyConfig::default()),
+            (
+                "default_4civ",
+                4,
+                GalaxyConfig::default(),
+            ),
+            (
+                "large_16civ",
+                16,
+                GalaxyConfig {
+                    map_half_size: 12_000.0,
+                    star_density: 1.4,
+                    pulsar_count: 6,
+                    gate_count: 4,
+                    ..GalaxyConfig::default()
+                },
+            ),
+            (
+                "no_walls_10civ",
+                10,
+                GalaxyConfig {
+                    map_half_size: 9_000.0,
+                    star_density: 1.2,
+                    pulsar_count: 4,
+                    wall_close_speed: 0.0,
+                    ..GalaxyConfig::default()
+                },
+            ),
+        ];
+
+        for &(label, civ_count, cfg) in configs {
+            let seeds = 80;
+            let mut total_free = 0usize;
+            let mut inner_mid = 0usize; // r / usable < 0.70
+            let mut outer = 0usize;     // r / usable >= 0.70
+            let mut sum_norm_r = 0.0f64;
+
+            for s in 0..seeds {
+                let seed = 70_000 + (s as u64) * 7919 + label.len() as u64;
+                let g = Galaxy::generate(seed, civ_count, cfg);
+                let margin = (g.map_half_size * 0.12).clamp(550.0, 1400.0);
+                let usable = (g.map_half_size - margin).max(1000.0);
+
+                let ciphers: Vec<&SpecialProject> = g
+                    .special_projects
+                    .iter()
+                    .filter(|sp| sp.kind == SpecialProjectKind::GateCipher)
+                    .collect();
+                assert_eq!(ciphers.len(), (civ_count / 2).max(1));
+
+                let skip = usize::from(cfg.wall_close_speed > 0.0);
+                for sp in ciphers.iter().skip(skip) {
+                    let star_id = match sp.host {
+                        ProjectHost::Star { star_id } => star_id,
+                        ProjectHost::Planet { planet_id } => g.planets[planet_id as usize].star_id,
+                    };
+                    let norm_r = g.stars[star_id as usize].pos.len() / usable;
+                    total_free += 1;
+                    sum_norm_r += norm_r;
+                    if norm_r < 0.70 {
+                        inner_mid += 1;
+                    } else {
+                        outer += 1;
+                    }
+                }
+            }
+
+            let mean_r = sum_norm_r / total_free as f64;
+            let inner_frac = inner_mid as f64 / total_free as f64;
+            let outer_frac = outer as f64 / total_free as f64;
+
+            // Uniform 2D area over [r_min, usable] places roughly 45-55% of points
+            // inside r < 0.70*usable and mean r/usable around 0.65-0.75 (whereas
+            // farthest-point sampling concentrates >85% on the outer rim).
+            assert!(
+                inner_frac >= 0.35 && outer_frac >= 0.25,
+                "{label}: unbalanced radial split: inner_mid={inner_frac:.3} outer={outer_frac:.3} mean_r={mean_r:.3}"
+            );
+            assert!(
+                (0.55..=0.78).contains(&mean_r),
+                "{label}: mean normalized radius {mean_r:.3} outside uniform range (inner_mid={inner_frac:.3}, outer={outer_frac:.3})"
+            );
         }
     }
 }
