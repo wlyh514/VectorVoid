@@ -63,6 +63,11 @@ pub const PULSAR_RESEARCH_FLUX: f64 = 180_000.0;
 pub const PULSAR_BONUS_CAP: f64 = 3.0; // Up to +3.0x (4.0x total research rate)
 
 pub const PLANET_EXTRACT_RANGE_FACTOR: f64 = 2.6; // Orbit within radius*2.6 + 95 km
+pub const PLANET_EXTRACT_RANGE_BONUS: f64 = 95.0;
+/// Tighter inner proximity threshold (smaller than the extraction halo) where harvest efficiency
+/// ramps up over time; leaving it performs a hard reset back to HARVEST_EFF_MIN.
+pub const STAR_HARVEST_RAMP_MARGIN: f64 = 190.0;
+pub const PLANET_HARVEST_RAMP_RATIO: f64 = 0.72;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,6 +99,13 @@ pub struct Star {
     pub seed: u32,
     pub planet_start: u16,
     pub planet_count: u8,
+}
+
+impl Star {
+    #[inline]
+    pub fn harvest_ramp_distance(&self) -> f64 {
+        self.radius + STAR_HARVEST_RAMP_MARGIN
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,7 +141,12 @@ impl Planet {
 
     #[inline]
     pub fn extract_distance(&self) -> f64 {
-        self.radius * PLANET_EXTRACT_RANGE_FACTOR + 95.0
+        self.radius * PLANET_EXTRACT_RANGE_FACTOR + PLANET_EXTRACT_RANGE_BONUS
+    }
+
+    #[inline]
+    pub fn harvest_ramp_distance(&self) -> f64 {
+        self.extract_distance() * PLANET_HARVEST_RAMP_RATIO
     }
 }
 

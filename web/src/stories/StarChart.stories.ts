@@ -33,9 +33,9 @@ function renderChartStory(args: ChartStoryArgs): HTMLElement {
 
   let selection: ChartSelection =
     args.selectedKind === 'star'
-      ? { kind: 'star', starId: 1 }
+      ? { kind: 'star', starId: 0 }
       : args.selectedKind === 'planet'
-        ? { kind: 'planet', planetId: 0 }
+        ? { kind: 'planet', planetId: 1 }
         : args.selectedKind === 'gate'
           ? { kind: 'gate', gateId: 0 }
           : args.selectedKind === 'wormhole'
@@ -241,4 +241,12 @@ export const MovementTracesOverlay: Story = {
 
 export const SpecialProjectAndSingularity: Story = {
   args: { overview: false, zoomScale: 0.72, showVectors: false, showTraces: false, selectedKind: 'planet' },
+};
+
+export const HarvestEfficiencyGauge: Story = {
+  args: { overview: false, zoomScale: 0.85, showVectors: false, showTraces: false, selectedKind: 'planet' },
+};
+
+export const StarHarvestEfficiencyGauge: Story = {
+  args: { overview: false, zoomScale: 0.85, showVectors: false, showTraces: false, selectedKind: 'star' },
 };

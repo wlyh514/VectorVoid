@@ -1211,6 +1211,7 @@ fn fly_plan(ctx: &AiContext<'_>, desired: RouteStop, cruise: f64, out: &mut Vec<
         fuel_cap: econ.caps.fuel,
         fuel_eff_mult: tech.fuel_efficiency_mult(),
         solar_refuel_mult: tech.solar_refuel_mult(),
+        star_harvest_ramp: econ.star_harvest_ramp,
         wormhole_stabilized: tech.has_wormhole_travel(),
         facility_upkeep: econ.rates.flows.fuel_out_facilities,
     };

@@ -27,6 +27,60 @@ pub const DEFAULT_CRUISE_SPEED: f64 = 104.0;
 pub const MIN_CRUISE_SPEED: f64 = 42.0;
 pub const MAX_CRUISE_SPEED: f64 = 158.0;
 
+/// Harvest efficiency factor bounds and exponential ramp rate while inside a body's
+/// inner proximity threshold. Leaving the threshold or switching bodies hard-resets to MIN.
+pub const HARVEST_EFF_MIN: f64 = 0.5;
+pub const HARVEST_EFF_MAX: f64 = 2.0;
+/// Proximity time (simulation years) to double harvest efficiency: 0.5x -> 1.0x in 5 yr, -> 2.0x in 10 yr.
+pub const HARVEST_EFF_DOUBLING_TIME: f64 = 5.0;
+pub const HARVEST_EFF_MAX_TIME: f64 = HARVEST_EFF_DOUBLING_TIME * 2.0;
+
+/// Tracks continuous proximity dwell on a single celestial body for exponential harvest ramp-up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct HarvestRamp {
+    pub body_id: Option<u16>,
+    pub elapsed: f64,
+}
+
+impl HarvestRamp {
+    #[inline]
+    pub fn reset(&mut self) {
+        self.body_id = None;
+        self.elapsed = 0.0;
+    }
+
+    /// Advance ramp while inside `in_range_body`'s proximity threshold. Leaving range or
+    /// switching bodies immediately hard-resets efficiency back to `HARVEST_EFF_MIN`.
+    #[inline]
+    pub fn update(&mut self, in_range_body: Option<u16>, dt: f64) -> f64 {
+        match in_range_body {
+            Some(id) => {
+                if self.body_id == Some(id) {
+                    self.elapsed = (self.elapsed + dt).min(HARVEST_EFF_MAX_TIME);
+                } else {
+                    self.body_id = Some(id);
+                    self.elapsed = dt.min(HARVEST_EFF_MAX_TIME);
+                }
+                self.factor()
+            }
+            None => {
+                self.reset();
+                HARVEST_EFF_MIN
+            }
+        }
+    }
+
+    #[inline]
+    pub fn factor(self) -> f64 {
+        if self.body_id.is_none() || self.elapsed <= 0.0 {
+            HARVEST_EFF_MIN
+        } else {
+            (HARVEST_EFF_MIN * crate::math::exp2(self.elapsed / HARVEST_EFF_DOUBLING_TIME))
+                .clamp(HARVEST_EFF_MIN, HARVEST_EFF_MAX)
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiPersonality {
@@ -201,7 +255,7 @@ pub struct ResourceFlows {
     pub factory_biomass_rate: f64,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct EconomyRates {
     pub fuel_net: f64,
     pub biomass_net: f64,
@@ -216,7 +270,36 @@ pub struct EconomyRates {
     pub extracting_planet: Option<u16>,
     pub looting_debris: Option<u32>,
     pub docking_gate: Option<u8>,
+    pub star_harvest_efficiency: f64,
+    pub star_harvest_ramping: bool,
+    pub planet_harvest_efficiency: f64,
+    pub planet_harvest_ramping: bool,
     pub flows: ResourceFlows,
+}
+
+impl Default for EconomyRates {
+    fn default() -> Self {
+        Self {
+            fuel_net: 0.0,
+            biomass_net: 0.0,
+            mineral_net: 0.0,
+            pop_growth: 0.0,
+            research_rate: 0.0,
+            pulsar_bonus: 0.0,
+            active_population: 0.0,
+            target_active_population: 0.0,
+            workers_per_slot: 0.0,
+            refueling_star: None,
+            extracting_planet: None,
+            looting_debris: None,
+            docking_gate: None,
+            star_harvest_efficiency: HARVEST_EFF_MIN,
+            star_harvest_ramping: false,
+            planet_harvest_efficiency: HARVEST_EFF_MIN,
+            planet_harvest_ramping: false,
+            flows: ResourceFlows::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -241,6 +324,10 @@ pub struct ShipEconomy {
     pub factory_queue: Vec<FactoryJob>,
     pub factory_progress: f64,
     pub active_special_project: Option<u32>,
+    #[serde(default)]
+    pub star_harvest_ramp: HarvestRamp,
+    #[serde(default)]
+    pub planet_harvest_ramp: HarvestRamp,
     pub rates: EconomyRates,
 }
 

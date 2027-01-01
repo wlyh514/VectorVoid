@@ -58,6 +58,8 @@ function makeView(overrides = {}) {
         fuel_net: 0, biomass_net: 0, mineral_net: 0, pop_growth: 0, research_rate: 0, pulsar_bonus: 0,
         active_population: 34, workers_per_slot: 5, refueling_star: null, extracting_planet: null,
         looting_debris: null, docking_gate: null,
+        star_harvest_efficiency: 0.5, star_harvest_ramping: false,
+        planet_harvest_efficiency: 0.5, planet_harvest_ramping: false,
         flows: {
           fuel_in_solar: 0, fuel_in_planet: 0, fuel_in_debris: 0, fuel_out_engines: 0,
           fuel_out_facilities: 0, fuel_out_weapons: 0, biomass_in_planet: 0, biomass_in_debris: 0,

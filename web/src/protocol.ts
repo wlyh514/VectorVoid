@@ -156,6 +156,12 @@ export interface StaticCatalog {
   readonly base_pop_growth_rate: number;
   readonly crew_activate_rate: number;
   readonly crew_transfer_rate: number;
+  readonly star_harvest_ramp_margin: number;
+  readonly planet_extract_range_factor: number;
+  readonly planet_extract_range_bonus: number;
+  readonly planet_harvest_ramp_ratio: number;
+  readonly harvest_eff_min: number;
+  readonly harvest_eff_max: number;
   readonly blueprints: readonly BlueprintSpec[];
   readonly techs: readonly TechSpec[];
   readonly special_projects: readonly SpecialProjectSpec[];
@@ -304,6 +310,10 @@ export interface EconomyRates {
   readonly extracting_planet: number | null;
   readonly looting_debris: number | null;
   readonly docking_gate: number | null;
+  readonly star_harvest_efficiency: number;
+  readonly star_harvest_ramping: boolean;
+  readonly planet_harvest_efficiency: number;
+  readonly planet_harvest_ramping: boolean;
   readonly flows: ResourceFlows;
 }
 

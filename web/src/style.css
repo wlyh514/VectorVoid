@@ -5433,6 +5433,39 @@ body[data-screen='game'] > #front-shell {
   gap: 8px;
 }
 
+.inspect-harvest-gauge {
+  display: grid;
+  gap: 5px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: rgba(11, 20, 34, 0.72);
+  border: 1px solid rgba(148, 178, 214, 0.18);
+}
+
+.inspect-harvest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.inspect-harvest-gauge .queue-progress-track {
+  position: relative;
+}
+
+.inspect-harvest-gauge .queue-progress-track::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(232, 238, 246, 0.45);
+  pointer-events: none;
+}
+
 .inspect-sp-loot-title {
   font-size: 11px;
   color: var(--muted);

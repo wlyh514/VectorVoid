@@ -2272,6 +2272,48 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
     ctx.restore();
   }
 
+  function paintHarvestEfficiencyGauge(
+    bx: number,
+    by: number,
+    badgeW: number,
+    badgeH: number,
+    efficiency: number,
+    maxEff: number,
+    ramping: boolean,
+    accent: string,
+    hasSpBar: boolean,
+    labelBelow = false,
+  ): void {
+    const cap = Math.max(1, maxEff);
+    const frac = Math.max(0, Math.min(1, efficiency / cap));
+    const barW = Math.max(24, badgeW);
+    const barX = bx - barW * 0.5;
+    const barY = by + badgeH * 0.5 + 2.5 + (hasSpBar ? 4.5 : 0);
+    const fillColor = !ramping ? '#94a3b8' : efficiency < 0.995 ? '#f6d57a' : accent;
+    ctx.save();
+    ctx.fillStyle = 'rgba(7, 15, 27, 0.88)';
+    ctx.fillRect(barX - 0.5, barY - 0.5, barW + 1, 3.6);
+    ctx.fillStyle = fillColor;
+    ctx.fillRect(barX, barY, barW * frac, 2.6);
+    // 1.0x baseline tick mark
+    const midX = barX + barW * (1 / cap);
+    ctx.fillStyle = 'rgba(232, 238, 246, 0.72)';
+    ctx.fillRect(midX - 0.5, barY - 0.4, 1, 3.4);
+    if (zoom > 0.14) {
+      ctx.font = '600 9px ui-monospace, monospace';
+      ctx.textBaseline = 'middle';
+      if (labelBelow) {
+        ctx.textAlign = 'center';
+        fillTextShadowed(`${efficiency.toFixed(1)}×`, bx, barY + 9, fillColor, '#060c18');
+      } else {
+        ctx.textAlign = 'left';
+        fillTextShadowed(`${efficiency.toFixed(1)}×`, bx + badgeW * 0.5 + 4, by + 0.5, fillColor, '#060c18');
+      }
+      ctx.textBaseline = 'alphabetic';
+    }
+    ctx.restore();
+  }
+
   function paintTorpedoAim(x: number, y: number, velocity: Vec2): void {
     const speed = Math.hypot(velocity.x, velocity.y);
     if (speed === 0) return;
@@ -2653,6 +2695,14 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       fog.paintFovIllumination(ctx, view, sx, sy, zoom, width, height, wormholeVision);
     }
 
+    const shipAlive = ship.alive && !ship.extracted;
+    const starRampMargin = opts.catalog?.star_harvest_ramp_margin ?? 190;
+    const planetRangeFactor = opts.catalog?.planet_extract_range_factor ?? 2.6;
+    const planetRangeBonus = opts.catalog?.planet_extract_range_bonus ?? 95;
+    const planetRampRatio = opts.catalog?.planet_harvest_ramp_ratio ?? 0.72;
+    const harvestEffMax = opts.catalog?.harvest_eff_max ?? 2.0;
+    const activeStop = ship.route[0];
+
     // 1. Stars + orbital rings + coronas (drawn under fog so explored/unexplored dim naturally)
     for (let i = 0; i < view.stars.length; i++) {
       const star = view.stars[i]!;
@@ -2686,6 +2736,31 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         if (savedRings) {
           ctx.setLineDash([]);
           ctx.restore();
+        }
+
+        // Inner harvest ramp threshold ring when harvesting, selecting, or targeting this star
+        const starSelected = selection.kind === 'star' && selection.starId === star.id;
+        const starRefueling =
+          shipAlive &&
+          ship.rates.refueling_star === star.id &&
+          (ship.rates.star_harvest_ramping || ship.rates.flows.fuel_in_solar > 0.15);
+        const starOrdered = activeStop?.kind === 'orbit_star' && activeStop.star_id === star.id;
+        if (starSelected || starRefueling || starOrdered) {
+          const rampR = (star.radius + starRampMargin) * zoom;
+          if (circleIntersectsViewport(x, y, rampR, width, height, 4)) {
+            ctx.save();
+            ctx.strokeStyle =
+              starRefueling && ship.rates.star_harvest_ramping
+                ? 'rgba(242, 182, 109, 0.52)'
+                : 'rgba(242, 182, 109, 0.24)';
+            ctx.lineWidth = starRefueling && ship.rates.star_harvest_ramping ? 1.3 : 1;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.arc(x, y, rampR, 0, TAU);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+          }
         }
       }
 
@@ -2732,7 +2807,13 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
           : baseStarIcons;
         const starIconSize = zoom <= PLANET_ICON_ZOOM_THRESHOLD ? 10.5 : 12;
         const starBadgeH = resourceBadgeSize(starIcons.length, starIconSize).h;
-        const badgeY = y - r - starBadgeH * 0.5 - 4;
+        const showStarGauge =
+          shipAlive &&
+          ship.rates.refueling_star === star.id &&
+          (ship.rates.star_harvest_ramping || ship.rates.flows.fuel_in_solar > 0.15);
+        const hasSpBar = Boolean(starSp && starSp.progress > 0.05);
+        const badgeLift = (showStarGauge ? 6 : 0) + (hasSpBar && showStarGauge ? 4.5 : 0);
+        const badgeY = y - r - starBadgeH * 0.5 - 4 - badgeLift;
         const starBadge = paintResourceBadge(x, badgeY, starIcons, {
           iconSize: starIconSize,
           alpha: state === 'fov' ? 1 : 0.85,
@@ -2753,6 +2834,19 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
             starSp.active,
           );
         }
+        if (showStarGauge) {
+          paintHarvestEfficiencyGauge(
+            x,
+            badgeY,
+            starBadge.w,
+            starBadge.h,
+            ship.rates.star_harvest_efficiency,
+            harvestEffMax,
+            ship.rates.star_harvest_ramping,
+            '#f2b66d',
+            hasSpBar,
+          );
+        }
       }
     }
 
@@ -2765,6 +2859,10 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       if (x < -40 || x > width + 40 || y < -40 || y > height + 40) continue;
 
       const selected = selection.kind === 'planet' && selection.planetId === p.id;
+      const planetExtracting = shipAlive && ship.rates.extracting_planet === p.id;
+      const planetOrdered = activeStop?.kind === 'orbit_planet' && activeStop.planet_id === p.id;
+      const planetHarvestColor =
+        p.kind === 'habitable' ? '#5ce0a0' : p.kind === 'rocky' ? '#df9b74' : '#4fd1c5';
       const star = view.stars.find((s) => s.id === p.star_id);
       const planetSp = view.special_projects.find(
         (sp) => sp.host.kind === 'planet' && sp.host.planet_id === p.id,
@@ -2775,6 +2873,7 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         : basePlanetIcons;
       const spBorder = planetSp ? specialProjectBorderColor(planetSp) : undefined;
       const badgeAlpha = p.currently_visible ? 1 : 0.88;
+      const hasSpBar = Boolean(planetSp && planetSp.progress > 0.05);
 
       // Faint orbit ring around parent star
       if (star && zoom > 0.14) {
@@ -2810,6 +2909,20 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
             planetSp.active,
           );
         }
+        if (planetExtracting) {
+          paintHarvestEfficiencyGauge(
+            x,
+            y,
+            badge.w,
+            badge.h,
+            ship.rates.planet_harvest_efficiency,
+            harvestEffMax,
+            ship.rates.planet_harvest_ramping,
+            planetHarvestColor,
+            hasSpBar,
+            true,
+          );
+        }
 
         if (selected && p.currently_visible) {
           ctx.save();
@@ -2819,6 +2932,33 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
           ctx.restore();
         }
       } else {
+        // Extraction halo and inner ramp proximity ring for active/selected/targeted planet
+        if (selected || planetExtracting || planetOrdered) {
+          const extractR = (p.radius * planetRangeFactor + planetRangeBonus) * zoom;
+          const rampR = extractR * planetRampRatio;
+          if (circleIntersectsViewport(x, y, extractR, width, height, 4)) {
+            ctx.save();
+            ctx.strokeStyle = `${planetHarvestColor}24`;
+            ctx.lineWidth = 1;
+            ctx.setLineDash([2, 5]);
+            ctx.beginPath();
+            ctx.arc(x, y, extractR, 0, TAU);
+            ctx.stroke();
+
+            ctx.strokeStyle =
+              planetExtracting && ship.rates.planet_harvest_ramping
+                ? `${planetHarvestColor}88`
+                : `${planetHarvestColor}44`;
+            ctx.lineWidth = planetExtracting && ship.rates.planet_harvest_ramping ? 1.3 : 1;
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.arc(x, y, rampR, 0, TAU);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            ctx.restore();
+          }
+        }
+
         ctx.save();
         if (!p.currently_visible) ctx.globalAlpha = 0.85;
         if (p.kind === 'ringed') paintRings(ctx, x, y, r, -0.34, false);
@@ -2844,7 +2984,8 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
         // Resource icon(s) around the planet (including any attached special project icon)
         const iconSize = 11;
         const badgeH = resourceBadgeSize(planetIcons.length, iconSize).h;
-        const badgeY = y - r - badgeH * 0.5 - 4;
+        const planetBadgeLift = (planetExtracting ? 6 : 0) + (hasSpBar && planetExtracting ? 4.5 : 0);
+        const badgeY = y - r - badgeH * 0.5 - 4 - planetBadgeLift;
         const badge = paintResourceBadge(x, badgeY, planetIcons, {
           iconSize,
           alpha: badgeAlpha,
@@ -2859,6 +3000,19 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
             planetSp.progress,
             planetSp.work_required,
             planetSp.active,
+          );
+        }
+        if (planetExtracting) {
+          paintHarvestEfficiencyGauge(
+            x,
+            badgeY,
+            badge.w,
+            badge.h,
+            ship.rates.planet_harvest_efficiency,
+            harvestEffMax,
+            ship.rates.planet_harvest_ramping,
+            planetHarvestColor,
+            hasSpBar,
           );
         }
 

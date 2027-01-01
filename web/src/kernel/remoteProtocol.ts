@@ -218,6 +218,12 @@ export function fromCatalog(c: Wire.StaticCatalog): Domain.StaticCatalog {
     gate_dock_radius: c.gateDockRadius, gate_extract_radius: c.gateExtractRadius,
     base_factory_work_rate: c.baseFactoryWorkRate, base_pop_growth_rate: c.basePopGrowthRate,
     crew_activate_rate: c.crewActivateRate, crew_transfer_rate: c.crewTransferRate,
+    star_harvest_ramp_margin: c.starHarvestRampMargin,
+    planet_extract_range_factor: c.planetExtractRangeFactor,
+    planet_extract_range_bonus: c.planetExtractRangeBonus,
+    planet_harvest_ramp_ratio: c.planetHarvestRampRatio,
+    harvest_eff_min: c.harvestEffMin,
+    harvest_eff_max: c.harvestEffMax,
     blueprints: c.blueprints.map(fromBlueprint), techs: c.techs.map(fromTech),
     special_projects: c.specialProjects.map(fromSpecialProjectSpec),
   };
@@ -329,7 +335,12 @@ function fromRates(r: Wire.EconomyRates): Domain.EconomyRates {
     target_active_population: r.targetActivePopulation,
     workers_per_slot: r.workersPerSlot, refueling_star: r.refuelingStar ?? null,
     extracting_planet: r.extractingPlanet ?? null, looting_debris: r.lootingDebris ?? null,
-    docking_gate: r.dockingGate ?? null, flows: fromFlows(required(r.flows, 'resource flows')),
+    docking_gate: r.dockingGate ?? null,
+    star_harvest_efficiency: r.starHarvestEfficiency,
+    star_harvest_ramping: r.starHarvestRamping,
+    planet_harvest_efficiency: r.planetHarvestEfficiency,
+    planet_harvest_ramping: r.planetHarvestRamping,
+    flows: fromFlows(required(r.flows, 'resource flows')),
   };
 }
 

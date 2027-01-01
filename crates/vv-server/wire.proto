@@ -467,6 +467,10 @@ message EconomyRates {
   optional uint32 docking_gate = 12;
   ResourceFlows flows = 13;
   double target_active_population = 14;
+  double star_harvest_efficiency = 15;
+  bool star_harvest_ramping = 16;
+  double planet_harvest_efficiency = 17;
+  bool planet_harvest_ramping = 18;
 }
 
 message ResourceFlows {
@@ -770,6 +774,12 @@ message StaticCatalog {
   double base_pop_growth_rate = 10;
   double crew_transfer_rate = 11;
   double crew_activate_rate = 12;
+  double star_harvest_ramp_margin = 13;
+  double planet_extract_range_factor = 14;
+  double planet_extract_range_bonus = 15;
+  double planet_harvest_ramp_ratio = 16;
+  double harvest_eff_min = 17;
+  double harvest_eff_max = 18;
 }
 
 message BlueprintSpec {

@@ -301,6 +301,10 @@ impl From<EconomyRates> for wire::EconomyRates {
             extracting_planet: v.extracting_planet.map(Into::into),
             looting_debris: v.looting_debris,
             docking_gate: v.docking_gate.map(Into::into),
+            star_harvest_efficiency: v.star_harvest_efficiency,
+            star_harvest_ramping: v.star_harvest_ramping,
+            planet_harvest_efficiency: v.planet_harvest_efficiency,
+            planet_harvest_ramping: v.planet_harvest_ramping,
             flows: Some(v.flows.into()),
         }
     }
@@ -657,6 +661,12 @@ impl From<StaticCatalog> for wire::StaticCatalog {
             base_pop_growth_rate: v.base_pop_growth_rate,
             crew_activate_rate: v.crew_activate_rate,
             crew_transfer_rate: v.crew_transfer_rate,
+            star_harvest_ramp_margin: v.star_harvest_ramp_margin,
+            planet_extract_range_factor: v.planet_extract_range_factor,
+            planet_extract_range_bonus: v.planet_extract_range_bonus,
+            planet_harvest_ramp_ratio: v.planet_harvest_ramp_ratio,
+            harvest_eff_min: v.harvest_eff_min,
+            harvest_eff_max: v.harvest_eff_max,
             blueprints: v.blueprints.iter().copied().map(Into::into).collect(),
             techs: v.techs.iter().copied().map(Into::into).collect(),
             special_projects: v.special_projects.iter().copied().map(Into::into).collect(),

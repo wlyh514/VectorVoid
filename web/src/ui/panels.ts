@@ -408,6 +408,34 @@ function renderReward(reward: SpecialRewardKind): string {
   return `<span class="sp-reward" role="img" aria-label="${label}">${values}</span>`;
 }
 
+function renderHarvestEfficiencyCard(
+  efficiency: number,
+  maxEff: number,
+  ramping: boolean,
+  accent: string,
+  key: string,
+): string {
+  const cap = Math.max(1, maxEff);
+  const pct = Math.max(0, Math.min(100, Math.round((efficiency / cap) * 100)));
+  const atCap = ramping && efficiency >= cap - 0.01;
+  const statusText = atCap
+    ? t('inspect.harvest_max')
+    : ramping
+      ? t('inspect.harvest_ramping')
+      : t('inspect.harvest_outer');
+  const fillColor = !ramping ? '#94a3b8' : efficiency < 0.995 ? '#f6d57a' : accent;
+  return `<div class="inspect-harvest-gauge" data-key="${key}">
+    <div class="inspect-harvest-head">
+      <span>${esc(t('inspect.harvest_eff'))}</span>
+      <span>${esc(statusText)}</span>
+    </div>
+    <div class="inspect-sp-progress">
+      <div class="queue-progress-track"><span style="width:${pct}%;background:${fillColor}"></span></div>
+      <span class="mono-val">${efficiency.toFixed(2)}×</span>
+    </div>
+  </div>`;
+}
+
 function renderSpecialProjectCard(
   sp: SpecialProjectView,
   catalog: StaticCatalog,
@@ -1879,6 +1907,11 @@ export function renderContextInspector(
     const sp = view.special_projects.find(
       (proj) => proj.host.kind === 'star' && proj.host.star_id === s.id,
     );
+    const harvestingStar =
+      ship.alive &&
+      !ship.extracted &&
+      ship.rates.refueling_star === s.id &&
+      (ship.rates.star_harvest_ramping || ship.rates.flows.fuel_in_solar > 0.15);
     patchHtml(
       el,
       `
@@ -1889,6 +1922,7 @@ export function renderContextInspector(
         <button type="button" class="close-x" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 15, color: '#9ab0c9' })}</button>
       </div>
       <p class="inspect-desc" data-key="inspect-desc">${renderResourceTextHtml(s.is_pulsar ? t('inspect.star_pulsar') : t('inspect.star_normal'), 13)}</p>
+      ${harvestingStar ? renderHarvestEfficiencyCard(ship.rates.star_harvest_efficiency, catalog.harvest_eff_max, ship.rates.star_harvest_ramping, '#f2b66d', `harvest-star-${s.id}`) : ''}
       ${sp ? renderSpecialProjectCard(sp, catalog) : ''}
       ${next?.kind === 'orbit_star' && next.star_id === s.id ? flightFeedback(view) : ''}
       <div class="inspect-actions" data-key="inspect-actions-star">
@@ -1911,6 +1945,10 @@ export function renderContextInspector(
     const sp = view.special_projects.find(
       (proj) => proj.host.kind === 'planet' && proj.host.planet_id === p.id,
     );
+    const harvestingPlanet =
+      ship.alive && !ship.extracted && ship.rates.extracting_planet === p.id;
+    const planetAccent =
+      p.kind === 'habitable' ? '#5ce0a0' : p.kind === 'rocky' ? '#df9b74' : '#4fd1c5';
     patchHtml(
       el,
       `
@@ -1922,6 +1960,7 @@ export function renderContextInspector(
       </div>
       <p class="inspect-desc" data-key="inspect-desc">${renderResourceTextHtml(tPlanetKind(p.kind), 13)}</p>
       ${p.kind === 'habitable' ? `<p class="inspect-desc">${renderResourceTextHtml(t('mission.net', { rate: formatSignedPerYear(ship.rates.biomass_net) }), 13)}${esc(t('time.per_year'))}</p>` : ''}
+      ${harvestingPlanet ? renderHarvestEfficiencyCard(ship.rates.planet_harvest_efficiency, catalog.harvest_eff_max, ship.rates.planet_harvest_ramping, planetAccent, `harvest-planet-${p.id}`) : ''}
       ${sp ? renderSpecialProjectCard(sp, catalog) : ''}
       ${next?.kind === 'orbit_planet' && next.planet_id === p.id ? flightFeedback(view) : ''}
       <div class="inspect-actions" data-key="inspect-actions-planet">

@@ -353,10 +353,15 @@ export function computeFlowBreakdown(
   const rawIncome: Array<{ id: string; label: string; value: number; color: string; icon: TablerIconName }> = [];
   const rawExpense: Array<{ id: string; label: string; value: number; color: string; icon: TablerIconName }> = [];
 
+  const starEffSuffix =
+    ship.rates.refueling_star !== null ? ` (${ship.rates.star_harvest_efficiency.toFixed(1)}×)` : '';
+  const planetEffSuffix =
+    ship.rates.extracting_planet !== null ? ` (${ship.rates.planet_harvest_efficiency.toFixed(1)}×)` : '';
+
   if (focus === 'fuel') {
     rawIncome.push(
-      { id: 'solar', label: t('res.src_solar'), value: flows.fuel_in_solar, color: '#f2b66d', icon: 'sun' },
-      { id: 'ringed', label: t('res.src_ringed_fuel'), value: flows.fuel_in_planet, color: '#4fd1c5', icon: 'world' },
+      { id: 'solar', label: `${t('res.src_solar')}${starEffSuffix}`, value: flows.fuel_in_solar, color: '#f2b66d', icon: 'sun' },
+      { id: 'ringed', label: `${t('res.src_ringed_fuel')}${planetEffSuffix}`, value: flows.fuel_in_planet, color: '#4fd1c5', icon: 'world' },
       { id: 'debris', label: t('res.src_debris'), value: flows.fuel_in_debris, color: '#5ce0a0', icon: 'package' },
     );
     rawExpense.push(
@@ -368,7 +373,7 @@ export function computeFlowBreakdown(
     );
   } else if (focus === 'biomass') {
     rawIncome.push(
-      { id: 'habitable', label: t('res.src_habitable'), value: flows.biomass_in_planet, color: '#5ce0a0', icon: 'leaf' },
+      { id: 'habitable', label: `${t('res.src_habitable')}${planetEffSuffix}`, value: flows.biomass_in_planet, color: '#5ce0a0', icon: 'leaf' },
       { id: 'debris', label: t('res.src_debris'), value: flows.biomass_in_debris, color: '#4fd1c5', icon: 'package' },
     );
     const totalCrew = Math.max(totalSlotWorkers, ship.rates.active_population);
@@ -398,8 +403,8 @@ export function computeFlowBreakdown(
     }
   } else if (focus === 'mineral') {
     rawIncome.push(
-      { id: 'rocky', label: t('res.src_rocky'), value: flows.mineral_in_rocky, color: '#df9b74', icon: 'diamond' },
-      { id: 'ringed', label: t('res.src_ringed_min'), value: flows.mineral_in_ringed, color: '#4fd1c5', icon: 'world' },
+      { id: 'rocky', label: `${t('res.src_rocky')}${planetEffSuffix}`, value: flows.mineral_in_rocky, color: '#df9b74', icon: 'diamond' },
+      { id: 'ringed', label: `${t('res.src_ringed_min')}${planetEffSuffix}`, value: flows.mineral_in_ringed, color: '#4fd1c5', icon: 'world' },
       { id: 'debris', label: t('res.src_debris'), value: flows.mineral_in_debris, color: '#5ce0a0', icon: 'package' },
     );
     rawExpense.push(

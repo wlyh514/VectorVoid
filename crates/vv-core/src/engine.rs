@@ -23,17 +23,19 @@ use crate::protocol::{
     SpecialProjectView, StarView, WarpGateView, WormholeView,
 };
 use crate::ship::{
-    AiPersonality, CombatTarget, DeathReason, EconomyRates, FacilityMode, FacilitySlot, ModuleItem,
-    NavMode, OrbitFollowLock, RouteStop, ShipCombat, ShipEconomy, ShipHull, ShipId, ShipIntel,
-    ShipMeta, ShipNav, ShipPhysics, ShipTech, BASE_BIOMASS_CAP, BASE_FACTORY_WORK_RATE,
-    BASE_FUEL_CAP, BASE_MAX_HP, BASE_MINERAL_CAP, BASE_POP_CAP, BASE_POP_GROWTH_RATE,
-    BASE_SENSOR_RANGE, CREW_ACTIVATE_RATE, CREW_TRANSFER_RATE, FACILITY_SLOTS,
-    LV2_SENSOR_MULTIPLIER, MAX_CRUISE_SPEED, MIN_CRUISE_SPEED,
+    AiPersonality, CombatTarget, DeathReason, EconomyRates, FacilityMode, FacilitySlot,
+    HarvestRamp, ModuleItem, NavMode, OrbitFollowLock, RouteStop, ShipCombat, ShipEconomy,
+    ShipHull, ShipId, ShipIntel, ShipMeta, ShipNav, ShipPhysics, ShipTech, BASE_BIOMASS_CAP,
+    BASE_FACTORY_WORK_RATE, BASE_FUEL_CAP, BASE_MAX_HP, BASE_MINERAL_CAP, BASE_POP_CAP,
+    BASE_POP_GROWTH_RATE, BASE_SENSOR_RANGE, CREW_ACTIVATE_RATE, CREW_TRANSFER_RATE,
+    FACILITY_SLOTS, HARVEST_EFF_MAX, HARVEST_EFF_MIN, LV2_SENSOR_MULTIPLIER, MAX_CRUISE_SPEED,
+    MIN_CRUISE_SPEED,
 };
 use crate::world::{
     Galaxy, GateStatus, PlanetKind, ProjectHost, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS,
     GATE_EXTRACT_RADIUS, MAP_HALF_SIZE, MAX_AI_COUNT, MAX_YEARS_PER_SECOND, MIN_AI_COUNT,
-    MIN_YEARS_PER_SECOND, WALL_DPS,
+    MIN_YEARS_PER_SECOND, PLANET_EXTRACT_RANGE_BONUS, PLANET_EXTRACT_RANGE_FACTOR,
+    PLANET_HARVEST_RAMP_RATIO, STAR_HARVEST_RAMP_MARGIN, WALL_DPS,
 };
 
 pub(crate) const BIOMASS_PER_ACTIVE_POP_SEC: f64 = 0.042;
@@ -140,6 +142,12 @@ impl GameWorld {
             base_pop_growth_rate: BASE_POP_GROWTH_RATE,
             crew_activate_rate: CREW_ACTIVATE_RATE,
             crew_transfer_rate: CREW_TRANSFER_RATE,
+            star_harvest_ramp_margin: STAR_HARVEST_RAMP_MARGIN,
+            planet_extract_range_factor: PLANET_EXTRACT_RANGE_FACTOR,
+            planet_extract_range_bonus: PLANET_EXTRACT_RANGE_BONUS,
+            planet_harvest_ramp_ratio: PLANET_HARVEST_RAMP_RATIO,
+            harvest_eff_min: HARVEST_EFF_MIN,
+            harvest_eff_max: HARVEST_EFF_MAX,
             blueprints: &BLUEPRINTS,
             techs: &TECHS,
             special_projects: &SPECIAL_PROJECTS,
@@ -309,6 +317,8 @@ impl GameWorld {
             factory_queue: Vec::new(),
             factory_progress: 0.0,
             active_special_project: None,
+            star_harvest_ramp: HarvestRamp::default(),
+            planet_harvest_ramp: HarvestRamp::default(),
             rates: EconomyRates::default(),
         };
 
@@ -985,6 +995,7 @@ impl GameWorld {
                     fuel,
                     fuel_eff,
                     solar_mult,
+                    &mut self.economies[i].star_harvest_ramp,
                     wormhole_stabilized,
                     &self.galaxy,
                     self.time,
@@ -1010,6 +1021,8 @@ impl GameWorld {
                     .add_clamped(ResourceKind::Fuel, fuel_delta, fuel_cap);
                 econ.rates.fuel_net = fuel_delta / dt;
                 econ.rates.refueling_star = out.refueling_star;
+                econ.rates.star_harvest_efficiency = out.star_harvest_efficiency;
+                econ.rates.star_harvest_ramping = out.star_harvest_ramping;
                 econ.rates.pulsar_bonus = out.pulsar_bonus;
                 econ.rates.flows.fuel_in_solar = out.fuel_refilled / dt;
                 econ.rates.flows.fuel_out_engines = out.fuel_spent / dt;
@@ -1169,18 +1182,42 @@ impl GameWorld {
             }
 
             // Planet orbit resource extraction (Biomass from Habitable, Mineral from Rocky, trace Fuel from Ringed).
-            let mut biomass_gain = 0.0;
-            let mut rocky_mineral_gain = 0.0;
-            let mut ringed_mineral_gain = 0.0;
-            let mut fuel_planet_gain = 0.0;
-            let mut extracting_planet = None;
-            let mut best_extract_dist = f64::INFINITY;
+            // First determine whether the ship is inside any planet's tighter ramp proximity zone.
             let locked_planet_id = match self.navs[i].lock {
                 Some(crate::ship::OrbitFollowLock::OrbitPlanet { planet_id, .. }) => {
                     Some(planet_id)
                 }
                 _ => None,
             };
+            let mut ramp_planet = None;
+            let mut best_ramp_dist = f64::INFINITY;
+            for planet in &self.galaxy.planets {
+                let star = &self.galaxy.stars[planet.star_id as usize];
+                if (star.pos.x - pos.x).abs() > 1300.0 || (star.pos.y - pos.y).abs() > 1300.0 {
+                    continue;
+                }
+                let p_pos = planet.position_at(star.pos, self.time);
+                let dist = p_pos.dist(pos);
+                if dist <= planet.harvest_ramp_distance() {
+                    let locked_matched = locked_planet_id.is_some() && ramp_planet == locked_planet_id;
+                    if locked_planet_id == Some(planet.id)
+                        || (!locked_matched && dist < best_ramp_dist)
+                    {
+                        best_ramp_dist = dist;
+                        ramp_planet = Some(planet.id);
+                    }
+                }
+            }
+            let planet_eff = econ.planet_harvest_ramp.update(ramp_planet, dt);
+            econ.rates.planet_harvest_efficiency = planet_eff;
+            econ.rates.planet_harvest_ramping = ramp_planet.is_some();
+
+            let mut biomass_gain = 0.0;
+            let mut rocky_mineral_gain = 0.0;
+            let mut ringed_mineral_gain = 0.0;
+            let mut fuel_planet_gain = 0.0;
+            let mut extracting_planet = None;
+            let mut best_extract_dist = f64::INFINITY;
             for planet in &self.galaxy.planets {
                 let star = &self.galaxy.stars[planet.star_id as usize];
                 if (star.pos.x - pos.x).abs() > 1300.0 || (star.pos.y - pos.y).abs() > 1300.0 {
@@ -1191,23 +1228,30 @@ impl GameWorld {
                 let max_d = planet.extract_distance();
                 if dist <= max_d {
                     let proximity = (1.0 - (dist / max_d) * 0.45).clamp(0.4, 1.0);
+                    let eff = if ramp_planet == Some(planet.id) {
+                        planet_eff
+                    } else {
+                        HARVEST_EFF_MIN
+                    };
+                    let locked_matched =
+                        locked_planet_id.is_some() && extracting_planet == locked_planet_id;
                     if locked_planet_id == Some(planet.id)
-                        || (extracting_planet != locked_planet_id && dist < best_extract_dist)
+                        || (!locked_matched && dist < best_extract_dist)
                     {
                         best_extract_dist = dist;
                         extracting_planet = Some(planet.id);
                     }
                     match planet.kind {
                         PlanetKind::Habitable => {
-                            biomass_gain += PLANET_BIOMASS_EXTRACT_RATE * proximity;
+                            biomass_gain += PLANET_BIOMASS_EXTRACT_RATE * proximity * eff;
                         }
                         PlanetKind::Rocky => {
                             rocky_mineral_gain +=
-                                PLANET_MINERAL_EXTRACT_RATE * mining_mult * proximity;
+                                PLANET_MINERAL_EXTRACT_RATE * mining_mult * proximity * eff;
                         }
                         PlanetKind::Ringed => {
-                            fuel_planet_gain += PLANET_RINGED_FUEL_RATE * proximity;
-                            ringed_mineral_gain += 0.8 * mining_mult * proximity;
+                            fuel_planet_gain += PLANET_RINGED_FUEL_RATE * proximity * eff;
+                            ringed_mineral_gain += 0.8 * mining_mult * proximity * eff;
                         }
                     }
                 }
@@ -2777,6 +2821,7 @@ impl GameWorld {
                 econ.caps.fuel,
                 tech.fuel_efficiency_mult(),
                 tech.solar_refuel_mult(),
+                econ.star_harvest_ramp,
                 tech.has_wormhole_travel(),
                 &self.galaxy,
                 self.time,
@@ -5489,5 +5534,164 @@ mod tests {
             w.physics[2].extracted,
             "AI with WormholeStabilization + DeepScanArray must spot & rush an open gate across a wormhole"
         );
+    }
+
+    #[test]
+    fn star_harvest_efficiency_ramps_inside_threshold_and_hard_resets_outside() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            pulsar_count: 0,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        let star = w.galaxy.stars[0].clone();
+        // Isolate star 0 so no other star contributes solar flux.
+        for s in &mut w.galaxy.stars {
+            if s.id != star.id {
+                s.pos = Vec2::new(50_000.0, 50_000.0);
+            }
+        }
+        w.galaxy.star_grid =
+            crate::world::StarSpatialGrid::build(&w.galaxy.stars, w.galaxy.map_half_size);
+
+        // 1. In the outer extraction halo (outside tighter ramp threshold): pinned at 0.5x.
+        let outer_r = star.harvest_ramp_distance() + 120.0;
+        w.navs[0].enter_manual();
+        w.physics[0].pos = star.pos + Vec2::new(outer_r, 0.0);
+        w.physics[0].vel = Vec2::new(0.0, (star.mu / outer_r).sqrt());
+        w.economies[0].star_harvest_ramp.reset();
+        w.step_ticks(120);
+        assert_eq!(w.economies[0].rates.refueling_star, Some(star.id));
+        assert!(!w.economies[0].rates.star_harvest_ramping);
+        assert!((w.economies[0].rates.star_harvest_efficiency - HARVEST_EFF_MIN).abs() < 1e-9);
+
+        // 2. Enter locked orbit inside the ramp threshold: exponential growth 0.5x -> 1.0x (5 yr) -> 2.0x (10 yr).
+        let inner_r = star.radius + 115.0;
+        assert!(inner_r < star.harvest_ramp_distance());
+        w.physics[0].pos = star.pos + Vec2::new(inner_r, 0.0);
+        w.physics[0].vel = Vec2::new(0.0, (star.mu / inner_r).sqrt());
+        w.apply_command(
+            0,
+            Command::SetRoute {
+                stops: vec![RouteStop::OrbitStar {
+                    star_id: star.id,
+                    radius: inner_r,
+                    direction: 1,
+                }],
+            },
+        );
+        w.step_ticks(1);
+        let rate_start = w.economies[0].rates.flows.fuel_in_solar;
+        assert!(w.economies[0].rates.star_harvest_ramping);
+        assert!(w.economies[0].rates.star_harvest_efficiency < 0.51);
+
+        // Step to 5.0 simulation years (300 ticks total -> ~1.0x).
+        w.step_ticks(299);
+        assert!(
+            (w.economies[0].rates.star_harvest_efficiency - 1.0).abs() < 0.02,
+            "expected ~1.0x at 5 yr, got {}",
+            w.economies[0].rates.star_harvest_efficiency
+        );
+
+        // Step to 10.0+ simulation years (660 ticks total -> capped at 2.0x).
+        w.step_ticks(360);
+        let rate_peak = w.economies[0].rates.flows.fuel_in_solar;
+        assert!((w.economies[0].rates.star_harvest_efficiency - HARVEST_EFF_MAX).abs() < 1e-9);
+        assert!(
+            (rate_peak / rate_start - 4.0).abs() < 0.1,
+            "peak solar harvest ({rate_peak}) should be ~4x entry rate ({rate_start})"
+        );
+
+        // 3. Push ship outside the ramp threshold -> immediate hard reset back to 0.5x.
+        w.navs[0].enter_manual();
+        w.physics[0].pos = star.pos + Vec2::new(outer_r, 0.0);
+        w.physics[0].vel = Vec2::new(0.0, (star.mu / outer_r).sqrt());
+        w.step_ticks(1);
+        assert!(!w.economies[0].rates.star_harvest_ramping);
+        assert!((w.economies[0].rates.star_harvest_efficiency - HARVEST_EFF_MIN).abs() < 1e-9);
+    }
+
+    #[test]
+    fn planet_harvest_efficiency_ramps_inside_threshold_and_hard_resets_outside() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            pulsar_count: 0,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        let hab = w
+            .galaxy
+            .planets
+            .iter()
+            .find(|p| p.kind == PlanetKind::Habitable)
+            .unwrap()
+            .clone();
+        let star = w.galaxy.stars[hab.star_id as usize].clone();
+
+        // 1. Place ship in outer extraction halo (beyond ramp threshold, inside extract_distance).
+        let outer_d = (hab.harvest_ramp_distance() + hab.extract_distance()) * 0.5;
+        assert!(outer_d > hab.harvest_ramp_distance() && outer_d < hab.extract_distance());
+        w.navs[0].enter_manual();
+        let p_pos = hab.position_at(star.pos, w.time);
+        let radial = (p_pos - star.pos).normalized_or_zero();
+        w.physics[0].pos = p_pos + radial * outer_d;
+        w.physics[0].vel = hab.velocity_at(w.time);
+        w.step_ticks(1);
+        assert_eq!(w.economies[0].rates.extracting_planet, Some(hab.id));
+        assert!(!w.economies[0].rates.planet_harvest_ramping);
+        assert!((w.economies[0].rates.planet_harvest_efficiency - HARVEST_EFF_MIN).abs() < 1e-9);
+
+        // 2. Lock tight orbit inside ramp threshold: efficiency ramps 0.5x -> 1.0x -> 2.0x.
+        let orbit_r = (hab.radius * 2.1 + 26.0).max(46.0);
+        assert!(orbit_r < hab.harvest_ramp_distance());
+        let p_pos = hab.position_at(star.pos, w.time);
+        let p_vel = hab.velocity_at(w.time);
+        let radial = (p_pos - star.pos).normalized_or_zero();
+        let tangent = Vec2::new(-radial.y, radial.x);
+        w.physics[0].pos = p_pos + radial * orbit_r;
+        w.physics[0].vel = p_vel + tangent * (hab.mu / orbit_r).sqrt();
+        w.economies[0].resources.fuel = 180.0;
+        w.apply_command(
+            0,
+            Command::SetRoute {
+                stops: vec![RouteStop::OrbitPlanet {
+                    planet_id: hab.id,
+                    radius: orbit_r,
+                    direction: 1,
+                }],
+            },
+        );
+        w.step_ticks(1);
+        let bio_start = w.economies[0].rates.flows.biomass_in_planet;
+        assert!(w.economies[0].rates.planet_harvest_ramping);
+        assert!(w.economies[0].rates.planet_harvest_efficiency < 0.51);
+
+        // 5 yr -> ~1.0x
+        w.step_ticks(299);
+        assert!(
+            (w.economies[0].rates.planet_harvest_efficiency - 1.0).abs() < 0.02,
+            "expected ~1.0x at 5 yr, got {}",
+            w.economies[0].rates.planet_harvest_efficiency
+        );
+
+        // 10+ yr -> capped at 2.0x
+        w.step_ticks(360);
+        let bio_peak = w.economies[0].rates.flows.biomass_in_planet;
+        assert!((w.economies[0].rates.planet_harvest_efficiency - HARVEST_EFF_MAX).abs() < 1e-9);
+        assert!(
+            (bio_peak / bio_start - 4.0).abs() < 0.1,
+            "peak biomass harvest ({bio_peak}) should be ~4x entry rate ({bio_start})"
+        );
+
+        // 3. Drive ship outside the inner ramp threshold -> immediate hard reset to 0.5x.
+        w.navs[0].enter_manual();
+        let p_pos = hab.position_at(star.pos, w.time);
+        let radial = (p_pos - star.pos).normalized_or_zero();
+        w.physics[0].pos = p_pos + radial * outer_d;
+        w.physics[0].vel = hab.velocity_at(w.time);
+        w.step_ticks(1);
+        assert_eq!(w.economies[0].rates.extracting_planet, Some(hab.id));
+        assert!(!w.economies[0].rates.planet_harvest_ramping);
+        assert!((w.economies[0].rates.planet_harvest_efficiency - HARVEST_EFF_MIN).abs() < 1e-9);
     }
 }

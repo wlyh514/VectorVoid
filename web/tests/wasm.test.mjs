@@ -44,6 +44,10 @@ test('vv_wasm.wasm initializes, steps, applies commands, and returns valid Playe
   assert.ok(catalog.base_pop_growth_rate > 0);
   assert.ok(catalog.crew_activate_rate > 0);
   assert.ok(catalog.crew_transfer_rate > catalog.crew_activate_rate);
+  assert.equal(catalog.harvest_eff_min, 0.5);
+  assert.equal(catalog.harvest_eff_max, 2.0);
+  assert.ok(catalog.star_harvest_ramp_margin > 0);
+  assert.ok(catalog.planet_harvest_ramp_ratio > 0 && catalog.planet_harvest_ramp_ratio < 1);
   const whTech = catalog.techs.find((t) => t.id === 'wormhole_stabilization');
   assert.ok(whTech && whTech.unlocks_wormhole_travel === true);
 
