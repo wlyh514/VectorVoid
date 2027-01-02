@@ -4,18 +4,19 @@ use vv_core::{
         AbilityStats, BlueprintSpec, LootTableEntry, SpecialProjectKind, SpecialProjectQueue,
         SpecialProjectSpec, SpecialRewardKind, TechCategory, TechSpec, WeaponStats,
     },
-    combat::{CombatTracer, ProjectileKind},
+    combat::{CombatTracer, ProjectileKind, SalvageItemKind},
     npc::NonCivKind,
     protocol::{
-        CivSummary, CivTraceView, ContactShipView, DebrisView, FogStampView, MiniBlackholeView,
-        NonCivEntityView, OwnShipView, PlanetView, SpecialProjectView, StarView, TorpedoView,
-        TracePointView, TraceSegmentView, ViewHistory, WarpGateView, WormholeView,
+        CivSummary, CivTraceView, ContactShipView, DebrisView, FactoryJobView, FogStampView,
+        MiniBlackholeView, NonCivEntityView, OwnShipView, PlanetView, SalvageItemView,
+        SpecialProjectView, StarView, TorpedoView, TracePointView, TraceSegmentView, ViewHistory,
+        WarpGateView, WormholeView,
     },
     ship::{EconomyRates, ResourceFlows},
     world::{DustCloud, DustLobe, ProjectHost},
     BlueprintId, Command, DeathReason, DeathWalls, FacilityKind, FacilityMode, FacilitySlot,
     GameEvent, GateStatus, MatchConfig, MatchState, ModuleItem, NavMode, PlanetKind, PlayerView,
-    ResourcePool, RoutePreview, RouteStop, StarStyle, StaticCatalog, TechId, Vec2,
+    ResourceKind, ResourcePool, RoutePreview, RouteStop, StarStyle, StaticCatalog, TechId, Vec2,
 };
 
 // Keep wire numbers independent of the core enums' Rust discriminants.
@@ -73,6 +74,7 @@ wire_enum!(SpecialProjectKind {
     AncientDataVault, PrecursorRelic, SolarAnomaly, DerelictShipyard, BioSanctuary, GateCipher,
 });
 wire_enum!(NonCivKind { GateGuardian });
+wire_enum!(ResourceKind { Fuel, Biomass, Mineral });
 
 impl From<PlayerView> for wire::PlayerView {
     fn from(v: PlayerView) -> Self {
@@ -222,7 +224,7 @@ impl From<OwnShipView> for wire::OwnShipView {
             weapon_cooldowns: v.weapon_cooldowns.into(),
             inventory: v.inventory.into_iter().map(Into::into).collect(),
             auto_equip: v.auto_equip,
-            factory_queue: v.factory_queue.into_iter().map(|id| wire::BlueprintId::from(id) as i32).collect(),
+            factory_queue: v.factory_queue.into_iter().map(Into::into).collect(),
             factory_progress: v.factory_progress,
             rates: Some(v.rates.into()),
             completed_tech_mask: v.completed_tech_mask,
@@ -252,13 +254,35 @@ impl From<ModuleItem> for wire::ModuleItem {
     }
 }
 
+impl From<FactoryJobView> for wire::FactoryJob {
+    fn from(v: FactoryJobView) -> Self {
+        use wire::factory_job::{Build, Dismantle, Kind};
+        Self {
+            kind: Some(match v {
+                FactoryJobView::Build { blueprint } => Kind::Build(Build {
+                    blueprint: wire::BlueprintId::from(blueprint) as i32,
+                }),
+                FactoryJobView::Dismantle { item_id, blueprint } => Kind::Dismantle(Dismantle {
+                    item_id,
+                    blueprint: wire::BlueprintId::from(blueprint) as i32,
+                }),
+            }),
+        }
+    }
+}
+
 impl From<FacilitySlot> for wire::FacilitySlot {
     fn from(v: FacilitySlot) -> Self {
-        use wire::facility_slot::{Active, Equipping, State};
+        use wire::facility_slot::{Active, Equipping, State, Unequipping};
         Self {
             state: Some(match v {
                 FacilitySlot::Empty => State::Empty(wire::Empty {}),
                 FacilitySlot::Equipping { module, remaining, total } => State::Equipping(Equipping {
+                    module: Some(module.into()),
+                    remaining,
+                    total,
+                }),
+                FacilitySlot::Unequipping { module, remaining, total } => State::Unequipping(Unequipping {
                     module: Some(module.into()),
                     remaining,
                     total,
@@ -500,6 +524,24 @@ impl From<CombatTracer> for wire::CombatTracer {
     }
 }
 
+impl From<SalvageItemView> for wire::SalvageItem {
+    fn from(v: SalvageItemView) -> Self {
+        use wire::salvage_item::Item;
+        Self {
+            salvage_id: v.salvage_id,
+            item: Some(match v.item {
+                SalvageItemKind::Resource { resource } => {
+                    Item::Resource(wire::ResourceKind::from(resource) as i32)
+                }
+                SalvageItemKind::Module { module } => Item::Module(module.into()),
+                SalvageItemKind::Tech { tech } => Item::Tech(wire::TechId::from(tech) as i32),
+            }),
+            salvage_time: v.salvage_time,
+            amount: v.amount,
+        }
+    }
+}
+
 impl From<DebrisView> for wire::DebrisView {
     fn from(v: DebrisView) -> Self {
         Self {
@@ -510,6 +552,8 @@ impl From<DebrisView> for wire::DebrisView {
             resources: Some(v.resources.into()),
             module_count: v.module_count as u32,
             salvage_progress: v.salvage_progress,
+            items: v.items.into_iter().map(Into::into).collect(),
+            active_salvage_id: v.active_salvage_id,
         }
     }
 }
@@ -599,8 +643,8 @@ impl From<RoutePreview> for wire::RoutePreview {
 impl From<GameEvent> for wire::GameEvent {
     fn from(v: GameEvent) -> Self {
         use wire::game_event::{
-            GateActivated, Kind, LootSalvaged, ModuleBuilt, ShipDestroyed, ShipExtracted,
-            SpecialProjectCompleted, TechCompleted, UnderAttack,
+            GateActivated, Kind, LootSalvaged, ModuleBuilt, ModuleDismantled, ShipDestroyed,
+            ShipExtracted, SpecialProjectCompleted, TechCompleted, TechSalvaged, UnderAttack,
         };
         let (time, kind) = match v {
             GameEvent::TechCompleted { time, tech } => (time, Kind::TechCompleted(TechCompleted {
@@ -619,6 +663,15 @@ impl From<GameEvent> for wire::GameEvent {
             GameEvent::LootSalvaged { time, blueprint } => (time, Kind::LootSalvaged(LootSalvaged {
                 blueprint: wire::BlueprintId::from(blueprint) as i32,
             })),
+            GameEvent::TechSalvaged { time, tech } => (time, Kind::TechSalvaged(TechSalvaged {
+                tech: wire::TechId::from(tech) as i32,
+            })),
+            GameEvent::ModuleDismantled { time, blueprint } => (
+                time,
+                Kind::ModuleDismantled(ModuleDismantled {
+                    blueprint: wire::BlueprintId::from(blueprint) as i32,
+                }),
+            ),
             GameEvent::UnderAttack { time, attacker_name, weapon } => (time, Kind::UnderAttack(UnderAttack {
                 attacker_name,
                 weapon: wire::ProjectileKind::from(weapon) as i32,
@@ -667,6 +720,9 @@ impl From<StaticCatalog> for wire::StaticCatalog {
             planet_harvest_ramp_ratio: v.planet_harvest_ramp_ratio,
             harvest_eff_min: v.harvest_eff_min,
             harvest_eff_max: v.harvest_eff_max,
+            unequip_time_ratio: v.unequip_time_ratio,
+            dismantle_refund_ratio: v.dismantle_refund_ratio,
+            dismantle_work_ratio: v.dismantle_work_ratio,
             blueprints: v.blueprints.iter().copied().map(Into::into).collect(),
             techs: v.techs.iter().copied().map(Into::into).collect(),
             special_projects: v.special_projects.iter().copied().map(Into::into).collect(),
@@ -898,7 +954,12 @@ impl TryFrom<wire::Command> for Command {
             },
             Action::SetAutoEquip(v) => Self::SetAutoEquip { enabled: v.enabled },
             Action::QueueFactory(v) => Self::QueueFactory { blueprint: Decoded::try_from(v.blueprint)?.0 },
+            Action::DismantleModule(v) => Self::DismantleModule { item_id: v.item_id },
             Action::CancelFactoryQueue(v) => Self::CancelFactoryQueue { queue_index: v.queue_index as usize },
+            Action::SetDebrisSalvageOrder(v) => Self::SetDebrisSalvageOrder {
+                debris_id: v.debris_id,
+                order: v.order,
+            },
             Action::SetResearchProjects(v) => Self::SetResearchProjects {
                 projects: v.projects.into_iter().map(|id| Decoded::try_from(id).map(|decoded| decoded.0)).collect::<Result<_, _>>()?,
             },

@@ -201,6 +201,27 @@ pub struct BlueprintSpec {
     pub ability: Option<AbilityStats>,
 }
 
+impl BlueprintSpec {
+    #[inline]
+    pub fn unequip_time(&self) -> f64 {
+        self.equip_time * crate::ship::UNEQUIP_TIME_RATIO
+    }
+
+    #[inline]
+    pub fn dismantle_work(&self) -> f64 {
+        self.build_work * crate::ship::DISMANTLE_WORK_RATIO
+    }
+
+    #[inline]
+    pub fn dismantle_yield(&self) -> ResourcePool {
+        ResourcePool::new(
+            self.build_cost.fuel * crate::ship::DISMANTLE_REFUND_RATIO,
+            self.build_cost.biomass * crate::ship::DISMANTLE_REFUND_RATIO,
+            self.build_cost.mineral * crate::ship::DISMANTLE_REFUND_RATIO,
+        )
+    }
+}
+
 pub const BLUEPRINTS: [BlueprintSpec; BLUEPRINT_COUNT] = [
     BlueprintSpec {
         id: BlueprintId::ResearchLab,
@@ -1105,6 +1126,9 @@ pub struct StaticCatalog {
     pub planet_harvest_ramp_ratio: f64,
     pub harvest_eff_min: f64,
     pub harvest_eff_max: f64,
+    pub unequip_time_ratio: f64,
+    pub dismantle_refund_ratio: f64,
+    pub dismantle_work_ratio: f64,
     pub blueprints: &'static [BlueprintSpec],
     pub techs: &'static [TechSpec],
     pub special_projects: &'static [SpecialProjectSpec],

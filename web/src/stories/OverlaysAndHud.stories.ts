@@ -11,6 +11,7 @@ import { gameMenuHtml, type MenuState } from '../ui/gameMenu.ts';
 import { createInspectionControls } from '../ui/inspectionControls.ts';
 import { createLobbyPanel } from '../ui/lobbyPanel.ts';
 import {
+  bindPanelActions,
   formatSigned,
   renderContextInspector,
   renderGuideResourcesHtml,
@@ -203,12 +204,36 @@ export const ContextInspectors: StoryObj = {
       { kind: 'debris', debrisId: 300 },
     ];
 
+    let currentView = view;
     for (const sel of selections) {
       const wrap = document.createElement('div');
       wrap.className = 'sb-inspector-wrap';
       const el = document.createElement('aside');
       el.className = 'context-inspector';
-      renderContextInspector(el, sel, view, MOCK_CATALOG);
+      renderContextInspector(el, sel, currentView, MOCK_CATALOG);
+      if (sel.kind === 'debris') {
+        bindPanelActions(el, () => currentView, {
+          send: (cmd) => {
+            if (cmd.type === 'set_debris_salvage_order') {
+              currentView = {
+                ...currentView,
+                debris: currentView.debris.map((d) =>
+                  d.id === cmd.debris_id
+                    ? {
+                        ...d,
+                        items: cmd.order
+                          .map((id) => d.items.find((item) => item.salvage_id === id))
+                          .filter((item): item is NonNullable<typeof item> => item !== undefined),
+                      }
+                    : d,
+                ),
+              };
+              renderContextInspector(el, sel, currentView, MOCK_CATALOG);
+            }
+          },
+          clearSelection: () => {},
+        });
+      }
       wrap.appendChild(el);
       grid.appendChild(wrap);
     }

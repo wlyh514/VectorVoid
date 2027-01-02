@@ -1683,8 +1683,10 @@ select:focus-visible {
 
 .ship-main-col,
 .ship-queue-col {
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 9px;
@@ -2151,6 +2153,15 @@ button.queue-row.is-clickable:hover {
   gap: 6px;
   font-size: 11.5px;
   justify-content: flex-start;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.queue-row.is-compact .route-label > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ship-bp-filters {
@@ -2951,6 +2962,279 @@ button.bp-card.is-selectable:disabled {
 
 .slot-card.is-equipping {
   border-color: #7d643d;
+}
+
+.slot-card.is-unequipping {
+  border-color: rgba(242, 182, 109, 0.55);
+  background: rgba(48, 34, 16, 0.36);
+}
+
+.item-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.btn-sm.icon-only-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+.dismantle-btn {
+  border-color: rgba(242, 182, 109, 0.38);
+  color: #f6cfa0;
+}
+
+.dismantle-btn:hover:not(:disabled) {
+  border-color: rgba(242, 182, 109, 0.78);
+  background: rgba(84, 58, 22, 0.55);
+}
+
+.queue-active-card.is-dismantle-job,
+.queue-row.is-dismantle-job {
+  border-color: rgba(242, 182, 109, 0.45);
+}
+
+/* Debris Scavenging Panel (drag-to-reorder sequence) */
+.context-inspector:has(.debris-salvage-list) {
+  width: min(360px, calc(100% - var(--dock-w) - 28px));
+}
+
+.debris-salvage-section {
+  display: grid;
+  gap: 5px;
+  border-top: 1px solid var(--line);
+  padding-top: 7px;
+  min-width: 0;
+}
+
+.debris-empty-note {
+  margin: 0;
+  font-size: 11px;
+}
+
+.debris-salvage-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  max-height: 224px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+.debris-salvage-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--slot-accent, var(--line-strong));
+  border-radius: 3px;
+  background: rgba(14, 27, 43, 0.78);
+  cursor: grab;
+  user-select: none;
+  touch-action: pan-y;
+  transition: background 120ms ease, border-color 120ms ease, opacity 120ms ease;
+}
+
+.debris-salvage-row:hover {
+  border-color: var(--line-strong);
+  background: rgba(20, 38, 60, 0.92);
+}
+
+.debris-salvage-row.is-gate-key {
+  background: rgba(14, 42, 56, 0.85);
+  border-color: rgba(56, 232, 255, 0.45);
+}
+
+.debris-salvage-row.is-salvaging {
+  border-color: rgba(92, 224, 160, 0.65);
+  background: rgba(16, 42, 46, 0.88);
+}
+
+.debris-salvage-row.is-known {
+  opacity: 0.56;
+}
+
+.debris-salvage-row.is-dragging {
+  opacity: 0.48;
+  cursor: grabbing;
+  border-style: dashed;
+}
+
+.debris-salvage-list.is-reordering .debris-salvage-row {
+  cursor: grabbing;
+}
+
+.debris-salvage-row.is-drop-before::before,
+.debris-salvage-row.is-drop-after::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: #4fd1c5;
+  box-shadow: 0 0 8px rgba(79, 209, 197, 0.8);
+  pointer-events: none;
+}
+
+.debris-salvage-row.is-drop-before::before {
+  top: -3px;
+}
+
+.debris-salvage-row.is-drop-after::after {
+  bottom: -3px;
+}
+
+.is-readonly .debris-salvage-row {
+  cursor: default;
+}
+
+.is-readonly .debris-drag-handle {
+  opacity: 0.25;
+  touch-action: auto;
+  cursor: default;
+}
+
+.debris-drag-handle {
+  display: inline-grid;
+  place-items: center;
+  padding: 4px 1px;
+  color: var(--muted);
+  flex: 0 0 auto;
+  cursor: grab;
+  touch-action: none;
+}
+
+.debris-order-idx {
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 2px;
+  background: #091220;
+  color: var(--muted);
+  font: 10px var(--mono);
+  flex: 0 0 auto;
+}
+
+.debris-row-main {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: grid;
+  gap: 3px;
+}
+
+.debris-row-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.debris-row-name {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.debris-res-amt {
+  font-size: 11px;
+  color: var(--slot-accent, var(--text));
+  flex: 0 0 auto;
+}
+
+.debris-class-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 3px;
+  border: 1px solid var(--line);
+  background: rgba(9, 18, 32, 0.72);
+  flex: 0 0 auto;
+}
+
+.debris-class-icon.is-tech {
+  border-color: rgba(179, 140, 247, 0.42);
+  background: rgba(58, 34, 92, 0.42);
+}
+
+.debris-class-icon.is-gate-key {
+  border-color: rgba(56, 232, 255, 0.55);
+  background: rgba(12, 54, 72, 0.55);
+}
+
+.debris-class-icon.is-module {
+  border-color: rgba(223, 155, 116, 0.38);
+  background: rgba(62, 40, 24, 0.38);
+}
+
+.debris-class-icon.is-known {
+  border-color: rgba(104, 128, 155, 0.35);
+}
+
+.debris-row-dur {
+  font-size: 10px;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+
+.debris-row-moves {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.debris-move-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  background: rgba(9, 18, 32, 0.76);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.debris-move-btn:hover:not(:disabled) {
+  border-color: var(--cyan);
+  background: rgba(18, 46, 62, 0.85);
+  color: #e6f4ff;
+}
+
+.debris-move-btn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
+.debris-row-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.debris-row-progress .queue-progress-track {
+  flex: 1 1 auto;
+}
+
+.debris-row-progress .mono-val {
+  font-size: 10px;
+  color: #6ee7a8;
 }
 
 .slot-top {
@@ -3948,11 +4232,29 @@ body[data-screen='game'] > #front-shell {
     right: 10px;
   }
 
-  .context-inspector {
+  .context-inspector,
+  .context-inspector:has(.debris-salvage-list) {
     left: 10px;
     right: 10px;
     width: auto;
     bottom: 100px;
+    max-height: calc(100dvh - 156px);
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+  }
+
+  .debris-salvage-list {
+    max-height: min(210px, 36dvh);
+  }
+
+  .debris-drag-handle {
+    padding: 6px 4px;
+  }
+
+  .debris-move-btn {
+    width: 28px;
+    height: 28px;
   }
 
   .chart-footer {

@@ -117,6 +117,11 @@ const navMode = enumCodec<Domain.NavMode, Wire.NavMode>({
   orbiting: Wire.NavMode.ORBITING,
   following: Wire.NavMode.FOLLOWING,
 });
+const resourceKind = enumCodec<Domain.ResourceKind, Wire.ResourceKind>({
+  fuel: Wire.ResourceKind.FUEL,
+  biomass: Wire.ResourceKind.BIOMASS,
+  mineral: Wire.ResourceKind.MINERAL,
+});
 
 function fromVec({ x, y }: Wire.Vec2): Domain.Vec2 {
   return { x, y };
@@ -224,6 +229,9 @@ export function fromCatalog(c: Wire.StaticCatalog): Domain.StaticCatalog {
     planet_harvest_ramp_ratio: c.planetHarvestRampRatio,
     harvest_eff_min: c.harvestEffMin,
     harvest_eff_max: c.harvestEffMax,
+    unequip_time_ratio: c.unequipTimeRatio,
+    dismantle_refund_ratio: c.dismantleRefundRatio,
+    dismantle_work_ratio: c.dismantleWorkRatio,
     blueprints: c.blueprints.map(fromBlueprint), techs: c.techs.map(fromTech),
     special_projects: c.specialProjects.map(fromSpecialProjectSpec),
   };
@@ -233,12 +241,31 @@ function fromModule(m: Wire.ModuleItem): Domain.ModuleItem {
   return { item_id: m.itemId, blueprint: blueprint.decode(m.blueprint) };
 }
 
+function fromFactoryJob({ kind }: Wire.FactoryJob): Domain.FactoryJobView {
+  switch (kind.case) {
+    case 'build':
+      return { kind: 'build', blueprint: blueprint.decode(kind.value.blueprint) };
+    case 'dismantle':
+      return {
+        kind: 'dismantle',
+        item_id: kind.value.itemId,
+        blueprint: blueprint.decode(kind.value.blueprint),
+      };
+    default:
+      throw new Error('Missing or unsupported factory job kind');
+  }
+}
+
 function fromSlot({ state }: Wire.FacilitySlot): Domain.FacilitySlot {
   switch (state.case) {
     case 'empty': return { state: 'empty' };
     case 'equipping': {
       const { module, remaining, total } = state.value;
       return { state: 'equipping', module: fromModule(required(module, 'equipping module')), remaining, total };
+    }
+    case 'unequipping': {
+      const { module, remaining, total } = state.value;
+      return { state: 'unequipping', module: fromModule(required(module, 'unequipping module')), remaining, total };
     }
     case 'active':
       return {
@@ -300,6 +327,8 @@ function fromGameEvent({ kind, time }: Wire.GameEvent): Domain.GameEvent {
     case 'shipDestroyed': return { kind: 'ship_destroyed', time, ship_name: kind.value.shipName, reason: deathReason.decode(kind.value.reason) };
     case 'shipExtracted': return { kind: 'ship_extracted', time, ship_name: kind.value.shipName };
     case 'lootSalvaged': return { kind: 'loot_salvaged', time, blueprint: blueprint.decode(kind.value.blueprint) };
+    case 'techSalvaged': return { kind: 'tech_salvaged', time, tech: tech.decode(kind.value.tech) };
+    case 'moduleDismantled': return { kind: 'module_dismantled', time, blueprint: blueprint.decode(kind.value.blueprint) };
     case 'underAttack': return { kind: 'under_attack', time, attacker_name: kind.value.attackerName, weapon: projectileKind.decode(kind.value.weapon) };
     case 'wallWarning': return { kind: 'wall_warning', time };
     case 'specialProjectCompleted':
@@ -357,7 +386,7 @@ function fromOwnShip(s: Wire.OwnShipView): Domain.OwnShipView {
     population: s.population, max_population: s.maxPopulation, active_ratio: s.activeRatio, biomass_depleted: s.biomassDepleted,
     slots: s.slots.map(fromSlot), weapon_cooldowns: s.weaponCooldowns, inventory: s.inventory.map(fromModule),
     auto_equip: s.autoEquip,
-    factory_queue: s.factoryQueue.map(blueprint.decode), factory_progress: s.factoryProgress,
+    factory_queue: s.factoryQueue.map(fromFactoryJob), factory_progress: s.factoryProgress,
     active_special_project: s.activeSpecialProject ?? null,
     rates: fromRates(required(s.rates, 'ship economy rates')), completed_tech_mask: s.completedTechMask,
     tech_progress: s.techProgress, active_projects: s.activeProjects.map(tech.decode),
@@ -390,7 +419,7 @@ function applyOwnShip(s: Domain.OwnShipView, p: Wire.OwnShipPatch): Domain.OwnSh
     weapon_cooldowns: p.weaponCooldowns?.items ?? s.weapon_cooldowns,
     inventory: p.inventory ? p.inventory.items.map(fromModule) : s.inventory,
     auto_equip: p.autoEquip ?? s.auto_equip,
-    factory_queue: p.factoryQueue ? p.factoryQueue.items.map(blueprint.decode) : s.factory_queue,
+    factory_queue: p.factoryQueue ? p.factoryQueue.items.map(fromFactoryJob) : s.factory_queue,
     factory_progress: p.factoryProgress ?? s.factory_progress,
     active_special_project: p.activeSpecialProject ? p.activeSpecialProject.value ?? null : s.active_special_project,
     rates: p.rates ? fromRates(p.rates) : s.rates,
@@ -516,11 +545,36 @@ function fromTracer(t: Wire.CombatTracer): Domain.CombatTracer {
   };
 }
 
+function fromSalvageItem(s: Wire.SalvageItem): Domain.SalvageItemView {
+  let item: Domain.SalvageItemKind;
+  switch (s.item.case) {
+    case 'resource':
+      item = { kind: 'resource', resource: resourceKind.decode(s.item.value) };
+      break;
+    case 'module':
+      item = { kind: 'module', module: fromModule(s.item.value) };
+      break;
+    case 'tech':
+      item = { kind: 'tech', tech: tech.decode(s.item.value) };
+      break;
+    default:
+      throw new Error('Missing or unsupported salvage item kind');
+  }
+  return {
+    salvage_id: s.salvageId,
+    item,
+    salvage_time: s.salvageTime,
+    amount: s.amount,
+  };
+}
+
 function fromDebris(d: Wire.DebrisView): Domain.DebrisView {
   return {
     id: d.id, original_ship_name: d.originalShipName, color: d.color, pos: fromVec(required(d.pos, 'debris position')),
     resources: fromResources(required(d.resources, 'debris resources')), module_count: d.moduleCount,
     salvage_progress: d.salvageProgress,
+    active_salvage_id: d.activeSalvageId ?? null,
+    items: d.items.map(fromSalvageItem),
   };
 }
 
@@ -669,7 +723,9 @@ export function toCommand(c: Domain.Command): MessageInitShape<typeof Wire.Comma
     case 'set_slot_mode': return { action: { case: 'setSlotMode', value: { slotIndex: c.slot_index, mode: facilityMode.encode(c.mode) } } };
     case 'set_auto_equip': return { action: { case: 'setAutoEquip', value: { enabled: c.enabled } } };
     case 'queue_factory': return { action: { case: 'queueFactory', value: { blueprint: blueprint.encode(c.blueprint) } } };
+    case 'dismantle_module': return { action: { case: 'dismantleModule', value: { itemId: c.item_id } } };
     case 'cancel_factory_queue': return { action: { case: 'cancelFactoryQueue', value: { queueIndex: c.queue_index } } };
+    case 'set_debris_salvage_order': return { action: { case: 'setDebrisSalvageOrder', value: { debrisId: c.debris_id, order: [...c.order] } } };
     case 'set_research_projects': return { action: { case: 'setResearchProjects', value: { projects: c.projects.map(tech.encode) } } };
     case 'set_target_ship':
       return { action: { case: 'setTargetShip', value: c.target_id === null ? {} : { targetId: c.target_id } } };

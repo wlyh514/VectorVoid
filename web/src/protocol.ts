@@ -162,6 +162,9 @@ export interface StaticCatalog {
   readonly planet_harvest_ramp_ratio: number;
   readonly harvest_eff_min: number;
   readonly harvest_eff_max: number;
+  readonly unequip_time_ratio: number;
+  readonly dismantle_refund_ratio: number;
+  readonly dismantle_work_ratio: number;
   readonly blueprints: readonly BlueprintSpec[];
   readonly techs: readonly TechSpec[];
   readonly special_projects: readonly SpecialProjectSpec[];
@@ -187,12 +190,22 @@ export type FacilitySlot =
       readonly total: number;
     }
   | {
+      readonly state: 'unequipping';
+      readonly module: ModuleItem;
+      readonly remaining: number;
+      readonly total: number;
+    }
+  | {
       readonly state: 'active';
       readonly module: ModuleItem;
       readonly mode: FacilityMode;
       readonly workers: number;
       readonly target_workers: number;
     };
+
+export type FactoryJobView =
+  | { readonly kind: 'build'; readonly blueprint: BlueprintId }
+  | { readonly kind: 'dismantle'; readonly item_id: number; readonly blueprint: BlueprintId };
 
 /** Coordinates are flybys. Star and planet stops capture only at the end of a route. */
 export type RouteStop =
@@ -223,6 +236,8 @@ export type GameEvent =
   | { readonly kind: 'ship_destroyed'; readonly time: number; readonly ship_name: string; readonly reason: DeathReason }
   | { readonly kind: 'ship_extracted'; readonly time: number; readonly ship_name: string }
   | { readonly kind: 'loot_salvaged'; readonly time: number; readonly blueprint: BlueprintId }
+  | { readonly kind: 'tech_salvaged'; readonly time: number; readonly tech: TechId }
+  | { readonly kind: 'module_dismantled'; readonly time: number; readonly blueprint: BlueprintId }
   | { readonly kind: 'under_attack'; readonly time: number; readonly attacker_name: string; readonly weapon: ProjectileKind }
   | { readonly kind: 'wall_warning'; readonly time: number }
   | { readonly kind: 'special_project_completed'; readonly time: number; readonly project_kind: SpecialProjectKind; readonly reward: SpecialRewardKind };
@@ -347,7 +362,7 @@ export interface OwnShipView {
   readonly weapon_cooldowns: readonly number[];
   readonly inventory: readonly ModuleItem[];
   readonly auto_equip: boolean;
-  readonly factory_queue: readonly BlueprintId[];
+  readonly factory_queue: readonly FactoryJobView[];
   readonly factory_progress: number;
   readonly active_special_project: number | null;
   readonly rates: EconomyRates;
@@ -414,6 +429,18 @@ export interface CombatTracer {
   readonly max_ttl: number;
 }
 
+export type SalvageItemKind =
+  | { readonly kind: 'resource'; readonly resource: ResourceKind }
+  | { readonly kind: 'module'; readonly module: ModuleItem }
+  | { readonly kind: 'tech'; readonly tech: TechId };
+
+export interface SalvageItemView {
+  readonly salvage_id: number;
+  readonly item: SalvageItemKind;
+  readonly salvage_time: number;
+  readonly amount: number;
+}
+
 export interface DebrisView {
   readonly id: number;
   readonly original_ship_name: string;
@@ -422,6 +449,8 @@ export interface DebrisView {
   readonly resources: ResourcePool;
   readonly module_count: number;
   readonly salvage_progress: number;
+  readonly active_salvage_id: number | null;
+  readonly items: readonly SalvageItemView[];
 }
 
 export interface MiniBlackholeView {
@@ -573,7 +602,9 @@ export type Command =
   | { readonly type: 'set_slot_mode'; readonly slot_index: number; readonly mode: FacilityMode }
   | { readonly type: 'set_auto_equip'; readonly enabled: boolean }
   | { readonly type: 'queue_factory'; readonly blueprint: BlueprintId }
+  | { readonly type: 'dismantle_module'; readonly item_id: number }
   | { readonly type: 'cancel_factory_queue'; readonly queue_index: number }
+  | { readonly type: 'set_debris_salvage_order'; readonly debris_id: number; readonly order: readonly number[] }
   | { readonly type: 'set_research_projects'; readonly projects: readonly TechId[] }
   | { readonly type: 'set_target_ship'; readonly target_id: number | null }
   | { readonly type: 'set_target_entity'; readonly target_id: number | null }

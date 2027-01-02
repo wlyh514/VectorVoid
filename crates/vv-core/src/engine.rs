@@ -4,8 +4,8 @@ use crate::catalog::{
     StaticCatalog, TechCategory, TechId, ALL_TECHS, BLUEPRINTS, SPECIAL_PROJECTS, TECHS, TECH_COUNT,
 };
 use crate::combat::{
-    CombatTracer, DebrisField, MiniBlackhole, ProjectileKind, Torpedo, DEBRIS_LOOT_RADIUS,
-    DEBRIS_MODULE_SALVAGE_TIME, DEBRIS_RESOURCE_SIPHON_RATE, MINI_BLACKHOLE_MU,
+    CombatTracer, DebrisField, MiniBlackhole, ProjectileKind, SalvageItem, SalvageItemKind,
+    Torpedo, DEBRIS_LOOT_RADIUS, DEBRIS_RESOURCE_SIPHON_RATE, MINI_BLACKHOLE_MU,
     MINI_BLACKHOLE_RADIUS, TORPEDO_BLAST_RADIUS, TORPEDO_DAMAGE, TORPEDO_LIFETIME,
 };
 use crate::history::WorldHistory;
@@ -19,18 +19,18 @@ use crate::physics::{
     GRAVITY_RANGE_SQ, SHIP_RADIUS, SIM_DT,
 };
 use crate::protocol::{
-    CivSummary, Command, ContactShipView, DebrisView, GameEvent, MatchConfig, MatchState,
-    TorpedoView, MiniBlackholeView, NonCivEntityView, OwnShipView, PlanetView, PlayerView,
-    SpecialProjectView, StarView, WarpGateView, WormholeView,
+    CivSummary, Command, ContactShipView, DebrisView, FactoryJobView, GameEvent, MatchConfig,
+    MatchState, MiniBlackholeView, NonCivEntityView, OwnShipView, PlanetView, PlayerView,
+    SalvageItemView, SpecialProjectView, StarView, TorpedoView, WarpGateView, WormholeView,
 };
 use crate::ship::{
     AiPersonality, CombatTarget, DeathReason, EconomyRates, FacilityMode, FacilitySlot,
-    HarvestRamp, ModuleItem, NavMode, OrbitFollowLock, RouteStop, ShipCombat, ShipEconomy,
-    ShipHull, ShipId, ShipIntel, ShipMeta, ShipNav, ShipPhysics, ShipTech, BASE_BIOMASS_CAP,
-    BASE_FACTORY_WORK_RATE, BASE_FUEL_CAP, BASE_MAX_HP, BASE_MINERAL_CAP, BASE_POP_CAP,
-    BASE_POP_GROWTH_RATE, BASE_SENSOR_RANGE, CREW_ACTIVATE_RATE, CREW_TRANSFER_RATE,
-    FACILITY_SLOTS, HARVEST_EFF_MAX, HARVEST_EFF_MIN, LV2_SENSOR_MULTIPLIER, MAX_CRUISE_SPEED,
-    MIN_CRUISE_SPEED,
+    FactoryJob, HarvestRamp, ModuleItem, NavMode, OrbitFollowLock, RouteStop, ShipCombat,
+    ShipEconomy, ShipHull, ShipId, ShipIntel, ShipMeta, ShipNav, ShipPhysics, ShipTech,
+    BASE_BIOMASS_CAP, BASE_FACTORY_WORK_RATE, BASE_FUEL_CAP, BASE_MAX_HP, BASE_MINERAL_CAP,
+    BASE_POP_CAP, BASE_POP_GROWTH_RATE, BASE_SENSOR_RANGE, CREW_ACTIVATE_RATE, CREW_TRANSFER_RATE,
+    DISMANTLE_REFUND_RATIO, DISMANTLE_WORK_RATIO, FACILITY_SLOTS, HARVEST_EFF_MAX, HARVEST_EFF_MIN,
+    LV2_SENSOR_MULTIPLIER, MAX_CRUISE_SPEED, MIN_CRUISE_SPEED, UNEQUIP_TIME_RATIO,
 };
 use crate::world::{
     Galaxy, GateStatus, PlanetKind, ProjectHost, GATE_ACTIVATE_TIME, GATE_DOCK_RADIUS,
@@ -149,6 +149,9 @@ impl GameWorld {
             planet_harvest_ramp_ratio: PLANET_HARVEST_RAMP_RATIO,
             harvest_eff_min: HARVEST_EFF_MIN,
             harvest_eff_max: HARVEST_EFF_MAX,
+            unequip_time_ratio: UNEQUIP_TIME_RATIO,
+            dismantle_refund_ratio: DISMANTLE_REFUND_RATIO,
+            dismantle_work_ratio: DISMANTLE_WORK_RATIO,
             blueprints: &BLUEPRINTS,
             techs: &TECHS,
             special_projects: &SPECIAL_PROJECTS,
@@ -528,32 +531,12 @@ impl GameWorld {
                     return;
                 }
                 let econ = &mut self.economies[idx];
+                // Unequipping takes time, so modules may only be equipped into empty slots.
+                if !econ.slots[slot_index].is_empty() {
+                    return;
+                }
                 if let Some(inv_pos) = econ.inventory.iter().position(|m| m.item_id == item_id) {
                     let item = econ.inventory.remove(inv_pos);
-                    // Return previously equipped/equipping module to inventory if occupied.
-                    // Any active workers on the replaced slot step onto standby instead of vanishing into cryo.
-                    match econ.slots[slot_index] {
-                        FacilitySlot::Empty => {}
-                        FacilitySlot::Equipping { module, .. } => {
-                            econ.inventory.push(module);
-                        }
-                        FacilitySlot::Active {
-                            module, workers, ..
-                        } => {
-                            econ.inventory.push(module);
-                            if workers > 0.0 {
-                                let other_workers: f64 = econ
-                                    .slots
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|&(i, _)| i != slot_index)
-                                    .map(|(_, s)| s.workers())
-                                    .sum();
-                                econ.standby_crew = (econ.standby_crew + workers)
-                                    .min((econ.population - other_workers).max(0.0));
-                            }
-                        }
-                    }
                     econ.slots[slot_index] = FacilitySlot::equipping(item);
                     econ.recompute_caps();
                     econ.recompute_worker_targets();
@@ -565,17 +548,26 @@ impl GameWorld {
                 }
                 let econ = &mut self.economies[idx];
                 match econ.slots[slot_index] {
-                    FacilitySlot::Empty => {}
-                    FacilitySlot::Equipping { module, .. } => {
-                        econ.inventory.push(module);
-                        econ.slots[slot_index] = FacilitySlot::Empty;
+                    FacilitySlot::Empty | FacilitySlot::Unequipping { .. } => {}
+                    FacilitySlot::Equipping {
+                        module,
+                        remaining,
+                        total,
+                    } => {
+                        let elapsed = (total - remaining).max(0.0);
+                        if elapsed <= 0.05 {
+                            econ.inventory.push(module);
+                            econ.slots[slot_index] = FacilitySlot::Empty;
+                        } else {
+                            econ.slots[slot_index] =
+                                FacilitySlot::unequipping_partial(module, elapsed);
+                        }
                         econ.recompute_caps();
                         econ.recompute_worker_targets();
                     }
                     FacilitySlot::Active {
                         module, workers, ..
                     } => {
-                        econ.inventory.push(module);
                         if workers > 0.0 {
                             let other_workers: f64 = econ
                                 .slots
@@ -587,7 +579,7 @@ impl GameWorld {
                             econ.standby_crew = (econ.standby_crew + workers)
                                 .min((econ.population - other_workers).max(0.0));
                         }
-                        econ.slots[slot_index] = FacilitySlot::Empty;
+                        econ.slots[slot_index] = FacilitySlot::unequipping(module);
                         econ.recompute_caps();
                         econ.recompute_worker_targets();
                     }
@@ -619,34 +611,56 @@ impl GameWorld {
                 }
                 let spec = blueprint.spec();
                 if econ.resources.spend(&spec.build_cost) {
-                    econ.factory_queue.push(crate::ship::FactoryJob {
+                    econ.factory_queue.push(FactoryJob::Build {
                         blueprint,
                         paid_for: blueprint,
                     });
+                }
+            }
+            Command::DismantleModule { item_id } => {
+                let econ = &mut self.economies[idx];
+                if econ.factory_queue.len() >= 8 {
+                    return;
+                }
+                if let Some(inv_pos) = econ.inventory.iter().position(|m| m.item_id == item_id) {
+                    let module = econ.inventory.remove(inv_pos);
+                    econ.factory_queue.push(FactoryJob::Dismantle { module });
                 }
             }
             Command::CancelFactoryQueue { queue_index } => {
                 let econ = &mut self.economies[idx];
                 if queue_index < econ.factory_queue.len() {
                     let job = econ.factory_queue.remove(queue_index);
-                    let cost = job.paid_for.spec().build_cost;
-                    let caps = econ.caps;
-                    // Refund 80% on cancel.
-                    econ.resources
-                        .add_clamped(ResourceKind::Fuel, cost.fuel * 0.8, caps.fuel);
-                    econ.resources.add_clamped(
-                        ResourceKind::Biomass,
-                        cost.biomass * 0.8,
-                        caps.biomass,
-                    );
-                    econ.resources.add_clamped(
-                        ResourceKind::Mineral,
-                        cost.mineral * 0.8,
-                        caps.mineral,
-                    );
+                    match job {
+                        FactoryJob::Build { paid_for, .. } => {
+                            let cost = paid_for.spec().build_cost;
+                            let caps = econ.caps;
+                            // Refund 80% on cancel.
+                            econ.resources
+                                .add_clamped(ResourceKind::Fuel, cost.fuel * 0.8, caps.fuel);
+                            econ.resources.add_clamped(
+                                ResourceKind::Biomass,
+                                cost.biomass * 0.8,
+                                caps.biomass,
+                            );
+                            econ.resources.add_clamped(
+                                ResourceKind::Mineral,
+                                cost.mineral * 0.8,
+                                caps.mineral,
+                            );
+                        }
+                        FactoryJob::Dismantle { module } => {
+                            econ.inventory.push(module);
+                        }
+                    }
                     if queue_index == 0 {
                         econ.factory_progress = 0.0;
                     }
+                }
+            }
+            Command::SetDebrisSalvageOrder { debris_id, order } => {
+                if let Some(deb) = self.debris.iter_mut().find(|d| d.id == debris_id) {
+                    deb.set_order_for(ship_id, &order);
                 }
             }
             Command::SetResearchProjects { projects } => {
@@ -1163,23 +1177,51 @@ impl GameWorld {
 
             let econ = &mut self.economies[i];
 
-            // Advance equipping timers.
-            for slot in &mut econ.slots {
-                if let FacilitySlot::Equipping {
-                    module, remaining, ..
-                } = *slot
-                {
-                    let next_rem = remaining - dt;
-                    if next_rem <= 0.0 {
-                        *slot = FacilitySlot::active(module, FacilityMode::Normal);
-                    } else if let FacilitySlot::Equipping {
-                        remaining: ref mut r,
-                        ..
-                    } = slot
-                    {
-                        *r = next_rem;
+            // Advance equipping & unequipping timers.
+            let mut slot_changed = false;
+            let mut unequipped_modules: [Option<ModuleItem>; FACILITY_SLOTS] = [None; FACILITY_SLOTS];
+            for (slot_idx, slot) in econ.slots.iter_mut().enumerate() {
+                match *slot {
+                    FacilitySlot::Equipping {
+                        module, remaining, ..
+                    } => {
+                        let next_rem = remaining - dt;
+                        if next_rem <= 0.0 {
+                            *slot = FacilitySlot::active(module, FacilityMode::Normal);
+                            slot_changed = true;
+                        } else if let FacilitySlot::Equipping {
+                            remaining: ref mut r,
+                            ..
+                        } = slot
+                        {
+                            *r = next_rem;
+                        }
                     }
+                    FacilitySlot::Unequipping {
+                        module, remaining, ..
+                    } => {
+                        let next_rem = remaining - dt;
+                        if next_rem <= 0.0 {
+                            *slot = FacilitySlot::Empty;
+                            unequipped_modules[slot_idx] = Some(module);
+                            slot_changed = true;
+                        } else if let FacilitySlot::Unequipping {
+                            remaining: ref mut r,
+                            ..
+                        } = slot
+                        {
+                            *r = next_rem;
+                        }
+                    }
+                    FacilitySlot::Empty | FacilitySlot::Active { .. } => {}
                 }
+            }
+            for maybe_mod in unequipped_modules.into_iter().flatten() {
+                econ.inventory.push(maybe_mod);
+            }
+            if slot_changed {
+                econ.recompute_caps();
+                econ.recompute_worker_targets();
             }
 
             // Planet orbit resource extraction (Biomass from Habitable, Mineral from Rocky, trace Fuel from Ringed).
@@ -1435,8 +1477,9 @@ impl GameWorld {
                 }
             }
 
-            // Factory module production (or Manufacture special project when active).
+            // Factory module production / dismantling (or Manufacture special project when active).
             let mut built_bp: Option<BlueprintId> = None;
+            let mut dismantled_bp: Option<BlueprintId> = None;
             let mut completed_sp: Option<usize> = None;
             if active_sp_queue == Some(SpecialProjectQueue::Manufacture) {
                 econ.rates.flows.factory_mineral_rate = 0.0;
@@ -1455,17 +1498,49 @@ impl GameWorld {
                 }
             } else if powered_facilities && factory_work > 0.0 && !econ.factory_queue.is_empty() {
                 let job = econ.factory_queue[0];
-                let bp_spec = job.blueprint.spec();
-                let cost = job.paid_for.spec().build_cost;
-                let frac_per_sec = factory_work / bp_spec.build_work.max(1.0);
-                econ.rates.flows.factory_mineral_rate = cost.mineral * frac_per_sec;
-                econ.rates.flows.factory_fuel_rate = cost.fuel * frac_per_sec;
-                econ.rates.flows.factory_biomass_rate = cost.biomass * frac_per_sec;
-                econ.factory_progress += factory_work * dt;
-                if econ.factory_progress >= bp_spec.build_work {
-                    econ.factory_progress = 0.0;
-                    econ.factory_queue.remove(0);
-                    built_bp = Some(job.blueprint);
+                let work_req = job.work_required().max(1.0);
+                match job {
+                    FactoryJob::Build {
+                        blueprint,
+                        paid_for,
+                    } => {
+                        let cost = paid_for.spec().build_cost;
+                        let frac_per_sec = factory_work / work_req;
+                        econ.rates.flows.factory_mineral_rate = cost.mineral * frac_per_sec;
+                        econ.rates.flows.factory_fuel_rate = cost.fuel * frac_per_sec;
+                        econ.rates.flows.factory_biomass_rate = cost.biomass * frac_per_sec;
+                        econ.factory_progress += factory_work * dt;
+                        if econ.factory_progress >= work_req {
+                            econ.factory_progress = 0.0;
+                            econ.factory_queue.remove(0);
+                            built_bp = Some(blueprint);
+                        }
+                    }
+                    FactoryJob::Dismantle { module } => {
+                        econ.rates.flows.factory_mineral_rate = 0.0;
+                        econ.rates.flows.factory_fuel_rate = 0.0;
+                        econ.rates.flows.factory_biomass_rate = 0.0;
+                        econ.factory_progress += factory_work * dt;
+                        if econ.factory_progress >= work_req {
+                            econ.factory_progress = 0.0;
+                            econ.factory_queue.remove(0);
+                            let refund = module.blueprint.spec().dismantle_yield();
+                            let caps = econ.caps;
+                            econ.resources
+                                .add_clamped(ResourceKind::Fuel, refund.fuel, caps.fuel);
+                            econ.resources.add_clamped(
+                                ResourceKind::Biomass,
+                                refund.biomass,
+                                caps.biomass,
+                            );
+                            econ.resources.add_clamped(
+                                ResourceKind::Mineral,
+                                refund.mineral,
+                                caps.mineral,
+                            );
+                            dismantled_bp = Some(module.blueprint);
+                        }
+                    }
                 }
             } else {
                 econ.rates.flows.factory_mineral_rate = 0.0;
@@ -1501,6 +1576,15 @@ impl GameWorld {
                 self.push_event(
                     i as ShipId,
                     GameEvent::ModuleBuilt {
+                        time: self.time,
+                        blueprint: bp,
+                    },
+                );
+            }
+            if let Some(bp) = dismantled_bp {
+                self.push_event(
+                    i as ShipId,
+                    GameEvent::ModuleDismantled {
                         time: self.time,
                         blueprint: bp,
                     },
@@ -1923,14 +2007,22 @@ impl GameWorld {
             }
         }
         let deb_id = self.alloc_entity_id();
+        let resources = ResourcePool::new(45.0, 0.0, 60.0);
+        let mut items = Vec::new();
+        let mut next_salvage_id = 1u32;
+        DebrisField::push_resource_items(&mut items, &mut next_salvage_id, &resources);
         self.debris.push(DebrisField {
             id: deb_id,
             original_ship_name: entity.name,
             color: entity.color,
             pos: entity.pos,
             vel: entity.vel * 0.35,
-            resources: ResourcePool::new(45.0, 0.0, 60.0),
-            modules: Vec::new(),
+            resources,
+            initial_resources: resources,
+            items,
+            salvage_orders: Vec::new(),
+            active_looter: None,
+            active_salvage_id: None,
             salvage_progress: 0.0,
         });
     }
@@ -2319,7 +2411,8 @@ impl GameWorld {
             econ.rates.flows.biomass_in_debris = 0.0;
             econ.rates.flows.mineral_in_debris = 0.0;
         }
-        let mut salvaged_events: Vec<(ShipId, BlueprintId)> = Vec::new();
+        let mut salvaged_modules: Vec<(ShipId, BlueprintId)> = Vec::new();
+        let mut salvaged_techs: Vec<(ShipId, TechId)> = Vec::new();
         for deb in &mut self.debris {
             if !self.blackholes.is_empty() {
                 for bh in &self.blackholes {
@@ -2352,54 +2445,88 @@ impl GameWorld {
                 }
             }
             if let Some(li) = looter {
+                let looter_id = li as ShipId;
                 let econ = &mut self.economies[li];
                 econ.rates.looting_debris = Some(deb.id);
                 let caps = econ.caps;
-                let max_take = DEBRIS_RESOURCE_SIPHON_RATE * dt;
 
-                // Siphon resources gradually over time.
-                for kind in crate::catalog::ALL_RESOURCES {
-                    let avail = deb.resources.get(kind);
-                    let room = (caps.get(kind) - econ.resources.get(kind)).max(0.0);
-                    let take = avail.min(max_take).min(room);
-                    if take > 0.0 {
-                        *deb.resources.get_mut(kind) -= take;
-                        econ.resources.add_clamped(kind, take, caps.get(kind));
-                        let rate = take / dt;
-                        match kind {
-                            ResourceKind::Fuel => {
-                                econ.rates.flows.fuel_in_debris += rate;
-                                econ.rates.fuel_net += rate;
-                            }
-                            ResourceKind::Biomass => {
-                                econ.rates.flows.biomass_in_debris += rate;
-                                econ.rates.biomass_net += rate;
-                            }
-                            ResourceKind::Mineral => {
-                                econ.rates.flows.mineral_in_debris += rate;
-                                econ.rates.mineral_net += rate;
-                            }
-                        }
-                    }
-                }
-
-                // Salvage intact facility modules over time.
-                if !deb.modules.is_empty() {
-                    deb.salvage_progress += dt;
-                    if deb.salvage_progress >= DEBRIS_MODULE_SALVAGE_TIME {
+                // Scavenge resources, modules, and technology databanks sequentially in this ship's custom order.
+                if let Some(target) = deb.next_salvageable_for(looter_id, &self.techs[li], econ) {
+                    if deb.active_looter != Some(looter_id)
+                        || deb.active_salvage_id != Some(target.salvage_id)
+                    {
+                        deb.active_looter = Some(looter_id);
+                        deb.active_salvage_id = Some(target.salvage_id);
                         deb.salvage_progress = 0.0;
-                        if let Some(mut m) = deb.modules.pop() {
-                            m.blueprint = self.techs[li].current_blueprint(m.blueprint);
-                            salvaged_events.push((li as ShipId, m.blueprint));
-                            econ.inventory.push(m);
+                    }
+                    match target.item {
+                        SalvageItemKind::Resource { resource } => {
+                            let avail = deb.resources.get(resource);
+                            let room = (caps.get(resource) - econ.resources.get(resource)).max(0.0);
+                            let take = avail.min(DEBRIS_RESOURCE_SIPHON_RATE * dt).min(room);
+                            if take > 0.0 {
+                                *deb.resources.get_mut(resource) -= take;
+                                econ.resources.add_clamped(resource, take, caps.get(resource));
+                                let rate = take / dt;
+                                match resource {
+                                    ResourceKind::Fuel => {
+                                        econ.rates.flows.fuel_in_debris += rate;
+                                        econ.rates.fuel_net += rate;
+                                    }
+                                    ResourceKind::Biomass => {
+                                        econ.rates.flows.biomass_in_debris += rate;
+                                        econ.rates.biomass_net += rate;
+                                    }
+                                    ResourceKind::Mineral => {
+                                        econ.rates.flows.mineral_in_debris += rate;
+                                        econ.rates.mineral_net += rate;
+                                    }
+                                }
+                            }
+                            if deb.resources.get(resource) < 0.25 {
+                                *deb.resources.get_mut(resource) = 0.0;
+                                deb.active_salvage_id = None;
+                                deb.salvage_progress = 0.0;
+                                deb.remove_item(target.salvage_id);
+                            }
+                        }
+                        SalvageItemKind::Module { .. } | SalvageItemKind::Tech { .. } => {
+                            deb.salvage_progress += dt;
+                            let needed = target.item.salvage_time(&deb.resources);
+                            if deb.salvage_progress >= needed {
+                                deb.salvage_progress = 0.0;
+                                deb.active_salvage_id = None;
+                                if let Some(removed) = deb.remove_item(target.salvage_id) {
+                                    match removed.item {
+                                        SalvageItemKind::Module { mut module } => {
+                                            module.blueprint =
+                                                self.techs[li].current_blueprint(module.blueprint);
+                                            salvaged_modules.push((looter_id, module.blueprint));
+                                            econ.inventory.push(module);
+                                        }
+                                        SalvageItemKind::Tech { tech } => {
+                                            salvaged_techs.push((looter_id, tech));
+                                        }
+                                        SalvageItemKind::Resource { .. } => {}
+                                    }
+                                }
+                            }
                         }
                     }
+                } else {
+                    deb.active_looter = None;
+                    deb.active_salvage_id = None;
+                    deb.salvage_progress = 0.0;
                 }
             } else {
                 deb.salvage_progress = (deb.salvage_progress - dt * 0.4).max(0.0);
+                if deb.salvage_progress <= 0.0 {
+                    deb.active_looter = None;
+                    deb.active_salvage_id = None;
+                }
             }
         }
-        for (sid, bp) in salvaged_events {
+        for (sid, bp) in salvaged_modules {
             self.push_event(
                 sid,
                 GameEvent::LootSalvaged {
@@ -2407,6 +2534,18 @@ impl GameWorld {
                     blueprint: bp,
                 },
             );
+        }
+        for (sid, tech) in salvaged_techs {
+            if !self.techs[sid as usize].has(tech) {
+                self.complete_tech(sid, tech);
+                self.push_event(
+                    sid,
+                    GameEvent::TechSalvaged {
+                        time: self.time,
+                        tech,
+                    },
+                );
+            }
         }
         self.debris.retain(|d| !d.is_empty());
     }
@@ -2425,17 +2564,63 @@ impl GameWorld {
         // Spawn floating debris field (unless incinerated inside a star).
         if reason != DeathReason::StarImpact {
             let econ = &self.economies[idx];
-            let mut salvaged = Vec::new();
+            let tech = &self.techs[idx];
+            let mut items: Vec<SalvageItem> = Vec::new();
+            let mut next_salvage_id = 1u32;
+
+            // Salvageable completed technologies (WarpGateActivation first, then highest tier/cost).
+            let mut dropped_techs: Vec<TechId> = ALL_TECHS
+                .into_iter()
+                .filter(|&tid| tech.has(tid))
+                .collect();
+            dropped_techs.sort_by(|&a, &b| {
+                let key = |t: TechId| {
+                    (
+                        t != TechId::WarpGateActivation,
+                        std::cmp::Reverse(t.spec().tier),
+                        std::cmp::Reverse(t.spec().cost as u32),
+                        t.index(),
+                    )
+                };
+                key(a).cmp(&key(b))
+            });
+            for tid in dropped_techs {
+                items.push(SalvageItem {
+                    salvage_id: next_salvage_id,
+                    item: SalvageItemKind::Tech { tech: tid },
+                });
+                next_salvage_id += 1;
+            }
+
+            // Salvageable intact modules from slots (up to 4) and cargo (up to 2).
+            let mut slot_mods = 0usize;
             for slot in &econ.slots {
-                if let FacilitySlot::Active { module, .. } = *slot {
-                    if salvaged.len() < 4 {
-                        salvaged.push(module);
+                if let FacilitySlot::Active { module, .. }
+                | FacilitySlot::Unequipping { module, .. } = *slot
+                {
+                    if slot_mods < 4 {
+                        items.push(SalvageItem {
+                            salvage_id: next_salvage_id,
+                            item: SalvageItemKind::Module { module },
+                        });
+                        next_salvage_id += 1;
+                        slot_mods += 1;
                     }
                 }
             }
-            for &m in econ.inventory.iter().take(2) {
-                salvaged.push(m);
+            for &module in econ.inventory.iter().take(2) {
+                items.push(SalvageItem {
+                    salvage_id: next_salvage_id,
+                    item: SalvageItemKind::Module { module },
+                });
+                next_salvage_id += 1;
             }
+            let resources = ResourcePool::new(
+                econ.resources.fuel * 0.65,
+                econ.resources.biomass * 0.65,
+                econ.resources.mineral * 0.75 + 18.0,
+            );
+            DebrisField::push_resource_items(&mut items, &mut next_salvage_id, &resources);
             let deb_id = self.next_entity_id;
             self.next_entity_id += 1;
             self.debris.push(DebrisField {
@@ -2444,12 +2629,12 @@ impl GameWorld {
                 color: self.metas[idx].color.clone(),
                 pos: self.physics[idx].pos,
                 vel: self.physics[idx].vel * 0.45,
-                resources: ResourcePool::new(
-                    econ.resources.fuel * 0.65,
-                    econ.resources.biomass * 0.65,
-                    econ.resources.mineral * 0.75 + 18.0,
-                ),
-                modules: salvaged,
+                resources,
+                initial_resources: resources,
+                items,
+                salvage_orders: Vec::new(),
+                active_looter: None,
+                active_salvage_id: None,
                 salvage_progress: 0.0,
             });
         }
@@ -2732,19 +2917,52 @@ impl GameWorld {
             .filter(|t| is_visible(t.from) || is_visible(t.to))
             .collect();
 
-        // Debris inside Lv1 vision.
+        // Debris inside Lv1 vision (ordered specifically for viewer_id's scavenging sequence,
+        // hiding technologies already unlocked by viewer_id).
         let debris: Vec<DebrisView> = self
             .debris
             .iter()
             .filter(|d| is_visible(d.pos))
-            .map(|d| DebrisView {
-                id: d.id,
-                original_ship_name: d.original_ship_name.clone(),
-                color: d.color.clone(),
-                pos: d.pos,
-                resources: d.resources,
-                module_count: d.modules.len(),
-                salvage_progress: d.salvage_progress / DEBRIS_MODULE_SALVAGE_TIME,
+            .map(|d| {
+                let ordered = d.ordered_items_for(viewer_id, tech);
+                let active_entry = d
+                    .active_salvage_id
+                    .and_then(|sid| d.items.iter().find(|e| e.salvage_id == sid));
+                let salvage_progress = match active_entry.map(|e| e.item) {
+                    Some(SalvageItemKind::Resource { resource }) => {
+                        let avail = d.resources.get(resource);
+                        let init = d.initial_resources.get(resource).max(avail).max(0.1);
+                        ((init - avail) / init).clamp(0.0, 1.0)
+                    }
+                    Some(item) => {
+                        let active_time = item.salvage_time(&d.resources).max(0.1);
+                        (d.salvage_progress / active_time).clamp(0.0, 1.0)
+                    }
+                    None => 0.0,
+                };
+                let items: Vec<SalvageItemView> = ordered
+                    .into_iter()
+                    .map(|entry| SalvageItemView {
+                        salvage_id: entry.salvage_id,
+                        item: entry.item,
+                        salvage_time: entry.item.salvage_time(&d.resources),
+                        amount: match entry.item {
+                            SalvageItemKind::Resource { resource } => d.resources.get(resource),
+                            _ => 0.0,
+                        },
+                    })
+                    .collect();
+                DebrisView {
+                    id: d.id,
+                    original_ship_name: d.original_ship_name.clone(),
+                    color: d.color.clone(),
+                    pos: d.pos,
+                    resources: d.resources,
+                    module_count: d.module_count(),
+                    salvage_progress,
+                    active_salvage_id: d.active_salvage_id,
+                    items,
+                }
             })
             .collect();
 
@@ -2887,7 +3105,17 @@ impl GameWorld {
                 weapon_cooldowns: combat.cooldowns,
                 inventory: econ.inventory.clone(),
                 auto_equip: econ.auto_equip,
-                factory_queue: econ.factory_queue.iter().map(|job| job.blueprint).collect(),
+                factory_queue: econ
+                    .factory_queue
+                    .iter()
+                    .map(|job| match *job {
+                        FactoryJob::Build { blueprint, .. } => FactoryJobView::Build { blueprint },
+                        FactoryJob::Dismantle { module } => FactoryJobView::Dismantle {
+                            item_id: module.item_id,
+                            blueprint: module.blueprint,
+                        },
+                    })
+                    .collect(),
                 factory_progress: econ.factory_progress,
                 active_special_project: econ.active_special_project,
                 rates: econ.rates,
@@ -3056,7 +3284,13 @@ mod tests {
         assert_eq!(econ.inventory.last().unwrap().blueprint, upgraded);
         assert_eq!(econ.factory_progress, 5.0);
         assert_eq!(econ.factory_queue.len(), 2);
-        assert!(econ.factory_queue.iter().all(|job| job.blueprint == upgraded && job.paid_for == blueprint));
+        assert!(econ.factory_queue.iter().all(|job| matches!(
+            *job,
+            FactoryJob::Build {
+                blueprint: bp,
+                paid_for,
+            } if bp == upgraded && paid_for == blueprint
+        )));
     }
 
     #[test]
@@ -3158,7 +3392,10 @@ mod tests {
         );
         w.step_economy_and_research(SIM_DT);
         w.apply_command(0, Command::QueueFactory { blueprint });
-        assert_eq!(w.economies[0].factory_queue[0].blueprint, blueprint);
+        assert!(matches!(
+            w.economies[0].factory_queue[0],
+            FactoryJob::Build { blueprint: bp, .. } if bp == blueprint
+        ));
         // Constant factory rate (1.8/yr) builds 32-work RepairBay in ~17.8 yr (~1068 ticks).
         for _ in 0..1200 {
             w.step_economy_and_research(SIM_DT);
@@ -4087,13 +4324,33 @@ mod tests {
         assert!(!w.physics[1].alive);
         assert!(!w.debris.is_empty());
 
-        // Move ship 0 next to debris and verify resource siphon + module salvage.
+        // Move ship 0 next to debris and verify sequential module salvage + resource siphon.
         w.economies[0].resources.mineral = 10.0;
         let inv_before = w.economies[0].inventory.len();
+        let deb_id = w.debris[0].id;
+        let mod_id = w.debris[0]
+            .items
+            .iter()
+            .find(|e| matches!(e.item, SalvageItemKind::Module { .. }))
+            .expect("debris has module")
+            .salvage_id;
+        let min_id = w.debris[0]
+            .items
+            .iter()
+            .find(|e| e.item == SalvageItemKind::Resource { resource: ResourceKind::Mineral })
+            .expect("debris has minerals")
+            .salvage_id;
+        w.apply_command(
+            0,
+            Command::SetDebrisSalvageOrder {
+                debris_id: deb_id,
+                order: vec![mod_id, min_id],
+            },
+        );
         w.physics[0].pos = w.debris[0].pos;
-        w.step_ticks(240); // 4 seconds > salvage time (3.2s)
-        assert!(w.economies[0].resources.mineral > 20.0);
+        w.step_ticks(300); // 5 seconds > 3.2s module salvage + 1.8s mineral siphon
         assert!(w.economies[0].inventory.len() > inv_before);
+        assert!(w.economies[0].resources.mineral > 20.0);
     }
 
     #[test]
@@ -5951,5 +6208,366 @@ mod tests {
         assert_eq!(w.economies[0].rates.extracting_planet, Some(hab.id));
         assert!(!w.economies[0].rates.planet_harvest_ramping);
         assert!((w.economies[0].rates.planet_harvest_efficiency - HARVEST_EFF_MIN).abs() < 1e-9);
+    }
+
+    #[test]
+    fn debris_allows_tech_scavenging_and_per_player_reordering() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 2,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        // Give ship 2 two distinct technologies that ship 0 and ship 1 lack.
+        w.galaxy.dust_clouds.clear();
+        w.techs[0].completed_mask = 0;
+        w.techs[1].completed_mask = 0;
+        w.techs[2].completed_mask = TechId::RailBallistics.bit() | TechId::PhaseFolding.bit();
+        w.physics[2].pos = Vec2::new(600.0, 600.0);
+        w.physics[2].vel = Vec2::ZERO;
+        w.kill_ship(2, DeathReason::HullDestroyed);
+
+        assert_eq!(w.debris.len(), 1);
+        let deb_id = w.debris[0].id;
+        let rail_id = w.debris[0]
+            .items
+            .iter()
+            .find(|e| e.item == SalvageItemKind::Tech { tech: TechId::RailBallistics })
+            .expect("debris must include destroyed ship's tech")
+            .salvage_id;
+        let phase_id = w.debris[0]
+            .items
+            .iter()
+            .find(|e| e.item == SalvageItemKind::Tech { tech: TechId::PhaseFolding })
+            .expect("debris must include destroyed ship's second tech")
+            .salvage_id;
+        let mod_id = w.debris[0]
+            .items
+            .iter()
+            .find(|e| matches!(e.item, SalvageItemKind::Module { .. }))
+            .expect("debris must include module")
+            .salvage_id;
+
+        // Player 0 puts PhaseFolding first; Player 1 puts the module first, then RailBallistics.
+        w.apply_command(
+            0,
+            Command::SetDebrisSalvageOrder {
+                debris_id: deb_id,
+                order: vec![phase_id, rail_id, mod_id],
+            },
+        );
+        w.apply_command(
+            1,
+            Command::SetDebrisSalvageOrder {
+                debris_id: deb_id,
+                order: vec![mod_id, rail_id, phase_id],
+            },
+        );
+
+        // Place both ships in sensor range so we can compare their independent DebrisViews.
+        let deb_pos = w.debris[0].pos;
+        w.physics[0].pos = deb_pos + Vec2::new(500.0, 0.0);
+        w.physics[1].pos = deb_pos + Vec2::new(-500.0, 0.0);
+        let v0 = w.build_player_view(0);
+        let v1 = w.build_player_view(1);
+        assert_eq!(v0.debris[0].items[0].salvage_id, phase_id);
+        assert_eq!(v1.debris[0].items[0].salvage_id, mod_id);
+
+        // Move ship 0 onto debris and scavenge its #1 choice (PhaseFolding).
+        w.navs[0].enter_manual();
+        w.physics[0].pos = deb_pos;
+        w.physics[0].vel = Vec2::ZERO;
+        w.physics[1].pos = deb_pos + Vec2::new(-900.0, 0.0);
+        let needed_ticks = (SalvageItemKind::Tech { tech: TechId::PhaseFolding }
+            .salvage_time(&w.debris[0].resources)
+            / SIM_DT)
+            .ceil() as u32
+            + 2;
+        for _ in 0..needed_ticks {
+            w.physics[0].pos = w.debris[0].pos;
+            w.step_combat_and_loot(SIM_DT);
+        }
+        assert!(
+            w.techs[0].has(TechId::PhaseFolding),
+            "ship 0 should have scavenged PhaseFolding first"
+        );
+        assert!(
+            !w.techs[0].has(TechId::RailBallistics),
+            "ship 0 should not have scavenged RailBallistics yet"
+        );
+        assert!(w.events[0]
+            .iter()
+            .any(|e| matches!(e, GameEvent::TechSalvaged { tech: TechId::PhaseFolding, .. })));
+
+        // Already-unlocked techs are hidden from the viewer's DebrisView and skipped during scavenging.
+        w.techs[1].completed_mask |= TechId::RailBallistics.bit();
+        w.apply_command(
+            1,
+            Command::SetDebrisSalvageOrder {
+                debris_id: deb_id,
+                order: vec![rail_id, mod_id],
+            },
+        );
+        w.physics[1].pos = w.debris[0].pos + Vec2::new(-300.0, 0.0);
+        let v1_after = w.build_player_view(1);
+        assert!(
+            !v1_after.debris[0]
+                .items
+                .iter()
+                .any(|e| e.item == SalvageItemKind::Tech { tech: TechId::RailBallistics }),
+            "unlocked techs must be hidden from that player's scavenging list"
+        );
+        let next_for_1 = w.debris[0]
+            .next_salvageable_for(1, &w.techs[1], &w.economies[1])
+            .unwrap();
+        assert_eq!(next_for_1.salvage_id, mod_id);
+    }
+
+    #[test]
+    fn dismantling_module_refunds_one_third_and_blocks_factory_queue() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        w.galaxy.planets.clear();
+        w.galaxy.stars.clear();
+        w.galaxy.star_grid = crate::world::StarSpatialGrid::build(&w.galaxy.stars, w.galaxy.map_half_size);
+        let bp = BlueprintId::LightArtillery;
+        let module = w.alloc_item(bp);
+        w.economies[0].inventory.clear();
+        w.economies[0].inventory.push(module);
+        w.economies[0].resources = ResourcePool::new(50.0, 100.0, 60.0);
+        w.economies[0].active_ratio = 0.0;
+        w.economies[0].snap_workers_to_targets();
+
+        // Queue dismantle, then queue a build behind it; dismantle must block the build until complete.
+        w.apply_command(0, Command::DismantleModule { item_id: module.item_id });
+        w.apply_command(0, Command::QueueFactory { blueprint: BlueprintId::ResearchLab });
+        assert!(w.economies[0].inventory.is_empty());
+        assert_eq!(w.economies[0].factory_queue.len(), 2);
+        assert!(matches!(
+            w.economies[0].factory_queue[0],
+            FactoryJob::Dismantle { module: m } if m.item_id == module.item_id
+        ));
+
+        let fuel_before = w.economies[0].resources.fuel;
+        let min_before = w.economies[0].resources.mineral;
+        let work = bp.spec().dismantle_work();
+        let half_ticks = ((work * 0.5) / (BASE_FACTORY_WORK_RATE * SIM_DT)) as u32;
+        for _ in 0..half_ticks {
+            w.step_economy_and_research(SIM_DT);
+        }
+        // Still dismantling: queue still has 2 jobs, no refund yet.
+        assert_eq!(w.economies[0].factory_queue.len(), 2);
+        assert!((w.economies[0].resources.mineral - min_before).abs() < 1e-6);
+
+        // Finish dismantling -> 1/3 build cost refunded and build job becomes active!
+        for _ in 0..(half_ticks + 60) {
+            w.step_economy_and_research(SIM_DT);
+            if w.economies[0].factory_queue.len() == 1 {
+                break;
+            }
+        }
+        assert_eq!(w.economies[0].factory_queue.len(), 1);
+        assert!(matches!(w.economies[0].factory_queue[0], FactoryJob::Build { .. }));
+        let expected = bp.spec().dismantle_yield();
+        assert!((w.economies[0].resources.fuel - (fuel_before + expected.fuel)).abs() < 1e-4);
+        assert!((w.economies[0].resources.mineral - (min_before + expected.mineral)).abs() < 1e-4);
+        assert!(w.events[0]
+            .iter()
+            .any(|e| matches!(e, GameEvent::ModuleDismantled { blueprint, .. } if *blueprint == bp)));
+
+        // Cancelling a queued dismantle returns the module intact to cargo.
+        let m2 = w.alloc_item(BlueprintId::DefenseDrones);
+        w.economies[0].inventory.push(m2);
+        w.apply_command(0, Command::DismantleModule { item_id: m2.item_id });
+        assert_eq!(w.economies[0].factory_queue.len(), 2);
+        w.apply_command(0, Command::CancelFactoryQueue { queue_index: 1 });
+        assert!(w.economies[0].inventory.iter().any(|m| m.item_id == m2.item_id));
+    }
+
+    #[test]
+    fn unequipping_module_costs_75_percent_equip_time_and_blocks_slot() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        let slot_bp = match w.economies[0].slots[0] {
+            FacilitySlot::Active { module, .. } => module.blueprint,
+            _ => panic!("slot 0 should be active"),
+        };
+        let expected_unequip = slot_bp.spec().equip_time * UNEQUIP_TIME_RATIO;
+        let inv_before = w.economies[0].inventory.len();
+        let spare = w.economies[0].inventory[0];
+
+        w.apply_command(0, Command::UnequipSlot { slot_index: 0 });
+        assert!(matches!(
+            w.economies[0].slots[0],
+            FacilitySlot::Unequipping { remaining, total, .. }
+                if (remaining - expected_unequip).abs() < 1e-9 && (total - expected_unequip).abs() < 1e-9
+        ));
+        assert_eq!(w.economies[0].inventory.len(), inv_before);
+
+        // Cannot bypass unequip timer by equipping into an unequipping or active slot.
+        w.apply_command(0, Command::EquipModule { slot_index: 0, item_id: spare.item_id });
+        assert!(matches!(w.economies[0].slots[0], FacilitySlot::Unequipping { .. }));
+        w.apply_command(0, Command::EquipModule { slot_index: 1, item_id: spare.item_id });
+        assert!(matches!(w.economies[0].slots[1], FacilitySlot::Active { .. }));
+
+        // Halfway through: still unequipping.
+        let half_ticks = ((expected_unequip * 0.5) / SIM_DT) as u32;
+        for _ in 0..half_ticks {
+            w.step_economy_and_research(SIM_DT);
+        }
+        assert!(matches!(w.economies[0].slots[0], FacilitySlot::Unequipping { .. }));
+
+        // After full unequip duration: slot becomes Empty and module returns to inventory.
+        for _ in 0..(half_ticks + 10) {
+            w.step_economy_and_research(SIM_DT);
+        }
+        assert!(w.economies[0].slots[0].is_empty());
+        assert_eq!(w.economies[0].inventory.len(), inv_before + 1);
+    }
+
+    #[test]
+    fn ai_adapts_to_debris_tech_ordering_dismantling_harvest_ramp_and_endgame_pack() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 2,
+            wall_close_speed: 0.0,
+            ..MatchConfig::default()
+        });
+        let ai_id = 1usize;
+
+        // 1. AI prioritizes WarpGateActivation tech in visible debris and reorders salvage sequence.
+        w.galaxy.dust_clouds.clear();
+        w.techs[ai_id].completed_mask = 0;
+        let mod_item = w.alloc_item(BlueprintId::LightArtillery);
+        let deb_id = w.alloc_entity_id();
+        w.debris.push(DebrisField {
+            id: deb_id,
+            original_ship_name: "Fallen Carrier".into(),
+            color: "#ff9900".into(),
+            pos: w.physics[ai_id].pos + Vec2::new(320.0, 0.0),
+            vel: Vec2::ZERO,
+            resources: ResourcePool::new(15.0, 0.0, 20.0),
+            initial_resources: ResourcePool::new(15.0, 0.0, 20.0),
+            items: vec![
+                SalvageItem {
+                    salvage_id: 10,
+                    item: SalvageItemKind::Module { module: mod_item },
+                },
+                SalvageItem {
+                    salvage_id: 11,
+                    item: SalvageItemKind::Tech {
+                        tech: TechId::WarpGateActivation,
+                    },
+                },
+            ],
+            salvage_orders: vec![(ai_id as ShipId, vec![10, 11])],
+            active_looter: None,
+            active_salvage_id: None,
+            salvage_progress: 0.0,
+        });
+        w.economies[ai_id].resources = ResourcePool::new(120.0, 120.0, 80.0);
+        let mut cmds = Vec::new();
+        let ctx = AiContext {
+            ship_id: ai_id as ShipId,
+            personality: AiPersonality::Warlord,
+            time: w.time,
+            galaxy: &w.galaxy,
+            metas: &w.metas,
+            physics: &w.physics,
+            hulls: &w.hulls,
+            economies: &w.economies,
+            techs: &w.techs,
+            navs: &w.navs,
+            combats: &w.combats,
+            intels: &w.intels,
+            entities: &w.entities,
+            debris: &w.debris,
+            visible_blackholes: &[],
+        };
+        decide_ai_commands(&ctx, &mut Rng::new(1), &mut cmds);
+        assert!(
+            cmds.iter().any(|c| matches!(
+                c,
+                Command::SetDebrisSalvageOrder { debris_id, order }
+                    if *debris_id == deb_id && order.first() == Some(&11)
+            )),
+            "AI must reorder WarpGateActivation ahead of modules: {cmds:?}"
+        );
+
+        // 2. AI dismantles surplus cargo module when all 6 slots are full with equal/better modules.
+        w.debris.clear();
+        for s in 0..FACILITY_SLOTS {
+            let m = w.alloc_item(BlueprintId::RailArtillery);
+            w.economies[ai_id].slots[s] = FacilitySlot::active(m, FacilityMode::Normal);
+        }
+        let junk = w.alloc_item(BlueprintId::ResearchLab);
+        w.economies[ai_id].inventory = vec![junk];
+        w.economies[ai_id].factory_queue.clear();
+        w.economies[ai_id].resources = ResourcePool::new(80.0, 120.0, 40.0);
+        cmds.clear();
+        let ctx = AiContext {
+            ship_id: ai_id as ShipId,
+            personality: AiPersonality::Warlord,
+            time: w.time,
+            galaxy: &w.galaxy,
+            metas: &w.metas,
+            physics: &w.physics,
+            hulls: &w.hulls,
+            economies: &w.economies,
+            techs: &w.techs,
+            navs: &w.navs,
+            combats: &w.combats,
+            intels: &w.intels,
+            entities: &w.entities,
+            debris: &w.debris,
+            visible_blackholes: &[],
+        };
+        decide_ai_commands(&ctx, &mut Rng::new(2), &mut cmds);
+        assert!(
+            cmds.iter()
+                .any(|c| matches!(c, Command::DismantleModule { item_id } if *item_id == junk.item_id)),
+            "AI should dismantle surplus low-priority module when slots are full: {cmds:?}"
+        );
+
+        // 3. AI commits to a ramped star harvest past the old 76 fuel threshold.
+        let star = w.galaxy.stars.iter().find(|s| !s.is_pulsar).unwrap().clone();
+        w.physics[ai_id].pos = star.pos + Vec2::new(star.radius + 115.0, 0.0);
+        w.navs[ai_id].mode = NavMode::Orbiting;
+        w.navs[ai_id].route = vec![RouteStop::OrbitStar {
+            star_id: star.id,
+            radius: star.radius + 115.0,
+            direction: 1,
+        }];
+        w.economies[ai_id].resources = ResourcePool::new(96.0, 140.0, 100.0);
+        w.economies[ai_id].rates.refueling_star = Some(star.id);
+        w.economies[ai_id].rates.star_harvest_ramping = true;
+        w.economies[ai_id].rates.star_harvest_efficiency = 1.85;
+        cmds.clear();
+        let ctx = AiContext {
+            ship_id: ai_id as ShipId,
+            personality: AiPersonality::Archivist,
+            time: w.time,
+            galaxy: &w.galaxy,
+            metas: &w.metas,
+            physics: &w.physics,
+            hulls: &w.hulls,
+            economies: &w.economies,
+            techs: &w.techs,
+            navs: &w.navs,
+            combats: &w.combats,
+            intels: &w.intels,
+            entities: &w.entities,
+            debris: &w.debris,
+            visible_blackholes: &[],
+        };
+        decide_ai_commands(&ctx, &mut Rng::new(3), &mut cmds);
+        assert!(
+            !cmds.iter().any(|c| matches!(c, Command::SetRoute { .. })),
+            "AI ramped at 1.85x with 96 fuel should stay to top off instead of resetting ramp: {cmds:?}"
+        );
     }
 }

@@ -12,6 +12,12 @@ pub const BASE_MINERAL_CAP: f64 = 220.0;
 pub const BASE_POP_CAP: f64 = 60.0;
 pub const BASE_POP_GROWTH_RATE: f64 = 0.28;
 pub const BASE_FACTORY_WORK_RATE: f64 = 1.8;
+/// Unequipping a module takes 75% of its equip duration.
+pub const UNEQUIP_TIME_RATIO: f64 = 0.75;
+/// Dismantling a module in the ship fabricator recovers 1/3 of its build cost.
+pub const DISMANTLE_REFUND_RATIO: f64 = 1.0 / 3.0;
+/// Dismantling work cost relative to build_work (blocks the ship fabricator queue).
+pub const DISMANTLE_WORK_RATIO: f64 = 0.5;
 /// Rate (in pop/yr) at which hibernating crew wake/activate (much slower than job moves/hibernation).
 pub const CREW_ACTIVATE_RATE: f64 = 1.0;
 /// Rate (in pop/yr) at which active crew move between jobs/standby or enter hibernation.
@@ -134,7 +140,7 @@ pub struct ShipHull {
 }
 
 /// Non-fungible equippable facility module item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModuleItem {
     pub item_id: u32,
     pub blueprint: BlueprintId,
@@ -162,6 +168,11 @@ pub enum FacilitySlot {
         remaining: f64,
         total: f64,
     },
+    Unequipping {
+        module: ModuleItem,
+        remaining: f64,
+        total: f64,
+    },
     Active {
         module: ModuleItem,
         mode: FacilityMode,
@@ -174,6 +185,24 @@ impl FacilitySlot {
     pub(crate) fn equipping(module: ModuleItem) -> Self {
         let total = module.blueprint.spec().equip_time;
         Self::Equipping {
+            module,
+            remaining: total,
+            total,
+        }
+    }
+
+    pub(crate) fn unequipping(module: ModuleItem) -> Self {
+        let total = module.blueprint.spec().unequip_time();
+        Self::Unequipping {
+            module,
+            remaining: total,
+            total,
+        }
+    }
+
+    pub(crate) fn unequipping_partial(module: ModuleItem, elapsed_equip: f64) -> Self {
+        let total = (elapsed_equip * UNEQUIP_TIME_RATIO).max(0.05);
+        Self::Unequipping {
             module,
             remaining: total,
             total,
@@ -302,11 +331,27 @@ impl Default for EconomyRates {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct FactoryJob {
-    pub blueprint: BlueprintId,
-    // Upgrades change the output, not the amount eligible for a refund.
-    pub paid_for: BlueprintId,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FactoryJob {
+    Build {
+        blueprint: BlueprintId,
+        // Upgrades change the output, not the amount eligible for a refund.
+        paid_for: BlueprintId,
+    },
+    Dismantle {
+        module: ModuleItem,
+    },
+}
+
+impl FactoryJob {
+    #[inline]
+    pub fn work_required(&self) -> f64 {
+        match *self {
+            Self::Build { blueprint, .. } => blueprint.spec().build_work,
+            Self::Dismantle { module } => module.blueprint.spec().dismantle_work(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -371,7 +416,9 @@ impl ShipEconomy {
     pub(crate) fn upgrade_facilities(&mut self, tech: &ShipTech) {
         for slot in &mut self.slots {
             match slot {
-                FacilitySlot::Active { module, .. } | FacilitySlot::Equipping { module, .. } => {
+                FacilitySlot::Active { module, .. }
+                | FacilitySlot::Equipping { module, .. }
+                | FacilitySlot::Unequipping { module, .. } => {
                     module.blueprint = tech.current_blueprint(module.blueprint);
                 }
                 FacilitySlot::Empty => {}
@@ -381,7 +428,9 @@ impl ShipEconomy {
             module.blueprint = tech.current_blueprint(module.blueprint);
         }
         for job in &mut self.factory_queue {
-            job.blueprint = tech.current_blueprint(job.blueprint);
+            if let FactoryJob::Build { blueprint, .. } = job {
+                *blueprint = tech.current_blueprint(*blueprint);
+            }
         }
         self.recompute_caps();
         self.recompute_worker_targets();

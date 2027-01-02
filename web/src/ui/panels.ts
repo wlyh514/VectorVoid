@@ -31,6 +31,7 @@ import {
   facilityIconName,
   ICON_COLORS,
   routeStopIconName,
+  techCategoryIconName,
   ti,
   type TablerIconName,
 } from './icons.ts';
@@ -89,6 +90,7 @@ export const GAMEPLAY_ACTIONS: Record<string, true> = {
   'match-crew-jobs': true,
   'unequip-slot': true,
   'equip-item': true,
+  'dismantle-item': true,
   'queue-bp': true,
   'cancel-queue': true,
   'toggle-tech': true,
@@ -109,6 +111,9 @@ export const GAMEPLAY_ACTIONS: Record<string, true> = {
   'order-wormhole': true,
   'queue-wormhole': true,
   'order-loot': true,
+  'queue-loot': true,
+  'debris-move-front': true,
+  'debris-move-back': true,
   'start-special-project': true,
   'cancel-special-project': true,
 };
@@ -577,10 +582,16 @@ function buildFactoryMarkup(
 } {
   const ship = view.self_ship;
   const factoryWorkRate = computeFactoryWorkRate(ship, catalog);
-  const activeBuildBp = ship.factory_queue[0];
-  const activeBuildSpec = activeBuildBp ? blueprintSpec(catalog, activeBuildBp) : undefined;
-  const activeBuildPct = activeBuildSpec
-    ? Math.min(100, Math.round((ship.factory_progress / activeBuildSpec.build_work) * 100))
+  const dismantleWorkRatio = catalog.dismantle_work_ratio || 0.5;
+  const activeJob = ship.factory_queue[0];
+  const activeJobSpec = activeJob ? blueprintSpec(catalog, activeJob.blueprint) : undefined;
+  const activeWorkReq = activeJobSpec
+    ? activeJob?.kind === 'dismantle'
+      ? activeJobSpec.build_work * dismantleWorkRatio
+      : activeJobSpec.build_work
+    : 1;
+  const activeBuildPct = activeJobSpec
+    ? Math.min(100, Math.round((ship.factory_progress / Math.max(0.1, activeWorkReq)) * 100))
     : 0;
   const activeSp =
     ship.active_special_project !== null
@@ -626,23 +637,34 @@ function buildFactoryMarkup(
     </div>`;
   } else {
     const itemsHtml = ship.factory_queue
-      .map((bp, idx) => {
+      .map((job, idx) => {
+        const bp = job.blueprint;
+        const isDismantle = job.kind === 'dismantle';
         const spec = blueprintSpec(catalog, bp);
         const kind = spec?.kind ?? 'research';
-        const accent = FACILITY_ACCENTS[kind];
+        const accent = isDismantle ? '#f2b66d' : FACILITY_ACCENTS[kind];
+        const rowIcon: TablerIconName = isDismantle ? 'recycle' : facilityIconName(kind);
+        const rowTitle = isDismantle
+          ? t('ship.factory_dismantle_label', { bp: tBlueprint(bp) })
+          : tBlueprint(bp);
+        const cancelTip = isDismantle
+          ? t('ship.click_to_cancel_dismantle')
+          : t('ship.click_to_cancel');
+        const keySuffix = isDismantle ? `dismantle-${job.item_id}` : `build-${bp}`;
         if (!activeSp && idx === 0 && spec) {
-          const remWork = Math.max(0, spec.build_work - ship.factory_progress);
+          const workReq = isDismantle ? spec.build_work * dismantleWorkRatio : spec.build_work;
+          const remWork = Math.max(0, workReq - ship.factory_progress);
           const etaText =
             factoryWorkRate > 0.02 && ship.resources.fuel > 0.1
               ? t('ship.queue_eta', { dur: formatDurationYears(remWork / factoryWorkRate) })
               : t('ship.queue_stalled');
-          return `<button type="button" class="queue-active-card is-compact is-clickable" style="--slot-accent:${accent}" data-key="queue-0-${bp}" data-action="cancel-queue" data-index="0" title="${esc(t('ship.click_to_cancel'))}" aria-label="${esc(`${t('ship.factory_cancel')}: ${tBlueprint(bp)}`)}">
+          return `<button type="button" class="queue-active-card is-compact is-clickable ${isDismantle ? 'is-dismantle-job' : ''}" style="--slot-accent:${accent}" data-key="queue-0-${keySuffix}" data-action="cancel-queue" data-index="0" title="${esc(cancelTip)}" aria-label="${esc(`${t('ship.factory_cancel')}: ${rowTitle}`)}">
             <div class="queue-active-main">
               <div class="queue-active-head">
                 <span class="row-title-with-icon queue-active-title">
-                  ${ti(facilityIconName(kind), { size: 14, color: accent })}
-                  <strong>${esc(tBlueprint(bp))}</strong>
-                  <span class="tier-tag">T${spec.tier}</span>
+                  ${ti(rowIcon, { size: 14, color: accent })}
+                  <strong>${esc(rowTitle)}</strong>
+                  ${!isDismantle ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
                 </span>
               </div>
               <div class="queue-active-meta">
@@ -655,9 +677,9 @@ function buildFactoryMarkup(
             </div>
           </button>`;
         }
-        return `<button type="button" class="queue-row is-compact is-clickable" style="--slot-accent:${accent}" data-key="queue-${idx}-${bp}" data-action="cancel-queue" data-index="${idx}" title="${esc(t('ship.click_to_cancel'))}" aria-label="${esc(`${t('ship.factory_cancel')}: ${tBlueprint(bp)}`)}">
+        return `<button type="button" class="queue-row is-compact is-clickable ${isDismantle ? 'is-dismantle-job' : ''}" style="--slot-accent:${accent}" data-key="queue-${idx}-${keySuffix}" data-action="cancel-queue" data-index="${idx}" title="${esc(cancelTip)}" aria-label="${esc(`${t('ship.factory_cancel')}: ${rowTitle}`)}">
           <span class="slot-idx">${idx + 1}</span>
-          <span class="row-title-with-icon route-label">${ti(facilityIconName(kind), { size: 13, color: accent })}<span>${esc(tBlueprint(bp))}</span></span>
+          <span class="row-title-with-icon route-label">${ti(rowIcon, { size: 13, color: accent })}<span>${esc(rowTitle)}</span></span>
         </button>`;
       })
       .join('');
@@ -1137,7 +1159,15 @@ export function renderDrawerPanel(
           const facIcon = spec ? facilityIconName(spec.kind) : meta.icon;
           const modName = tBlueprint(slot.module.blueprint);
 
-          const unequipColHtml = `<button type="button" class="slot-unequip-col" data-key="unequip-${i}" data-action="unequip-slot" data-slot="${i}" title="${esc(t('ship.unequip'))}" aria-label="${esc(`${t('ship.unequip')}: ${modName}`)}">${ti('player-eject', { size: 13 })}</button>`;
+          const unequipTimeRatio = catalog.unequip_time_ratio || 0.75;
+          const unequipDur = spec
+            ? formatDurationYears(spec.equip_time * unequipTimeRatio)
+            : '';
+          const unequipTitle =
+            slot.state === 'active' && unequipDur
+              ? t('ship.unequip_tip', { dur: unequipDur })
+              : t('ship.unequip');
+          const unequipColHtml = `<button type="button" class="slot-unequip-col" data-key="unequip-${i}" data-action="unequip-slot" data-slot="${i}" title="${esc(unequipTitle)}" aria-label="${esc(`${t('ship.unequip')}: ${modName}`)}">${ti('player-eject', { size: 13 })}</button>`;
 
           if (slot.state === 'equipping') {
             const pct = Math.round(((slot.total - slot.remaining) / Math.max(0.1, slot.total)) * 100);
@@ -1152,6 +1182,21 @@ export function renderDrawerPanel(
                 <div class="mini-bar striped"><span style="width:${pct}%"></span></div>
               </div>
               ${unequipColHtml}
+            </div>`;
+          }
+
+          if (slot.state === 'unequipping') {
+            const pct = Math.round(((slot.total - slot.remaining) / Math.max(0.1, slot.total)) * 100);
+            return `<div class="slot-card is-unequipping" style="--slot-accent:#f2b66d" data-key="slot-${i}">
+              <div class="slot-card-main is-static">
+                <div class="slot-top">
+                  ${ti(facIcon, { size: 14, color: '#f2b66d' })}
+                  <span class="slot-name">${esc(modName)}</span>
+                  ${spec ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
+                </div>
+                <div class="slot-sub">${esc(t('ship.slot_unequipping', { dur: formatDurationYears(slot.remaining) }))}</div>
+                <div class="mini-bar striped"><span style="width:${pct}%;background:#f2b66d"></span></div>
+              </div>
             </div>`;
           }
 
@@ -1227,6 +1272,10 @@ export function renderDrawerPanel(
       </div>`);
     }
 
+    const refundRatio = catalog.dismantle_refund_ratio || (1 / 3);
+    const dismantleWorkRatio = catalog.dismantle_work_ratio || 0.5;
+    const factoryRate = Math.max(0.1, catalog.base_factory_work_rate || 1.8);
+    const queueFull = ship.factory_queue.length >= 8;
     const invHtml =
       ship.inventory.length === 0
         ? `<p class="muted-note" data-key="inv-empty">${esc(t('ship.inventory_empty'))}</p>`
@@ -1236,6 +1285,22 @@ export function renderDrawerPanel(
               const kind = spec?.kind ?? 'research';
               const statSummaryHtml = spec ? blueprintStatChipsHtml(spec)[0] ?? '' : '';
               const equipTitle = freeSlots > 0 ? t('ship.equip_prompt') : t('ship.slots_full');
+              const refundParts: string[] = [];
+              if (spec) {
+                const minRef = spec.build_cost.mineral * refundRatio;
+                const fuelRef = spec.build_cost.fuel * refundRatio;
+                const bioRef = spec.build_cost.biomass * refundRatio;
+                if (minRef >= 0.05) refundParts.push(`+${minRef.toFixed(1)} ${t('telemetry.mineral')}`);
+                if (fuelRef >= 0.05) refundParts.push(`+${fuelRef.toFixed(1)} ${t('telemetry.fuel')}`);
+                if (bioRef >= 0.05) refundParts.push(`+${bioRef.toFixed(1)} ${t('telemetry.biomass')}`);
+              }
+              const dismantleDur = spec
+                ? formatDurationYears((spec.build_work * dismantleWorkRatio) / factoryRate)
+                : '';
+              const dismantleTitle = t('ship.dismantle_tip', {
+                refund: refundParts.join(', '),
+                dur: dismantleDur,
+              });
               return `<div class="item-row" style="--slot-accent:${FACILITY_ACCENTS[kind]}" data-key="item-${item.item_id}">
                 <div class="item-row-info">
                   <div class="row-title-with-icon">
@@ -1245,10 +1310,14 @@ export function renderDrawerPanel(
                   </div>
                   ${statSummaryHtml ? `<span class="muted-tiny">${statSummaryHtml}</span>` : ''}
                 </div>
-                <button type="button" class="btn-sm primary icon-inline-btn" data-action="equip-item" data-item="${item.item_id}" ${freeSlots === 0 ? 'disabled' : ''} title="${esc(equipTitle)}">
-                  ${ti('circle-plus', { size: 13, color: '#4fd1c5' })}
-                  <span>${esc(t('ship.equip_prompt'))}</span>
-                </button>
+                <div class="item-row-actions">
+                  <button type="button" class="btn-sm primary icon-only-btn" data-action="equip-item" data-item="${item.item_id}" ${freeSlots === 0 ? 'disabled' : ''} title="${esc(equipTitle)}" aria-label="${esc(`${equipTitle}: ${tBlueprint(item.blueprint)}`)}">
+                    ${ti('circle-plus', { size: 15, color: '#4fd1c5' })}
+                  </button>
+                  <button type="button" class="btn-sm icon-only-btn dismantle-btn" data-action="dismantle-item" data-item="${item.item_id}" ${queueFull ? 'disabled' : ''} title="${esc(dismantleTitle)}" aria-label="${esc(`${t('ship.dismantle')}: ${tBlueprint(item.blueprint)}`)}">
+                    ${ti('recycle', { size: 15, color: '#f2b66d' })}
+                  </button>
+                </div>
               </div>`;
             })
             .join('')}</div>`;
@@ -2084,11 +2153,117 @@ export function renderContextInspector(
       return;
     }
     const dist = Math.hypot(d.pos.x - ship.pos.x, d.pos.y - ship.pos.y);
+    const items = d.items ?? [];
+    const techCount = items.filter((entry) => entry.item.kind === 'tech').length;
+    const salvagingPct = Math.round(d.salvage_progress * 100);
+    const itemsHtml =
+      items.length === 0
+        ? `<p class="muted-note debris-empty-note" data-key="debris-empty">${esc(t('inspect.debris_resources_only'))}</p>`
+        : `<ol class="debris-salvage-list" data-key="debris-list-${d.id}" data-debris-id="${d.id}">${items
+            .map((entry, idx) => {
+              const isSalvaging =
+                d.active_salvage_id === entry.salvage_id && d.salvage_progress > 0.005;
+              const durLabel = formatDurationYears(entry.salvage_time);
+              const isFirst = idx === 0;
+              const isLast = idx === items.length - 1;
+              const moveBtnsHtml =
+                items.length > 1
+                  ? `<div class="debris-row-moves">
+                      <button type="button" class="debris-move-btn" data-action="debris-move-front" data-debris="${d.id}" data-salvage-id="${entry.salvage_id}" ${isFirst ? 'disabled' : ''} title="${esc(t('inspect.debris_move_front'))}" aria-label="${esc(t('inspect.debris_move_front'))}">
+                        ${ti('arrow-bar-to-up', { size: 12 })}
+                      </button>
+                      <button type="button" class="debris-move-btn" data-action="debris-move-back" data-debris="${d.id}" data-salvage-id="${entry.salvage_id}" ${isLast ? 'disabled' : ''} title="${esc(t('inspect.debris_move_back'))}" aria-label="${esc(t('inspect.debris_move_back'))}">
+                        ${ti('arrow-bar-to-down', { size: 12 })}
+                      </button>
+                    </div>`
+                  : '';
+
+              if (entry.item.kind === 'resource') {
+                const res = entry.item.resource;
+                const resMeta =
+                  res === 'fuel'
+                    ? { icon: 'flame' as TablerIconName, accent: '#f2b66d', label: t('telemetry.fuel') }
+                    : res === 'biomass'
+                      ? { icon: 'leaf' as TablerIconName, accent: '#5ce0a0', label: t('telemetry.biomass') }
+                      : { icon: 'diamond' as TablerIconName, accent: '#df9b74', label: t('telemetry.mineral') };
+                const amtLabel = String(Math.round(entry.amount));
+                return `<li class="debris-salvage-row is-resource ${isSalvaging ? 'is-salvaging' : ''}" style="--slot-accent:${resMeta.accent}" data-key="salvage-${entry.salvage_id}" data-salvage-id="${entry.salvage_id}">
+                  <span class="debris-drag-handle" aria-hidden="true">${ti('grip-vertical', { size: 13 })}</span>
+                  <span class="debris-order-idx">${idx + 1}</span>
+                  ${ti(resMeta.icon, { size: 14, color: resMeta.accent })}
+                  <div class="debris-row-main">
+                    <div class="debris-row-head">
+                      <span class="debris-row-name">${esc(resMeta.label)}</span>
+                      <span class="mono-val debris-res-amt">${amtLabel}</span>
+                    </div>
+                    ${isSalvaging ? `<div class="debris-row-progress"><div class="queue-progress-track"><span style="width:${salvagingPct}%;background:${resMeta.accent}"></span></div><span class="mono-val">${salvagingPct}%</span></div>` : ''}
+                  </div>
+                  <span class="debris-row-dur mono-val">${esc(durLabel)}</span>
+                  ${moveBtnsHtml}
+                </li>`;
+              }
+
+              if (entry.item.kind === 'tech') {
+                const tid = entry.item.tech;
+                const spec = catalog.techs.find((item) => item.id === tid);
+                const isGateKey = tid === 'warp_gate_activation';
+                const accent = isGateKey
+                  ? '#38e8ff'
+                  : spec
+                    ? TECH_CAT_ACCENTS[spec.category]
+                    : '#b38cf7';
+                const icon: TablerIconName = isGateKey
+                  ? 'aperture'
+                  : spec
+                    ? techCategoryIconName(spec.category)
+                    : 'microscope';
+                const classIconHtml = isGateKey
+                  ? `<span class="debris-class-icon is-gate-key" title="${esc(t('sp.badge_gate_key'))}" aria-label="${esc(t('sp.badge_gate_key'))}">${ti('aperture', { size: 12, color: '#38e8ff' })}</span>`
+                  : `<span class="debris-class-icon is-tech" title="${esc(t('inspect.debris_tag_tech'))}" aria-label="${esc(t('inspect.debris_tag_tech'))}">${ti('microscope', { size: 12, color: '#b38cf7' })}</span>`;
+                return `<li class="debris-salvage-row is-tech ${isGateKey ? 'is-gate-key' : ''} ${isSalvaging ? 'is-salvaging' : ''}" style="--slot-accent:${accent}" data-key="salvage-${entry.salvage_id}" data-salvage-id="${entry.salvage_id}">
+                  <span class="debris-drag-handle" aria-hidden="true">${ti('grip-vertical', { size: 13 })}</span>
+                  <span class="debris-order-idx">${idx + 1}</span>
+                  ${ti(icon, { size: 14, color: accent })}
+                  <div class="debris-row-main">
+                    <div class="debris-row-head">
+                      <span class="debris-row-name">${esc(tTech(tid))}</span>
+                      ${spec ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
+                      ${classIconHtml}
+                    </div>
+                    ${isSalvaging ? `<div class="debris-row-progress"><div class="queue-progress-track"><span style="width:${salvagingPct}%;background:${accent}"></span></div><span class="mono-val">${salvagingPct}%</span></div>` : ''}
+                  </div>
+                  <span class="debris-row-dur mono-val">${esc(durLabel)}</span>
+                  ${moveBtnsHtml}
+                </li>`;
+              }
+              const bp = entry.item.module.blueprint;
+              const spec = blueprintSpec(catalog, bp);
+              const kind = spec?.kind ?? 'research';
+              const accent = FACILITY_ACCENTS[kind];
+              const classIconHtml = `<span class="debris-class-icon is-module" title="${esc(t('inspect.debris_tag_module'))}" aria-label="${esc(t('inspect.debris_tag_module'))}">${ti('package', { size: 12, color: '#df9b74' })}</span>`;
+              return `<li class="debris-salvage-row is-module ${isSalvaging ? 'is-salvaging' : ''}" style="--slot-accent:${accent}" data-key="salvage-${entry.salvage_id}" data-salvage-id="${entry.salvage_id}">
+                <span class="debris-drag-handle" aria-hidden="true">${ti('grip-vertical', { size: 13 })}</span>
+                <span class="debris-order-idx">${idx + 1}</span>
+                ${ti(facilityIconName(kind), { size: 14, color: accent })}
+                <div class="debris-row-main">
+                  <div class="debris-row-head">
+                    <span class="debris-row-name">${esc(tBlueprint(bp))}</span>
+                    ${spec ? `<span class="tier-tag">T${spec.tier}</span>` : ''}
+                    ${classIconHtml}
+                  </div>
+                  ${isSalvaging ? `<div class="debris-row-progress"><div class="queue-progress-track"><span style="width:${salvagingPct}%;background:${accent}"></span></div><span class="mono-val">${salvagingPct}%</span></div>` : ''}
+                </div>
+                <span class="debris-row-dur mono-val">${esc(durLabel)}</span>
+                ${moveBtnsHtml}
+              </li>`;
+            })
+            .join('')}</ol>`;
+
     patchHtml(
       el,
       `
       <div class="inspect-head" data-key="inspect-head">
-        ${ti('package', { size: 16 })}
+        ${ti('package', { size: 16, color: d.color })}
         <strong>${esc(d.original_ship_name)}</strong>
         <span class="mono-val">${Math.round(dist)} km</span>
         <button type="button" class="close-x" data-action="close-inspect" aria-label="${esc(t('window.close'))}">${ti('circle-x', { size: 15, color: '#9ab0c9' })}</button>
@@ -2098,9 +2273,15 @@ export function renderContextInspector(
         <span class="cost-chip">${ti('leaf', { size: 12 })}${Math.round(d.resources.biomass)}</span>
         <span class="cost-chip">${ti('diamond', { size: 12 })}${Math.round(d.resources.mineral)}</span>
         <span class="cost-chip">${ti('package', { size: 12 })}${d.module_count}</span>
+        ${techCount > 0 ? `<span class="cost-chip">${ti('microscope', { size: 12, color: '#b38cf7' })}${techCount}</span>` : ''}
       </div>
+      <div class="debris-salvage-section" data-key="debris-salvage-section">
+        ${itemsHtml}
+      </div>
+      ${next?.kind === 'loot_debris' && next.debris_id === d.id ? flightFeedback(view) : ''}
       <div class="inspect-actions" data-key="inspect-actions-debris">
         <button type="button" class="btn-sm primary icon-inline-btn" data-action="order-loot" data-id="${d.id}"><span>${esc(t('inspect.loot_debris'))}</span><kbd>O</kbd></button>
+        <button type="button" class="btn-sm" data-action="queue-loot" data-id="${d.id}">${esc(t('inspect.add_stop'))}</button>
       </div>
     `,
     );
@@ -2223,6 +2404,13 @@ export function bindPanelActions(
         cb.send({ type: 'equip_module', slot_index: emptyIdx, item_id: itemId });
         break;
       }
+      case 'dismantle-item': {
+        const itemId = Number(btn.dataset['item']);
+        if (Number.isInteger(itemId)) {
+          cb.send({ type: 'dismantle_module', item_id: itemId });
+        }
+        break;
+      }
       case 'queue-bp': {
         const bp = btn.dataset['bp'];
         if (bp) cb.send({ type: 'queue_factory', blueprint: bp as BlueprintSpec['id'] });
@@ -2338,6 +2526,30 @@ export function bindPanelActions(
         cb.send({ type: 'set_route', stops: [{ kind: 'loot_debris', debris_id: id }] });
         break;
       }
+      case 'queue-loot': {
+        const id = Number(btn.dataset['id']);
+        cb.send({ type: 'push_route_stop', stop: { kind: 'loot_debris', debris_id: id } });
+        break;
+      }
+      case 'debris-move-front':
+      case 'debris-move-back': {
+        event.stopPropagation();
+        const debrisId = Number(btn.dataset['debris']);
+        const salvageId = Number(btn.dataset['salvageId']);
+        const deb = view.debris.find((item) => item.id === debrisId);
+        if (!deb || !Number.isInteger(salvageId)) break;
+        const ids = deb.items.map((item) => item.salvage_id);
+        const curIdx = ids.indexOf(salvageId);
+        if (curIdx < 0) break;
+        ids.splice(curIdx, 1);
+        if (action === 'debris-move-front') {
+          ids.unshift(salvageId);
+        } else {
+          ids.push(salvageId);
+        }
+        cb.send({ type: 'set_debris_salvage_order', debris_id: debrisId, order: ids });
+        break;
+      }
       case 'start-special-project': {
         const id = Number(btn.dataset['id']);
         if (Number.isInteger(id)) {
@@ -2391,6 +2603,137 @@ export function bindPanelActions(
       if (view && view.self_ship.resources.biomass <= 0.5 && Number(input.value) > 0) {
         input.value = String(Math.round(view.self_ship.active_ratio * 1000));
       }
+    }
+  });
+
+  // Pointer-event drag-to-reorder for debris scavenging sequences (desktop mouse + touch).
+  let dragState: {
+    pointerId: number;
+    list: HTMLElement;
+    row: HTMLElement;
+    debrisId: number;
+    startY: number;
+    started: boolean;
+    dropTarget: HTMLElement | null;
+    dropAfter: boolean;
+  } | null = null;
+
+  const clearDropIndicators = (list: HTMLElement) => {
+    list
+      .querySelectorAll('.is-drop-before, .is-drop-after')
+      .forEach((node) => node.classList.remove('is-drop-before', 'is-drop-after'));
+  };
+
+  const finishDrag = (commit: boolean) => {
+    if (!dragState) return;
+    const { list, row, debrisId, started, dropTarget, dropAfter, pointerId } = dragState;
+    dragState = null;
+    if (row.hasPointerCapture(pointerId)) {
+      row.releasePointerCapture(pointerId);
+    }
+    row.classList.remove('is-dragging');
+    list.classList.remove('is-reordering');
+    clearDropIndicators(list);
+    delete root.dataset['dragging'];
+    if (!commit || !started || !dropTarget || dropTarget === row) return;
+
+    const rows = Array.from(list.querySelectorAll<HTMLElement>('.debris-salvage-row'));
+    const fromIdx = rows.indexOf(row);
+    const targetIdx = rows.indexOf(dropTarget);
+    if (fromIdx < 0 || targetIdx < 0) return;
+
+    if (dropAfter) {
+      dropTarget.after(row);
+    } else {
+      dropTarget.before(row);
+    }
+    const reordered = Array.from(list.querySelectorAll<HTMLElement>('.debris-salvage-row'));
+    reordered.forEach((el, idx) => {
+      const idxEl = el.querySelector('.debris-order-idx');
+      if (idxEl) idxEl.textContent = String(idx + 1);
+    });
+    const order = reordered
+      .map((el) => Number(el.dataset['salvageId']))
+      .filter((id) => Number.isInteger(id));
+    if (order.length > 0) {
+      cb.send({ type: 'set_debris_salvage_order', debris_id: debrisId, order });
+    }
+  };
+
+  root.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    const target = e.target instanceof Element ? e.target : null;
+    if (target?.closest('button')) return;
+    const row = target?.closest<HTMLElement>('.debris-salvage-row') ?? null;
+    if (!row || row.closest(`.${READONLY_CLASS}`)) return;
+    // On touch devices, only the drag handle initiates reordering so swiping rows scrolls naturally.
+    if (e.pointerType === 'touch' && !target?.closest('.debris-drag-handle')) return;
+    const list = row.closest<HTMLElement>('.debris-salvage-list');
+    if (!list) return;
+    const rows = list.querySelectorAll('.debris-salvage-row');
+    if (rows.length <= 1) return;
+    const debrisId = Number(list.dataset['debrisId']);
+    if (!Number.isInteger(debrisId)) return;
+
+    e.stopPropagation();
+    row.setPointerCapture(e.pointerId);
+    dragState = {
+      pointerId: e.pointerId,
+      list,
+      row,
+      debrisId,
+      startY: e.clientY,
+      started: false,
+      dropTarget: null,
+      dropAfter: false,
+    };
+  });
+
+  root.addEventListener('pointermove', (e) => {
+    if (!dragState || e.pointerId !== dragState.pointerId) return;
+    if (!dragState.started) {
+      if (Math.abs(e.clientY - dragState.startY) < 4) return;
+      dragState.started = true;
+      root.dataset['dragging'] = '1';
+      dragState.row.classList.add('is-dragging');
+      dragState.list.classList.add('is-reordering');
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    const { list, row } = dragState;
+    clearDropIndicators(list);
+    const siblings = Array.from(list.querySelectorAll<HTMLElement>('.debris-salvage-row')).filter(
+      (el) => el !== row,
+    );
+    let chosen: HTMLElement | null = null;
+    let after = false;
+    for (const sib of siblings) {
+      const rect = sib.getBoundingClientRect();
+      const mid = rect.top + rect.height / 2;
+      if (e.clientY < mid) {
+        chosen = sib;
+        after = false;
+        break;
+      }
+      chosen = sib;
+      after = true;
+    }
+    dragState.dropTarget = chosen;
+    dragState.dropAfter = after;
+    if (chosen) {
+      chosen.classList.add(after ? 'is-drop-after' : 'is-drop-before');
+    }
+  });
+
+  root.addEventListener('pointerup', (e) => {
+    if (dragState && e.pointerId === dragState.pointerId) {
+      finishDrag(true);
+    }
+  });
+
+  root.addEventListener('pointercancel', (e) => {
+    if (dragState && e.pointerId === dragState.pointerId) {
+      finishDrag(false);
     }
   });
 }

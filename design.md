@@ -27,7 +27,9 @@ Each ship starts with a Research Station and Defense Drones installed, plus two 
 
 Researching a higher tier replaces lower-tier facilities of that kind in slots, cargo, factory orders and production options. Orders keep their accumulated work and original payment. Equipping timers and operational modes stay unchanged.
 
-Auto-equip is on by default. When a module finishes in the factory queue, it starts equipping in the first empty slot. If all slots are occupied or auto-equip is off, the module goes into cargo. Equipping takes the same time whether started automatically or manually. Changing the setting leaves existing cargo and slots alone.
+Auto-equip is on by default. When a module finishes in the factory queue, it starts equipping in the first empty slot. If all slots are occupied or auto-equip is off, the module goes into cargo. Equipping takes the same time whether started automatically or manually. Unequipping an installed module takes 75% of its equip time before freeing the slot and returning the module to cargo. Changing the auto-equip setting leaves existing cargo and slots alone.
+
+Unequipped modules in cargo can be dismantled in the ship's built-in fabricator to recover 1/3 of their build cost. Dismantling consumes fabrication work (blocking the factory queue until completed or cancelled).
 
 - Research Station: Each lab supports up to seven researchers. Add labs to use a larger crew, or upgrade a lab to increase output per researcher.
 - Repair Bay: Research Gravitic Theory → Core Drills → Composite Hull to unlock. Each enabled, powered bay draws 0.12 fuel per year and restores 0.35 hull HP per worker per year (up to five workers, 1.75 HP/yr), consuming 0.40 mineral per HP repaired. Repairs stop at maximum HP or when minerals run out.
@@ -78,7 +80,7 @@ Types of weapons:
 - Phase Blink: instantly travel up to 1,350 km for 14 fuel, with a 12-year cooldown.
 - Mini black hole: deflects ships on impact, dealing 3 damage plus 0.04 per unit of impact speed.
 
-When a ship is down (hp <=0), it becomes a floating debries without power. Ships near it can loot resources from it. Looting takes time
+When a ship is down (hp <=0), it becomes a floating debris field without power containing resources, intact modules, and salvageable technology databanks from the destroyed civilization. Ships near it scavenge items (resources, modules, and technologies) sequentially over time. Clicking a debris field opens its scavenging panel where each player can drag or move items to set their own independent scavenging order; already-unlocked technologies are hidden from that player's list and skipped automatically.
 
 An observer has no ship controls. From session setup, or after their civilization dies or extracts, a player may observe the whole galaxy without fog or switch to one civilization's sensor view and inspect its ship systems. An individual result does not end the simulation: the match finishes when every civilization has died or extracted. Its recording can be replayed locally from any viewpoint, including after the multiplayer server releases the match.
 

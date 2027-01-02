@@ -1,5 +1,7 @@
-use crate::catalog::{BlueprintId, FacilityKind, SpecialProjectKind, SpecialProjectQueue, TechId};
-use crate::combat::{DebrisField, MiniBlackhole};
+use crate::catalog::{
+    BlueprintId, FacilityKind, ResourceKind, SpecialProjectKind, SpecialProjectQueue, TechId,
+};
+use crate::combat::{DebrisField, MiniBlackhole, SalvageItem, SalvageItemKind};
 use crate::engine::BIOMASS_PER_ACTIVE_POP_SEC;
 use crate::math::{Rng, Vec2};
 use crate::npc::{NonCivEntity, NonCivId, GUARDIAN_AGGRO_RADIUS};
@@ -245,7 +247,9 @@ fn desired_blueprint(
             .slots
             .iter()
             .filter(|s| match s {
-                FacilitySlot::Active { module, .. } | FacilitySlot::Equipping { module, .. } => {
+                FacilitySlot::Active { module, .. }
+                | FacilitySlot::Equipping { module, .. }
+                | FacilitySlot::Unequipping { module, .. } => {
                     module.blueprint.spec().kind == kind
                 }
                 FacilitySlot::Empty => false,
@@ -738,6 +742,183 @@ fn pick_best_special_project(
     best.map(|(_, id, host, stop, is_cipher)| (id, host, stop, is_cipher))
 }
 
+fn tech_salvage_value(tid: TechId, personality: AiPersonality, tech: &ShipTech) -> f64 {
+    if tech.has(tid) {
+        return 0.0;
+    }
+    if tid == TechId::WarpGateActivation {
+        return 520.0;
+    }
+    let spec = tid.spec();
+    let prio_pos = tech_priority(personality).iter().position(|&t| t == tid);
+    let prio_bonus = match prio_pos {
+        Some(0..=2) => 110.0,
+        Some(3..=5) => 70.0,
+        Some(_) => 35.0,
+        None => 0.0,
+    };
+    let personality_mult = match personality {
+        AiPersonality::Archivist | AiPersonality::Opportunist => 1.30,
+        AiPersonality::Nomad => 1.10,
+        _ => 1.0,
+    };
+    (spec.cost * 1.9 + f64::from(spec.tier) * 14.0 + prio_bonus) * personality_mult
+}
+
+fn module_salvage_value(
+    bp: BlueprintId,
+    personality: AiPersonality,
+    econ: &ShipEconomy,
+    tech: &ShipTech,
+    hull_damaged: bool,
+) -> f64 {
+    let upgraded = tech.current_blueprint(bp);
+    let has_empty = econ.slots.iter().any(FacilitySlot::is_empty);
+    let score = module_priority_score(upgraded, personality);
+    let desired = desired_blueprint(personality, econ, tech, hull_damaged) == Some(upgraded);
+    let weakest_active = econ
+        .slots
+        .iter()
+        .filter_map(|s| match s {
+            FacilitySlot::Active { module, .. } => {
+                Some(module_priority_score(module.blueprint, personality))
+            }
+            _ => None,
+        })
+        .min();
+    let upgrades_slot = weakest_active.is_some_and(|w| score >= w + 16);
+    if has_empty || desired || upgrades_slot {
+        55.0 + f64::from(score) * 0.9 + if desired { 45.0 } else { 0.0 }
+    } else {
+        // Surplus module can still be dismantled in the fabricator for 1/3 build cost.
+        let refund = upgraded.spec().dismantle_yield();
+        let fuel_room = (econ.caps.fuel - econ.resources.fuel).max(0.0);
+        let min_room = (econ.caps.mineral - econ.resources.mineral).max(0.0);
+        14.0 + refund.mineral.min(min_room) * 1.5 + refund.fuel.min(fuel_room) * 1.2
+    }
+}
+
+fn salvage_item_rank(
+    entry: SalvageItem,
+    deb: &DebrisField,
+    personality: AiPersonality,
+    econ: &ShipEconomy,
+    tech: &ShipTech,
+    hull_damaged: bool,
+) -> i32 {
+    match entry.item {
+        SalvageItemKind::Resource { resource } => {
+            let avail = deb.resources.get(resource);
+            let room = (econ.caps.get(resource) - econ.resources.get(resource)).max(0.0);
+            let take = avail.min(room);
+            if take < 0.25 {
+                return -500;
+            }
+            let urgency = match resource {
+                ResourceKind::Fuel if econ.resources.fuel < 36.0 => 3200.0,
+                ResourceKind::Biomass if econ.resources.biomass < 32.0 => 3000.0,
+                ResourceKind::Mineral if econ.resources.mineral < 20.0 => 620.0,
+                _ => 220.0,
+            };
+            (urgency + take * 3.5) as i32
+        }
+        SalvageItemKind::Tech { tech: tid } => {
+            if tech.has(tid) {
+                -1000
+            } else if tid == TechId::WarpGateActivation {
+                10_000
+            } else {
+                // Favor higher value per salvage second.
+                let val = tech_salvage_value(tid, personality, tech);
+                let rate = val / entry.item.salvage_time(&deb.resources).max(1.0);
+                (500.0 + val + rate * 4.0) as i32
+            }
+        }
+        SalvageItemKind::Module { module } => {
+            let val = module_salvage_value(module.blueprint, personality, econ, tech, hull_damaged);
+            let rate = val / entry.item.salvage_time(&deb.resources).max(1.0);
+            (400.0 + val + rate * 3.5) as i32
+        }
+    }
+}
+
+fn plan_debris_salvage_order(
+    ctx: &AiContext<'_>,
+    target_debris_id: Option<u32>,
+    hull_damaged: bool,
+    out: &mut Vec<Command>,
+) {
+    let i = ctx.ship_id as usize;
+    let ship = ctx.physics[i];
+    let econ = &ctx.economies[i];
+    let tech = &ctx.techs[i];
+    let debris_id = econ.rates.looting_debris.or(target_debris_id);
+    let Some(debris_id) = debris_id else { return };
+    let Some(deb) = ctx
+        .debris
+        .iter()
+        .find(|d| d.id == debris_id && d.items.len() > 1 && is_lv1_visible(ctx, ship.pos, d.pos))
+    else {
+        return;
+    };
+
+    let current = deb.ordered_items_for(ctx.ship_id, tech);
+    if current.len() <= 1 {
+        return;
+    }
+    let mut desired = current.clone();
+    desired.sort_by(|&a, &b| {
+        let ra = salvage_item_rank(a, deb, ctx.personality, econ, tech, hull_damaged);
+        let rb = salvage_item_rank(b, deb, ctx.personality, econ, tech, hull_damaged);
+        rb.cmp(&ra).then(a.salvage_id.cmp(&b.salvage_id))
+    });
+
+    let current_first = current.first().map(|e| e.salvage_id);
+    let desired_first = desired.first().map(|e| e.salvage_id);
+    if current
+        .iter()
+        .map(|e| e.salvage_id)
+        .eq(desired.iter().map(|e| e.salvage_id))
+    {
+        return;
+    }
+
+    // If we are already well into salvaging an item, don't reset progress unless the new
+    // top priority is substantially better (e.g. emergency fuel, Warp Gate key, or major upgrade).
+    if deb.active_looter == Some(ctx.ship_id)
+        && deb.salvage_progress > 0.75
+        && current_first != desired_first
+    {
+        if let (Some(cur_id), Some(&des_entry)) = (deb.active_salvage_id, desired.first()) {
+            if let Some(&cur_entry) = deb.items.iter().find(|e| e.salvage_id == cur_id) {
+                let cur_rank =
+                    salvage_item_rank(cur_entry, deb, ctx.personality, econ, tech, hull_damaged);
+                let des_rank =
+                    salvage_item_rank(des_entry, deb, ctx.personality, econ, tech, hull_damaged);
+                if des_rank < cur_rank + 260 {
+                    // Keep active item first, reorder everything behind it.
+                    if let Some(pos) = desired.iter().position(|e| e.salvage_id == cur_id) {
+                        let active = desired.remove(pos);
+                        desired.insert(0, active);
+                    }
+                    if current
+                        .iter()
+                        .map(|e| e.salvage_id)
+                        .eq(desired.iter().map(|e| e.salvage_id))
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    out.push(Command::SetDebrisSalvageOrder {
+        debris_id: deb.id,
+        order: desired.into_iter().map(|e| e.salvage_id).collect(),
+    });
+}
+
 fn pick_best_debris(
     ctx: &AiContext<'_>,
     cruise: f64,
@@ -748,10 +929,15 @@ fn pick_best_debris(
     let ship = ctx.physics[i];
     let econ = &ctx.economies[i];
     let hull = &ctx.hulls[i];
-    let wh_travel = ctx.techs[i].has_wormhole_travel();
-    let max_dist = match ctx.personality {
-        AiPersonality::Nomad | AiPersonality::Warlord | AiPersonality::Fabricator => 1850.0,
-        _ => 1350.0,
+    let tech = &ctx.techs[i];
+    let wh_travel = tech.has_wormhole_travel();
+    let hull_damaged = hull.hp < hull.max_hp * 0.85;
+    let base_max_dist = match ctx.personality {
+        AiPersonality::Nomad
+        | AiPersonality::Warlord
+        | AiPersonality::Fabricator
+        | AiPersonality::Opportunist => 2050.0,
+        _ => 1550.0,
     };
 
     let mut best: Option<(f64, u32)> = None;
@@ -759,11 +945,26 @@ fn pick_best_debris(
         if !is_lv1_visible(ctx, ship.pos, d.pos) {
             continue;
         }
+        let has_needed_gate_key = !tech.has(TechId::WarpGateActivation)
+            && d.items.iter().any(|e| {
+                matches!(
+                    e.item,
+                    SalvageItemKind::Tech {
+                        tech: TechId::WarpGateActivation
+                    }
+                )
+            });
         let (dist, _) = shortest_path_with_wormholes(ship.pos, d.pos, ctx.galaxy, wh_travel);
+        let max_dist = if has_needed_gate_key {
+            ctx.galaxy.map_half_size * 2.4
+        } else {
+            base_max_dist
+        };
         if dist > max_dist {
             continue;
         }
-        let wall_dmg = estimate_wall_damage_routed(ctx, ship.pos, d.pos, cruise, 4.0, wh_travel);
+        let hold = if has_needed_gate_key { 6.0 } else { 4.5 };
+        let wall_dmg = estimate_wall_damage_routed(ctx, ship.pos, d.pos, cruise, hold, wh_travel);
         if wall_dmg > (hull.hp - 45.0).max(0.0) {
             continue;
         }
@@ -774,7 +975,23 @@ fn pick_best_debris(
         value += d.resources.fuel.min(fuel_room) * if need_fuel { 3.5 } else { 1.4 };
         value += d.resources.biomass.min(bio_room) * if need_food { 3.5 } else { 1.2 };
         value += d.resources.mineral.min(min_room) * 1.6;
-        value += (d.modules.len() as f64) * 55.0;
+        for entry in &d.items {
+            match entry.item {
+                SalvageItemKind::Resource { .. } => {}
+                SalvageItemKind::Tech { tech: tid } => {
+                    value += tech_salvage_value(tid, ctx.personality, tech);
+                }
+                SalvageItemKind::Module { module } => {
+                    value += module_salvage_value(
+                        module.blueprint,
+                        ctx.personality,
+                        econ,
+                        tech,
+                        hull_damaged,
+                    );
+                }
+            }
+        }
         if value < 18.0 {
             continue;
         }
@@ -815,9 +1032,26 @@ fn choose_plan(ctx: &AiContext<'_>, contacts: &Contacts<'_>, cruise: f64, combat
     let current = nav.route.last().copied().filter(|_| nav.mode != NavMode::Manual);
     let can_activate = tech.has(TechId::WarpGateActivation);
     let weapon_range = contacts.weapon_range;
+    let endgame_pack = contacts.endgame_pack;
+    let visible_pack_size = contacts.guardians.len();
+    let helping_pack = endgame_pack && contacts.helping_pack();
+    // In endgame, surviving guardians roam as a coordinated focus-firing pack across the final arena.
+    // Fighting multiple guardians solo requires stronger weapons & hull than clearing a single drone.
+    let required_power = if endgame_pack && visible_pack_size > 1 && !helping_pack {
+        2.6 + 0.65 * (visible_pack_size - 1) as f64
+    } else {
+        2.6
+    };
+    let required_hp_frac = if endgame_pack && visible_pack_size > 1 && !helping_pack {
+        0.72
+    } else {
+        0.62
+    };
     let ready_for_guardians = weapon_range > 0.0
-        && combat_power >= 2.6 && hull.hp >= hull.max_hp * 0.62 && fuel >= 42.0;
-    let critical_retreat = hull.hp < hull.max_hp * 0.36;
+        && combat_power >= required_power
+        && hull.hp >= hull.max_hp * required_hp_frac
+        && fuel >= 42.0;
+    let critical_retreat = hull.hp < hull.max_hp * if endgame_pack && visible_pack_size >= 2 { 0.44 } else { 0.36 };
     let can_support = |gate| {
         weapon_range > 0.0 && hull.hp > hull.max_hp * 0.48 && fuel >= 28.0
             && contacts.helping(gate, ctx.galaxy.gates[gate as usize].pos)
@@ -847,8 +1081,13 @@ fn choose_plan(ctx: &AiContext<'_>, contacts: &Contacts<'_>, cruise: f64, combat
             })
             .min_by(|a, b| {
                 let cost = |s: &crate::world::Star| {
-                    if !prefer_unsurveyed
-                        && matches!(current, Some(RouteStop::OrbitStar { star_id, .. }) if star_id == s.id)
+                    let ramping_here = refuel
+                        && econ.rates.star_harvest_ramping
+                        && econ.rates.refueling_star == Some(s.id)
+                        && econ.rates.star_harvest_efficiency >= 0.85;
+                    if ramping_here
+                        || (!prefer_unsurveyed
+                            && matches!(current, Some(RouteStop::OrbitStar { star_id, .. }) if star_id == s.id))
                     {
                         0.0
                     } else {
@@ -857,8 +1096,13 @@ fn choose_plan(ctx: &AiContext<'_>, contacts: &Contacts<'_>, cruise: f64, combat
                 };
                 cost(a).total_cmp(&cost(b))
             })?;
+        // Keep refueling orbits well inside `star.harvest_ramp_distance()` so the exponential
+        // harvest efficiency ramp never hard-resets back to 0.5x on orbital drift.
+        let safe_ramp_radius = (orbit.radius + 125.0)
+            .min(orbit.harvest_ramp_distance() - 35.0)
+            .max(orbit.radius + 95.0);
         if let Some(stop @ RouteStop::OrbitStar { star_id, radius, .. }) = current {
-            if star_id == orbit.id && (!refuel || radius <= 260.0) {
+            if star_id == orbit.id && (!refuel || radius <= orbit.harvest_ramp_distance() - 25.0) {
                 return Some(stop);
             }
         }
@@ -866,7 +1110,7 @@ fn choose_plan(ctx: &AiContext<'_>, contacts: &Contacts<'_>, cruise: f64, combat
         Some(RouteStop::OrbitStar {
             star_id: orbit.id,
             radius: if refuel {
-                (orbit.radius + 135.0).max(215.0)
+                safe_ramp_radius
             } else {
                 radius.max(240.0)
             },
@@ -887,10 +1131,24 @@ fn choose_plan(ctx: &AiContext<'_>, contacts: &Contacts<'_>, cruise: f64, combat
             if arrival_clearance(ctx, host.pos, travel + 16.0) < p.orbit_range + 150.0 {
                 continue;
             }
-            if let Some(stop @ RouteStop::OrbitPlanet { planet_id, .. }) = current {
-                if planet_id == p.id {
+            let max_ramp_r = (p.harvest_ramp_distance() * 0.78).max(p.radius + 26.0);
+            if let Some(stop @ RouteStop::OrbitPlanet { planet_id, radius, .. }) = current {
+                if planet_id == p.id && radius <= p.harvest_ramp_distance() * 0.88 {
                     return Some(stop);
                 }
+            }
+            // If already ramped on this planet, strongly commit rather than switching & resetting.
+            if econ.rates.planet_harvest_ramping
+                && econ.rates.extracting_planet == Some(p.id)
+                && econ.rates.planet_harvest_efficiency >= 0.85
+            {
+                let (radius, direction) =
+                    default_planet_orbit(ship.pos, ship.vel, pos, p.velocity_at(ctx.time), p.radius);
+                return Some(RouteStop::OrbitPlanet {
+                    planet_id: p.id,
+                    radius: radius.min(max_ramp_r),
+                    direction,
+                });
             }
             // Pulsars now have a small fuel field, so they are far less penalizing.
             let reserve = if host.is_pulsar { 20.0 } else { 14.0 };
@@ -903,7 +1161,7 @@ fn choose_plan(ctx: &AiContext<'_>, contacts: &Contacts<'_>, cruise: f64, combat
                     default_planet_orbit(ship.pos, ship.vel, pos, p.velocity_at(ctx.time), p.radius);
                 choice = Some(RouteStop::OrbitPlanet {
                     planet_id: p.id,
-                    radius,
+                    radius: radius.min(max_ramp_r),
                     direction,
                 });
                 best = cost;
@@ -924,9 +1182,13 @@ fn choose_plan(ctx: &AiContext<'_>, contacts: &Contacts<'_>, cruise: f64, combat
                 Some(GateStatus::Active { .. } | GateStatus::Activating { .. })) {
                 continue;
             }
-            let focus = contacts.focus(g.id);
+            let focus = if goal == GateGoal::Activate {
+                contacts.focus_near_gate(g.id, g.pos)
+            } else {
+                contacts.focus(g.id)
+            };
             if goal == GateGoal::Join && (focus.is_none() || !can_support(g.id)
-                || ship.pos.dist(g.pos) > crate::npc::GUARDIAN_LEASH_RADIUS) {
+                || (!endgame_pack && ship.pos.dist(g.pos) > crate::npc::GUARDIAN_LEASH_RADIUS)) {
                 continue;
             }
             if goal == GateGoal::Stage && status.is_some() && focus.is_none() {
@@ -1016,24 +1278,39 @@ fn choose_plan(ctx: &AiContext<'_>, contacts: &Contacts<'_>, cruise: f64, combat
     let future = ship.pos + ship.vel * 4.0;
     let wall_emergency = arrival_clearance(ctx, future, 4.0) < 230.0;
     let refueling = matches!(current, Some(RouteStop::OrbitStar { radius, star_id, .. })
-        if radius <= 260.0 && !ctx.galaxy.stars[star_id as usize].is_pulsar);
+        if ctx.galaxy.stars.get(star_id as usize).is_some_and(|s| !s.is_pulsar
+            && radius <= s.harvest_ramp_distance()));
+    let star_ramped = econ.rates.star_harvest_ramping && econ.rates.star_harvest_efficiency >= 0.95;
+    let planet_ramped =
+        econ.rates.planet_harvest_ramping && econ.rates.planet_harvest_efficiency >= 0.95;
     let sustained_at_planet = matches!(current, Some(RouteStop::OrbitPlanet { planet_id, .. })
         if econ.rates.extracting_planet == Some(planet_id) && econ.rates.fuel_net > 0.05);
     let working_sp = econ.active_special_project.is_some();
-    // While actively completing a special project, only break orbit for genuinely critical fuel/food.
+    // Exponential harvest ramp rewards committing once efficiency passes 1.0x instead of bailing
+    // early and paying the 0.5x cold-start penalty on the next stop.
+    let fuel_topoff = if star_ramped {
+        (125.0 + (econ.rates.star_harvest_efficiency - 1.0).max(0.0) * 40.0)
+            .min(econ.caps.fuel * 0.86)
+    } else {
+        84.0
+    };
     let need_fuel = if working_sp {
         fuel < 10.0 && econ.rates.fuel_net <= 0.0
     } else {
-        (fuel < 36.0 && !sustained_at_planet) || (refueling && fuel < 76.0)
+        (fuel < 36.0 && !sustained_at_planet) || (refueling && fuel < fuel_topoff)
     };
     let gathering_food = matches!(current, Some(RouteStop::OrbitPlanet { planet_id, .. })
         if ctx.galaxy.planets[planet_id as usize].kind == PlanetKind::Habitable);
-    // More storage should not turn a quick supply run into a permanent orbit.
-    let food_target = econ.caps.biomass.min(140.0);
+    // Commit further when ramped on a habitable planet; avoid endless orbits on huge caps.
+    let food_target = if planet_ramped {
+        econ.caps.biomass.min(172.0)
+    } else {
+        econ.caps.biomass.min(140.0)
+    };
     let need_food = if working_sp {
         econ.resources.biomass < 10.0 && econ.rates.flows.biomass_in_planet == 0.0
     } else {
-        econ.resources.biomass < food_target * if gathering_food { 0.85 } else { 0.30 }
+        econ.resources.biomass < food_target * if gathering_food { 0.90 } else { 0.30 }
     };
 
     // An open or opening gate beats every discretionary objective. Protect the
@@ -1052,12 +1329,38 @@ fn choose_plan(ctx: &AiContext<'_>, contacts: &Contacts<'_>, cruise: f64, combat
         return Plan { stop, mission: Mission::Withdraw };
     }
     if let Some(g) = nearest_guardian {
-        let unsupported = !ready_for_guardians && !g.anchor_gate_id.is_some_and(can_support);
-        if g.phys_dist < 880.0 && (critical_retreat || (unsupported && g.phys_dist < 620.0)) {
-            let stop = pick_escape_wormhole(ctx, cruise, Some(g.pos), 900.0).unwrap_or_else(|| {
-                let away = (ship.pos - g.pos).normalized_or_zero();
+        let unsupported = if endgame_pack {
+            !ready_for_guardians && !helping_pack
+        } else {
+            !ready_for_guardians && !g.anchor_gate_id.is_some_and(can_support)
+        };
+        let retreat_dist = if endgame_pack { 840.0 } else { 620.0 };
+        if g.phys_dist < 880.0 && (critical_retreat || (unsupported && g.phys_dist < retreat_dist)) {
+            let threat_pos = if endgame_pack && visible_pack_size >= 2 {
+                contacts.pack_centroid()
+            } else {
+                g.pos
+            };
+            let stop = pick_escape_wormhole(ctx, cruise, Some(threat_pos), 900.0).unwrap_or_else(|| {
+                let away = (ship.pos - threat_pos).normalized_or_zero();
                 let dir = if away.len_sq() < 0.1 { Vec2::new(1.0, 0.0) } else { away };
-                waypoint(ship.pos + dir * 1350.0)
+                if endgame_pack {
+                    // Kite tangentially inside the closed arena walls instead of backing into wall DPS.
+                    let tangent = Vec2::new(-dir.y, dir.x);
+                    let cand_a = safe_waypoint(ctx, ship.pos + (dir * 0.75 + tangent * 0.65) * 950.0);
+                    let cand_b = safe_waypoint(ctx, ship.pos + (dir * 0.75 - tangent * 0.65) * 950.0);
+                    let pos_of = |s: RouteStop| match s {
+                        RouteStop::Waypoint { x, y } => Vec2::new(x, y),
+                        _ => ship.pos,
+                    };
+                    if pos_of(cand_a).dist_sq(threat_pos) >= pos_of(cand_b).dist_sq(threat_pos) {
+                        cand_a
+                    } else {
+                        cand_b
+                    }
+                } else {
+                    waypoint(ship.pos + dir * 1350.0)
+                }
             });
             return Plan { stop, mission: Mission::Withdraw };
         }
@@ -1086,14 +1389,26 @@ fn choose_plan(ctx: &AiContext<'_>, contacts: &Contacts<'_>, cruise: f64, combat
         }
     }
 
-    // Artilleries and repair bays now consume minerals: restock when critically dry.
+    // Artilleries and repair bays consume minerals; when already ramped on a Rocky planet,
+    // bank enough minerals for upcoming blueprints/ammo rather than resetting the 2x ramp early.
     let uses_mineral_combat = has_installed_facility(econ, FacilityKind::Artillery)
         || (has_installed_facility(econ, FacilityKind::Repair) && hull.hp < hull.max_hp * 0.80);
     let mining_now = matches!(current, Some(RouteStop::OrbitPlanet { planet_id, .. })
         if ctx.galaxy.planets[planet_id as usize].kind == PlanetKind::Rocky);
+    let desired_bp_mineral = desired_blueprint(ctx.personality, econ, tech, hull.hp < hull.max_hp * 0.85)
+        .map_or(0.0, |bp| bp.spec().build_cost.mineral);
+    let mineral_topoff = if mining_now && planet_ramped {
+        (desired_bp_mineral + 28.0)
+            .max(92.0)
+            .min(econ.caps.mineral * 0.84)
+    } else if mining_now {
+        56.0
+    } else {
+        14.0
+    };
     let need_mineral_ammo = !working_sp
-        && uses_mineral_combat
-        && econ.resources.mineral < if mining_now { 46.0 } else { 14.0 };
+        && ((uses_mineral_combat && econ.resources.mineral < mineral_topoff)
+            || (mining_now && planet_ramped && econ.resources.mineral < mineral_topoff));
     if need_mineral_ammo {
         if let Some(stop) = planet_orbit(PlanetKind::Rocky) {
             return Plan::transit(stop);
@@ -1107,6 +1422,23 @@ fn choose_plan(ctx: &AiContext<'_>, contacts: &Contacts<'_>, cruise: f64, combat
         }
     }
     if !working_sp && !can_activate {
+        // Scavenging a WarpGateActivation databank from visible debris takes ~5 yr — far faster
+        // than flying to and researching a 68-work Gate Cipher special project.
+        if let Some(stop) = pick_best_debris(ctx, cruise, need_fuel, need_food).filter(|s| {
+            matches!(*s, RouteStop::LootDebris { debris_id } if ctx.debris.iter().any(|d| {
+                d.id == debris_id
+                    && d.items.iter().any(|e| {
+                        matches!(
+                            e.item,
+                            SalvageItemKind::Tech {
+                                tech: TechId::WarpGateActivation
+                            }
+                        )
+                    })
+            }))
+        }) {
+            return Plan::transit(stop);
+        }
         if let Some((_, host, stop, _)) = pick_best_special_project(ctx, cruise, upkeep, true) {
             return tactics::contest(ctx, contacts, host, stop);
         }
@@ -1402,13 +1734,24 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
     let rivals = &rivals[..rival_count];
     let visible_entities = &visible_entities[..visible_count];
     let (combat_power, weapon_range) = combat_readiness(econ, hull);
-    let contacts = Contacts { rivals, guardians: visible_entities, weapon_range };
+    let contacts = Contacts {
+        rivals,
+        guardians: visible_entities,
+        weapon_range,
+        endgame_pack: ctx.galaxy.walls_closed_in(),
+    };
     let cruise = match ctx.personality {
         AiPersonality::Warlord | AiPersonality::Opportunist => 104.0,
         AiPersonality::Sentinel => 96.0,
         _ => 90.0,
     };
     let plan = choose_plan(ctx, &contacts, cruise, combat_power);
+    let hull_damaged = hull.hp < hull.max_hp * 0.85;
+    let target_debris_id = match plan.stop {
+        RouteStop::LootDebris { debris_id } => Some(debris_id),
+        _ => None,
+    };
+    plan_debris_salvage_order(ctx, target_debris_id, hull_damaged, out);
 
     // 2. Active crew ratio management.
     // Waking from cryo is slow (CREW_ACTIVATE_RATE) while moving between jobs or hibernating is
@@ -1429,7 +1772,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
             FacilitySlot::Active { module, .. } | FacilitySlot::Equipping { module, .. } => {
                 f64::from(module.blueprint.spec().workstations)
             }
-            FacilitySlot::Empty => 0.0,
+            FacilitySlot::Empty | FacilitySlot::Unequipping { .. } => 0.0,
         })
         .sum();
     let max_useful_crew = installed_workstations.max(1.5).min(econ.population);
@@ -1441,8 +1784,20 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
         });
     }
 
-    // 3. Equip inventory modules (and swap out lower-priority T1 modules when all 6 slots are full,
-    // while keeping at least one Research Lab if we still need WarpGateActivation!).
+    // 3. Equip inventory modules into empty slots, or begin unequipping a lower-priority T1 slot
+    // when all 6 slots are full (respecting unequip duration: never unequip mid-combat or while
+    // another slot is already transitioning, and keep at least one lab while seeking the gate key).
+    let nearby_threat = rivals.iter().any(|r| r.distance < 1500.0)
+        || visible_entities.iter().any(|g| g.phys_dist < 1500.0);
+    let combat_active = matches!(
+        plan.mission,
+        Mission::Assault(_) | Mission::Intercept(_) | Mission::Contest(_)
+    ) || nearby_threat;
+    let slot_transitioning = econ
+        .slots
+        .iter()
+        .any(|s| matches!(s, FacilitySlot::Equipping { .. } | FacilitySlot::Unequipping { .. }));
+    let mut reserved_for_equip: Option<u32> = None;
     if !econ.inventory.is_empty() {
         let best_item = econ
             .inventory
@@ -1451,11 +1806,12 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
             .copied();
         if let Some(item) = best_item {
             if let Some(empty_idx) = econ.slots.iter().position(|s| s.is_empty()) {
+                reserved_for_equip = Some(item.item_id);
                 out.push(Command::EquipModule {
                     slot_index: empty_idx,
                     item_id: item.item_id,
                 });
-            } else {
+            } else if !slot_transitioning {
                 let item_score = module_priority_score(item.blueprint, ctx.personality);
                 let lab_count = econ
                     .slots
@@ -1465,7 +1821,7 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                         | FacilitySlot::Equipping { module, .. } => {
                             module.blueprint.spec().kind == FacilityKind::Research
                         }
-                        FacilitySlot::Empty => false,
+                        FacilitySlot::Empty | FacilitySlot::Unequipping { .. } => false,
                     })
                     .count();
                 let replace_slot = econ
@@ -1474,10 +1830,20 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                     .enumerate()
                     .filter_map(|(s_idx, slot)| match slot {
                         FacilitySlot::Active { module, .. } => {
+                            let kind = module.blueprint.spec().kind;
                             if !can_activate
                                 && lab_count <= 1
-                                && module.blueprint.spec().kind == FacilityKind::Research
+                                && kind == FacilityKind::Research
                                 && item.blueprint.spec().kind != FacilityKind::Research
+                            {
+                                return None;
+                            }
+                            // Unequipping takes 0.75 * equip_time: don't strip combat/repair/blink
+                            // mounts while hostile forces are close!
+                            if combat_active
+                                && (kind.is_weapon()
+                                    || kind == FacilityKind::Repair
+                                    || kind == FacilityKind::Teleporter)
                             {
                                 return None;
                             }
@@ -1488,10 +1854,8 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                     })
                     .min_by_key(|&(score, _)| score);
                 if let Some((_, slot_index)) = replace_slot {
-                    out.push(Command::EquipModule {
-                        slot_index,
-                        item_id: item.item_id,
-                    });
+                    reserved_for_equip = Some(item.item_id);
+                    out.push(Command::UnequipSlot { slot_index });
                 }
             }
         }
@@ -1529,10 +1893,11 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
         }
     }
 
-    // 5. Queue factory builds efficiently whenever minerals & reasonable fuel reserve exist.
+    // 5. Queue factory builds efficiently whenever minerals & reasonable fuel reserve exist,
+    // or dismantle unwanted surplus cargo modules for 1/3 build cost when the fabricator is idle.
     // Leave a mineral reserve for artillery shells / repair bay operation if installed.
-    let hull_damaged = hull.hp < hull.max_hp * 0.85;
     if econ.factory_queue.is_empty() && active_sp_queue != Some(SpecialProjectQueue::Manufacture) {
+        let mut queued_build = false;
         if let Some(bp) = desired_blueprint(ctx.personality, econ, tech, hull_damaged) {
             let cost = bp.spec().build_cost;
             let fuel_reserve = if can_activate { 26.0 } else { 32.0 };
@@ -1548,6 +1913,49 @@ pub fn decide_ai_commands(ctx: &AiContext<'_>, _rng: &mut Rng, out: &mut Vec<Com
                 && econ.resources.mineral >= cost.mineral + min_reserve
             {
                 out.push(Command::QueueFactory { blueprint: bp });
+                queued_build = true;
+            }
+        }
+        if !queued_build && !econ.inventory.is_empty() {
+            let fuel_room = (econ.caps.fuel - econ.resources.fuel).max(0.0);
+            let min_room = (econ.caps.mineral - econ.resources.mineral).max(0.0);
+            if fuel_room >= 2.0 || min_room >= 6.0 {
+                let has_empty = econ.slots.iter().any(FacilitySlot::is_empty);
+                let weakest_active = econ
+                    .slots
+                    .iter()
+                    .filter_map(|s| match s {
+                        FacilitySlot::Active { module, .. }
+                        | FacilitySlot::Equipping { module, .. } => {
+                            Some(module_priority_score(module.blueprint, ctx.personality))
+                        }
+                        _ => None,
+                    })
+                    .min()
+                    .unwrap_or(0);
+                // Dismantle surplus modules that we don't plan to equip (neither empty slots nor upgrade).
+                let dismantle_candidate = econ
+                    .inventory
+                    .iter()
+                    .filter(|m| Some(m.item_id) != reserved_for_equip)
+                    .filter(|m| {
+                        let score = module_priority_score(m.blueprint, ctx.personality);
+                        let upgrading_slot = !has_empty && score >= weakest_active + 16;
+                        !has_empty && !upgrading_slot
+                    })
+                    .max_by(|a, b| {
+                        let ya = a.blueprint.spec().dismantle_yield();
+                        let yb = b.blueprint.spec().dismantle_yield();
+                        let va = ya.mineral.min(min_room) * 1.4 + ya.fuel.min(fuel_room);
+                        let vb = yb.mineral.min(min_room) * 1.4 + yb.fuel.min(fuel_room);
+                        va.total_cmp(&vb)
+                    })
+                    .copied();
+                if let Some(item) = dismantle_candidate {
+                    out.push(Command::DismantleModule {
+                        item_id: item.item_id,
+                    });
+                }
             }
         }
     }

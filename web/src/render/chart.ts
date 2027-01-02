@@ -1573,7 +1573,28 @@ export function createStarChart(canvas: HTMLCanvasElement): ChartController {
       ctx.lineTo(-5, 3);
       ctx.closePath();
       ctx.stroke();
-      if (d.salvage_progress > 0.01) {
+      const hasUnknownTech = d.items.some((item) => item.item.kind === 'tech');
+      if (hasUnknownTech) {
+        ctx.rotate(-(exhaustTime * 0.4 + d.id));
+        const hasGateKey = d.items.some(
+          (item) => item.item.kind === 'tech' && item.item.tech === 'warp_gate_activation',
+        );
+        ctx.fillStyle = hasGateKey ? '#38e8ff' : '#b38cf7';
+        ctx.beginPath();
+        ctx.moveTo(0, -11);
+        ctx.lineTo(3.5, -7.5);
+        ctx.lineTo(0, -4);
+        ctx.lineTo(-3.5, -7.5);
+        ctx.closePath();
+        ctx.fill();
+        if (d.salvage_progress > 0.01) {
+          ctx.strokeStyle = '#6ee7a8';
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.arc(0, 0, 13, -Math.PI / 2, -Math.PI / 2 + d.salvage_progress * TAU);
+          ctx.stroke();
+        }
+      } else if (d.salvage_progress > 0.01) {
         ctx.rotate(-(exhaustTime * 0.4 + d.id));
         ctx.strokeStyle = '#6ee7a8';
         ctx.lineWidth = 2.2;

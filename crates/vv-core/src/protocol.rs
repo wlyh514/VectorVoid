@@ -1,7 +1,7 @@
 use crate::catalog::{
     BlueprintId, ResourcePool, SpecialProjectKind, SpecialRewardKind, TechId, TECH_COUNT,
 };
-use crate::combat::{CombatTracer, ProjectileKind};
+use crate::combat::{CombatTracer, ProjectileKind, SalvageItemKind};
 use crate::math::Vec2;
 use crate::npc::{NonCivId, NonCivKind};
 use crate::physics::RoutePreview;
@@ -162,8 +162,15 @@ pub enum Command {
     QueueFactory {
         blueprint: BlueprintId,
     },
+    DismantleModule {
+        item_id: u32,
+    },
     CancelFactoryQueue {
         queue_index: usize,
+    },
+    SetDebrisSalvageOrder {
+        debris_id: u32,
+        order: Vec<u32>,
     },
     SetResearchProjects {
         projects: Vec<TechId>,
@@ -243,6 +250,14 @@ pub enum GameEvent {
         time: f64,
         blueprint: BlueprintId,
     },
+    TechSalvaged {
+        time: f64,
+        tech: TechId,
+    },
+    ModuleDismantled {
+        time: f64,
+        blueprint: BlueprintId,
+    },
     UnderAttack {
         time: f64,
         attacker_name: String,
@@ -303,6 +318,13 @@ pub struct WormholeView {
     pub radius: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FactoryJobView {
+    Build { blueprint: BlueprintId },
+    Dismantle { item_id: u32, blueprint: BlueprintId },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OwnShipView {
     pub id: ShipId,
@@ -334,7 +356,7 @@ pub struct OwnShipView {
     pub weapon_cooldowns: [f64; FACILITY_SLOTS],
     pub inventory: Vec<ModuleItem>,
     pub auto_equip: bool,
-    pub factory_queue: Vec<BlueprintId>,
+    pub factory_queue: Vec<FactoryJobView>,
     pub factory_progress: f64,
     pub active_special_project: Option<u32>,
     pub rates: EconomyRates,
@@ -393,6 +415,14 @@ pub struct TorpedoView {
     pub vel: Vec2,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct SalvageItemView {
+    pub salvage_id: u32,
+    pub item: SalvageItemKind,
+    pub salvage_time: f64,
+    pub amount: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DebrisView {
     pub id: u32,
@@ -402,6 +432,8 @@ pub struct DebrisView {
     pub resources: ResourcePool,
     pub module_count: usize,
     pub salvage_progress: f64,
+    pub active_salvage_id: Option<u32>,
+    pub items: Vec<SalvageItemView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

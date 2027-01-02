@@ -9,7 +9,7 @@ const ship = {
   resources: { fuel: 2 }, caps: { fuel: 100 }, rates: { flows: {} }, hp: 5, alive: true, deathReason: 1,
   slots: [{ state: { case: 'empty', value: {} } }], weaponCooldowns: [2], inventory: [{ itemId: 7 }],
   autoEquip: true,
-  factoryQueue: [0], techProgress: [1], activeProjects: [0], navMode: 1,
+  factoryQueue: [{ kind: { case: 'build', value: { blueprint: 0 } } }], techProgress: [1], activeProjects: [0], navMode: 1,
   route: [{ kind: { case: 'waypoint', value: { x: 3 } } }], targetShip: 8,
 };
 const view = (init = {}) => fromPlayerView(create(PlayerViewSchema, {

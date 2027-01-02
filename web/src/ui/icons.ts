@@ -49,6 +49,10 @@ import toolSvg from '@tabler/icons/filled/tool.svg?raw';
 import trashSvg from '@tabler/icons/filled/trash.svg?raw';
 import userSvg from '@tabler/icons/filled/user.svg?raw';
 import worldSvg from '@tabler/icons/filled/world.svg?raw';
+import arrowBarToDownSvg from '@tabler/icons/outline/arrow-bar-to-down.svg?raw';
+import arrowBarToUpSvg from '@tabler/icons/outline/arrow-bar-to-up.svg?raw';
+import gripVerticalSvg from '@tabler/icons/outline/grip-vertical.svg?raw';
+import recycleSvg from '@tabler/icons/outline/recycle.svg?raw';
 import rocketSvg from '@tabler/icons/outline/rocket.svg?raw';
 
 import type { FacilityKind, GameEvent, RouteStop, TechCategory } from '../protocol.ts';
@@ -56,6 +60,8 @@ import type { FacilityKind, GameEvent, RouteStop, TechCategory } from '../protoc
 const RAW_ICONS = {
   'alert-triangle': alertTriangleSvg,
   aperture: apertureSvg,
+  'arrow-bar-to-down': arrowBarToDownSvg,
+  'arrow-bar-to-up': arrowBarToUpSvg,
   'arrow-guide': arrowGuideSvg,
   'atom-2': atom2Svg,
   'barrier-block': barrierBlockSvg,
@@ -76,6 +82,7 @@ const RAW_ICONS = {
   flame: flameSvg,
   'flask-2': flask2Svg,
   gauge: gaugeSvg,
+  'grip-vertical': gripVerticalSvg,
   'help-circle': helpCircleSvg,
   'home-2': home2Svg,
   leaf: leafSvg,
@@ -93,6 +100,7 @@ const RAW_ICONS = {
   'player-play': playerPlaySvg,
   'player-stop': playerStopSvg,
   radar: radarSvg,
+  recycle: recycleSvg,
   rocket: rocketSvg,
   server: serverSvg,
   'shield-half': shieldHalfSvg,
@@ -113,6 +121,8 @@ export type TablerIconName = keyof typeof RAW_ICONS;
 export const ICON_COLORS: Record<TablerIconName, string> = {
   'alert-triangle': '#ef6c72',
   aperture: '#c8a25a',
+  'arrow-bar-to-down': '#8fb7db',
+  'arrow-bar-to-up': '#8fb7db',
   'arrow-guide': '#4fd1c5',
   'atom-2': '#b38cf7',
   'barrier-block': '#f2b66d',
@@ -133,6 +143,7 @@ export const ICON_COLORS: Record<TablerIconName, string> = {
   flame: '#f2b66d',
   'flask-2': '#4fd1c5',
   gauge: '#4fd1c5',
+  'grip-vertical': '#849bb5',
   'help-circle': '#8fb7db',
   'home-2': '#5ce0a0',
   leaf: '#5ce0a0',
@@ -150,6 +161,7 @@ export const ICON_COLORS: Record<TablerIconName, string> = {
   'player-play': '#5ce0a0',
   'player-stop': '#ef6c72',
   radar: '#4fd1c5',
+  recycle: '#f2b66d',
   rocket: '#f28c6d',
   server: '#4fd1c5',
   'shield-half': '#5ce0a0',
@@ -323,6 +335,10 @@ export function eventIconName(kind: GameEvent['kind']): TablerIconName {
       return 'sparkles';
     case 'loot_salvaged':
       return 'package';
+    case 'tech_salvaged':
+      return 'microscope';
+    case 'module_dismantled':
+      return 'recycle';
     case 'under_attack':
       return 'bolt';
     case 'wall_warning':
