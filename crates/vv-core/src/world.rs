@@ -2027,8 +2027,17 @@ impl Galaxy {
         }
     }
 
+    /// Whether the closing Death Walls have converged to their final arena bounds.
+    #[inline]
+    pub fn walls_closed_in(&self) -> bool {
+        self.walls.max_x <= self.wall_min_half
+            && self.walls.min_x >= -self.wall_min_half
+            && self.walls.max_y <= self.wall_min_half
+            && self.walls.min_y >= -self.wall_min_half
+    }
+
     pub(crate) fn spent_convergence_cipher(&mut self) -> Option<&mut SpecialProject> {
-        if self.walls.max_x > self.wall_min_half {
+        if !self.walls_closed_in() {
             return None;
         }
         // generate_special_projects seeds its dispersion with the convergence

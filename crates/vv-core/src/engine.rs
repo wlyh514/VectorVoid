@@ -11,7 +11,8 @@ use crate::combat::{
 use crate::history::WorldHistory;
 use crate::math::{Rng, Vec2, TAU};
 use crate::npc::{
-    NonCivEntity, NonCivId, GATE_GUARDIANS_PER_GATE, NON_CIV_ATTACKER_SENTINEL,
+    EndgamePackSnapshot, NonCivEntity, NonCivId, GATE_GUARDIANS_PER_GATE,
+    NON_CIV_ATTACKER_SENTINEL,
 };
 use crate::physics::{
     predict_route, step_ship_physics, step_torpedo, DynamicTargets, FULL_GRAVITY_RANGE_SQ,
@@ -1885,6 +1886,8 @@ impl GameWorld {
         if self.entities.is_empty() {
             return;
         }
+        let endgame_pack =
+            EndgamePackSnapshot::build(&self.entities, dt, &self.galaxy, &self.physics);
         let mut destroyed: Vec<usize> = Vec::new();
         for idx in 0..self.entities.len() {
             let bh_dmg = self.entities[idx].step_motion(
@@ -1892,6 +1895,7 @@ impl GameWorld {
                 &self.galaxy,
                 &self.physics,
                 &self.blackholes,
+                endgame_pack.as_ref(),
             );
             if bh_dmg > 0.0 {
                 self.entities[idx].hp -= bh_dmg;
@@ -4993,6 +4997,260 @@ mod tests {
             .collect();
         assert_eq!(respawned.len(), 2, "2 guardians must respawn when gate goes dormant");
         assert!(respawned.iter().all(|e| (e.hp - e.max_hp).abs() < 1e-6));
+    }
+
+    #[test]
+    fn endgame_guardians_have_full_arena_vision_and_hunt_together_after_walls_close() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            gate_count: 1,
+            pulsar_count: 0,
+            wall_close_speed: 10.0,
+            ..MatchConfig::default()
+        });
+        w.galaxy.stars.clear();
+        w.galaxy.planets.clear();
+        w.galaxy.wormholes.clear();
+        w.galaxy.special_projects.clear();
+        w.galaxy.star_grid = crate::world::StarSpatialGrid::build(&[], w.galaxy.map_half_size);
+
+        let gate_pos = Vec2::new(-850.0, -850.0);
+        w.galaxy.gates[0].pos = gate_pos;
+        w.spawn_gate_guardians(0);
+
+        // Put a dense cosmic dust cloud right across the arena center.
+        w.galaxy.dust_clouds = vec![crate::world::DustCloud {
+            id: 0,
+            center: Vec2::ZERO,
+            bound_radius: 420.0,
+            lobes: vec![crate::world::DustLobe {
+                x: 0.0,
+                y: 0.0,
+                radius: 420.0,
+            }],
+            seed: 1,
+        }];
+
+        // Extract AI ship so only ship 0 remains in the arena.
+        w.physics[1].extracted = true;
+
+        // Park ship 0 in the opposite corner of the final arena (~2500 km away, behind dust).
+        let corner = Vec2::new(920.0, 920.0);
+        w.physics[0].pos = corner;
+        w.physics[0].vel = Vec2::ZERO;
+        w.navs[0].route.clear();
+        w.navs[0].enter_manual();
+        w.combats[0].auto_engage = false;
+        w.hulls[0].hp = 400.0;
+        w.hulls[0].max_hp = 400.0;
+
+        // Before walls finish closing in, guardians remain tethered to their gate and ignore ship 0.
+        assert!(!w.galaxy.walls_closed_in());
+        w.step_ticks(360);
+        assert!(
+            w.entities
+                .iter()
+                .all(|e| e.target_ship.is_none() && e.pos.dist(gate_pos) < 420.0),
+            "before walls close, guardians must stay near their gate and ignore distant ships"
+        );
+        assert!((w.hulls[0].hp - 400.0).abs() < 1e-6);
+
+        // Close the walls to the final arena.
+        w.galaxy.walls.step(1000.0, 1000.0, w.galaxy.wall_min_half);
+        assert!(w.galaxy.walls_closed_in());
+
+        // On the very first tick after walls close, guardians have full vision across the final
+        // remaining area (ignoring distance and dust) and both immediately lock onto ship 0.
+        w.step_ticks(1);
+        assert_eq!(w.entities.len(), 2);
+        assert!(
+            w.entities.iter().all(|e| e.target_ship == Some(0)),
+            "guardians must have full vision of the remaining area even across corners and dust"
+        );
+
+        // Both guardians fly together across the arena past the old gate leash and attack ship 0.
+        let mut max_gate_dist = 0.0f64;
+        for _ in 0..2400 {
+            w.physics[0].pos = corner;
+            w.physics[0].vel = Vec2::ZERO;
+            w.step_ticks(1);
+            for e in &w.entities {
+                max_gate_dist = max_gate_dist.max(e.pos.dist(gate_pos));
+            }
+            if w.hulls[0].hp < 340.0 {
+                break;
+            }
+        }
+        assert!(
+            max_gate_dist > crate::npc::GUARDIAN_LEASH_RADIUS + 250.0,
+            "endgame guardians must hunt far beyond the old gate leash (max dist={max_gate_dist:.1})"
+        );
+        assert!(
+            w.hulls[0].hp < 340.0,
+            "hunting endgame guardians must close in and damage ship 0"
+        );
+        let pair_sep = w.entities[0].pos.dist(w.entities[1].pos);
+        assert!(
+            pair_sep < 450.0,
+            "coordinated guardians must stay together while engaging (sep={pair_sep:.1})"
+        );
+    }
+
+    #[test]
+    fn endgame_guardians_coordinate_focus_fire_and_stay_together_in_patrol_and_combat() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 2,
+            gate_count: 2,
+            pulsar_count: 0,
+            wall_close_speed: 10.0,
+            ..MatchConfig::default()
+        });
+        w.galaxy.stars.clear();
+        w.galaxy.planets.clear();
+        w.galaxy.dust_clouds.clear();
+        w.galaxy.wormholes.clear();
+        w.galaxy.special_projects.clear();
+        w.galaxy.star_grid = crate::world::StarSpatialGrid::build(&[], w.galaxy.map_half_size);
+
+        // Gate 1 sits outside the final closed walls; gate 0 sits inside.
+        w.galaxy.gates[0].pos = Vec2::new(-600.0, -600.0);
+        w.galaxy.gates[1].pos = Vec2::new(w.galaxy.wall_min_half + 260.0, 0.0);
+        w.spawn_gate_guardians(0);
+        w.spawn_gate_guardians(1);
+        assert_eq!(w.entities.len(), 4);
+
+        // Disable AI steering on ships 1 and 2 so positions are controlled.
+        for i in 0..3 {
+            w.metas[i].personality = None;
+            w.navs[i].route.clear();
+            w.navs[i].enter_manual();
+            w.combats[i].auto_engage = false;
+            w.physics[i].vel = Vec2::ZERO;
+            w.hulls[i].hp = 10_000.0;
+            w.hulls[i].max_hp = 10_000.0;
+        }
+        w.physics[2].extracted = true;
+
+        // First park ships 0 and 1 far outside the closed walls so the pack enters patrol mode.
+        w.physics[0].pos = Vec2::new(0.0, 4000.0);
+        w.physics[1].pos = Vec2::new(0.0, -4000.0);
+        w.galaxy.walls.step(1000.0, 1000.0, w.galaxy.wall_min_half);
+        assert!(w.galaxy.walls_closed_in());
+
+        // Step 25 seconds: all 4 guardians (including outer gate 1's pair) must enter the closed
+        // arena and regroup tightly together around the shared pack patrol anchor.
+        w.step_ticks(1500);
+        assert!(
+            w.entities.iter().all(|e| e.target_ship.is_none()),
+            "guardians patrol when no ships are inside the remaining area or wall edge"
+        );
+        assert!(
+            w.entities.iter().all(|e| !w.galaxy.walls.is_outside(e.pos)),
+            "all guardians including outer-gate drones must move inside the closed arena"
+        );
+        let centroid = w
+            .entities
+            .iter()
+            .fold(Vec2::ZERO, |acc, e| acc + e.pos)
+            * (1.0 / w.entities.len() as f64);
+        let max_patrol_spread = w
+            .entities
+            .iter()
+            .map(|e| e.pos.dist(centroid))
+            .fold(0.0f64, f64::max);
+        assert!(
+            max_patrol_spread < 420.0,
+            "patrolling endgame guardians must stay together in formation (max spread={max_patrol_spread:.1})"
+        );
+
+        // Now place two ships inside the final arena on opposite sides: all 4 guardians must
+        // coordinate on ONE shared focus target rather than splitting up.
+        w.physics[0].pos = Vec2::new(-850.0, 850.0);
+        w.physics[1].pos = Vec2::new(850.0, -850.0);
+        w.step_ticks(1);
+        let focus = w.entities[0]
+            .target_ship
+            .expect("pack must immediately lock onto a ship inside the final arena");
+        assert!(
+            w.entities.iter().all(|e| e.target_ship == Some(focus)),
+            "all guardians must coordinate and focus-fire the same target"
+        );
+
+        // Step 25 seconds of coordinated pursuit/engagement: pack converges around the focus target
+        // while staying tightly grouped.
+        for _ in 0..1500 {
+            w.physics[0].pos = Vec2::new(-850.0, 850.0);
+            w.physics[1].pos = Vec2::new(850.0, -850.0);
+            w.physics[0].vel = Vec2::ZERO;
+            w.physics[1].vel = Vec2::ZERO;
+            w.step_ticks(1);
+        }
+        let combat_centroid = w
+            .entities
+            .iter()
+            .fold(Vec2::ZERO, |acc, e| acc + e.pos)
+            * (1.0 / w.entities.len() as f64);
+        let max_combat_spread = w
+            .entities
+            .iter()
+            .map(|e| e.pos.dist(combat_centroid))
+            .fold(0.0f64, f64::max);
+        assert!(
+            max_combat_spread < 460.0,
+            "hunting endgame guardians must stay grouped together in combat (max spread={max_combat_spread:.1})"
+        );
+
+        // Once the focused target is eliminated, the entire pack immediately shifts together to
+        // the remaining survivor in the arena.
+        let other: u16 = if focus == 0 { 1 } else { 0 };
+        w.physics[focus as usize].alive = false;
+        w.step_ticks(1);
+        assert!(
+            w.entities.iter().all(|e| e.target_ship == Some(other)),
+            "pack must immediately coordinate onto the next survivor after a kill"
+        );
+    }
+
+    #[test]
+    fn endgame_respawned_guardians_immediately_join_full_vision_hunt() {
+        let mut w = GameWorld::new(MatchConfig {
+            ai_count: 1,
+            gate_count: 1,
+            pulsar_count: 0,
+            wall_close_speed: 10.0,
+            ..MatchConfig::default()
+        });
+        w.galaxy.stars.clear();
+        w.galaxy.planets.clear();
+        w.galaxy.dust_clouds.clear();
+        w.galaxy.wormholes.clear();
+        w.galaxy.special_projects.clear();
+        w.galaxy.star_grid = crate::world::StarSpatialGrid::build(&[], w.galaxy.map_half_size);
+        w.physics[1].extracted = true;
+
+        w.galaxy.gates[0].pos = Vec2::new(-800.0, -800.0);
+        w.entities.clear();
+        w.physics[0].pos = Vec2::new(850.0, 850.0);
+        w.physics[0].vel = Vec2::ZERO;
+        w.navs[0].route.clear();
+        w.navs[0].enter_manual();
+        w.combats[0].auto_engage = false;
+
+        w.galaxy.walls.step(1000.0, 1000.0, w.galaxy.wall_min_half);
+        assert!(w.galaxy.walls_closed_in());
+
+        // Close an active gate after walls have already converged: newly respawned guardians must
+        // immediately see ship 0 across the entire remaining arena (~2330 km away) and lock on.
+        w.galaxy.gates[0].status = GateStatus::Active {
+            closes_at_tick: w.tick + 2,
+        };
+        w.step_ticks(4);
+        assert_eq!(w.galaxy.gates[0].status, GateStatus::Dormant);
+        assert_eq!(w.entities.len(), 2);
+        assert!(
+            w.entities.iter().all(|e| e.target_ship == Some(0)),
+            "respawned endgame guardians must immediately lock onto ships anywhere in the final arena"
+        );
     }
 
     #[test]
