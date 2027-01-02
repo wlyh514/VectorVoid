@@ -362,6 +362,7 @@ fn valid_command(world: &GameWorld, command: &Command) -> bool {
         Command::SetCruiseSpeed { speed } | Command::SetGameSpeed { speed } => number(*speed),
         Command::SetActivePopRatio { ratio } => number(*ratio),
         Command::SetResearchProjects { projects } => projects.len() <= MAX_COMMAND_ITEMS,
+        Command::SetDebrisSalvageOrder { order, .. } => order.len() <= MAX_COMMAND_ITEMS,
         Command::CutThrust
         | Command::ClearRoute
         | Command::EquipModule { .. }
@@ -369,6 +370,7 @@ fn valid_command(world: &GameWorld, command: &Command) -> bool {
         | Command::SetSlotMode { .. }
         | Command::SetAutoEquip { .. }
         | Command::QueueFactory { .. }
+        | Command::DismantleModule { .. }
         | Command::CancelFactoryQueue { .. }
         | Command::SetAutoEngage { .. }
         | Command::SetPaused { .. } => true,

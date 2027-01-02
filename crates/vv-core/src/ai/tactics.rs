@@ -46,6 +46,7 @@ pub(super) struct Contacts<'a> {
     pub rivals: &'a [Rival],
     pub guardians: &'a [VisibleEntity],
     pub weapon_range: f64,
+    pub endgame_pack: bool,
 }
 
 impl Contacts<'_> {
@@ -60,7 +61,33 @@ impl Contacts<'_> {
         self.rivals.iter().any(|r| r.supporting == Some(id))
     }
 
+    pub fn helping_pack(&self) -> bool {
+        if self.guardians.is_empty() {
+            return false;
+        }
+        let centroid = self.pack_centroid();
+        self.rivals.iter().any(|r| {
+            !r.hostile
+                && (r.supporting.is_some()
+                    || r.pos.dist_sq(centroid) <= GUARDIAN_AGGRO_RADIUS * GUARDIAN_AGGRO_RADIUS)
+        })
+    }
+
+    pub fn pack_centroid(&self) -> Vec2 {
+        if self.guardians.is_empty() {
+            return Vec2::ZERO;
+        }
+        let mut sum = Vec2::ZERO;
+        for g in self.guardians {
+            sum += g.pos;
+        }
+        sum * (1.0 / self.guardians.len() as f64)
+    }
+
     pub fn helping(&self, gate: u8, pos: Vec2) -> bool {
+        if self.endgame_pack {
+            return self.helping_pack();
+        }
         self.rivals.iter().any(|r| {
             !r.hostile
                 && (r.pos.dist_sq(pos) <= GUARDIAN_AGGRO_RADIUS * GUARDIAN_AGGRO_RADIUS
@@ -74,11 +101,32 @@ impl Contacts<'_> {
 
     /// All participants use the same tie break. Don't kite a different guardian
     /// from the one we can hit, or abandon a reachable partner's target.
+    /// In endgame, guardians roam the final arena as a unified pack regardless of anchor gate.
     pub fn focus(&self, gate: u8) -> Option<VisibleEntity> {
+        if self.endgame_pack {
+            return self
+                .guardians
+                .iter()
+                .copied()
+                .min_by(|a, b| self.priority(a, b));
+        }
         self.guardians
             .iter()
             .copied()
             .filter(|g| g.anchor_gate_id == Some(gate))
+            .min_by(|a, b| self.priority(a, b))
+    }
+
+    /// Guardians currently threatening a specific gate position (used in endgame to spot
+    /// when a roaming pack has drifted away from a gate, opening an activation window).
+    pub fn focus_near_gate(&self, gate: u8, gate_pos: Vec2) -> Option<VisibleEntity> {
+        if !self.endgame_pack {
+            return self.focus(gate);
+        }
+        self.guardians
+            .iter()
+            .copied()
+            .filter(|g| g.pos.dist_sq(gate_pos) <= 680.0 * 680.0)
             .min_by(|a, b| self.priority(a, b))
     }
 
@@ -236,8 +284,10 @@ fn choose_aim(
                         return Some(r.into());
                     }
                     // With the defenses gone a strong Warlord can seize the
-                    // approach from a weakened partner, but only with its own key.
+                    // approach from a weakened partner, but only with its own key
+                    // (and never while an endgame guardian pack is still actively hunting!).
                     if ctx.personality == AiPersonality::Warlord
+                        && !(contacts.endgame_pack && !contacts.guardians.is_empty())
                         && ctx.techs[i].has(TechId::WarpGateActivation)
                         && ctx.physics[i].pos.dist(gate) <= GUARDIAN_LEASH_RADIUS
                         && ctx.economies[i].resources.fuel > 36.0
@@ -304,8 +354,12 @@ pub(super) fn engage(ctx: &AiContext<'_>, contacts: &Contacts<'_>, plan: Plan, o
             .copied()
             .filter(|g| {
                 g.phys_dist <= 1250.0
-                    && g.anchor_gate_id
-                        .is_some_and(|id| contacts.helping(id, ctx.galaxy.gates[id as usize].pos))
+                    && (if contacts.endgame_pack {
+                        contacts.helping_pack()
+                    } else {
+                        g.anchor_gate_id
+                            .is_some_and(|id| contacts.helping(id, ctx.galaxy.gates[id as usize].pos))
+                    })
             })
             .min_by(|a, b| contacts.priority(a, b))
     } else {
@@ -343,9 +397,31 @@ pub(super) fn engage(ctx: &AiContext<'_>, contacts: &Contacts<'_>, plan: Plan, o
                 (pos.dist(gate) <= ab.range + GATE_EXTRACT_RADIUS * 0.7).then_some(gate)
             }
             _ if ctx.galaxy.walls.is_outside(pos) => Some(pos - pos.normalized_or_zero() * ab.range),
-            Mission::Withdraw | Mission::Transit if hull.hp < hull.max_hp * 0.42 => aim
-                .filter(|a| a.distance < 850.0)
-                .map(|a| pos + (pos - a.pos).normalized_or_zero() * ab.range),
+            Mission::Withdraw | Mission::Transit if hull.hp < hull.max_hp * 0.42
+                || (contacts.endgame_pack
+                    && matches!(plan.mission, Mission::Withdraw)
+                    && hull.hp < hull.max_hp * 0.56) =>
+            {
+                let threat = if contacts.endgame_pack && !contacts.guardians.is_empty() {
+                    Some((contacts.pack_centroid(), pos.dist(contacts.pack_centroid())))
+                } else {
+                    aim.map(|a| (a.pos, a.distance))
+                };
+                threat
+                    .filter(|&(_, dist)| dist < 850.0)
+                    .map(|(threat_pos, _)| {
+                        let raw = pos + (pos - threat_pos).normalized_or_zero() * ab.range;
+                        if contacts.endgame_pack {
+                            let w = ctx.galaxy.walls;
+                            Vec2::new(
+                                raw.x.clamp(w.min_x + 220.0, w.max_x - 220.0),
+                                raw.y.clamp(w.min_y + 220.0, w.max_y - 220.0),
+                            )
+                        } else {
+                            raw
+                        }
+                    })
+            }
             Mission::Intercept(r)
                 if ctx.personality == AiPersonality::Warlord
                     && (480.0..960.0).contains(&r.distance)
@@ -365,6 +441,12 @@ pub(super) fn engage(ctx: &AiContext<'_>, contacts: &Contacts<'_>, plan: Plan, o
     let Some(a) = aim else { return };
     // Area weapons cannot distinguish a partner from a victim. Keep them
     // away from the gate channel and anyone helping us clear the approach.
+    let partner_near = |center: Vec2, radius: f64| {
+        contacts
+            .rivals
+            .iter()
+            .any(|r| !r.hostile && r.pos.dist(center) < radius)
+    };
     if matches!(plan.mission, Mission::Gate { .. })
         || contacts.rivals.iter().any(|r| {
             r.supporting.is_some()
@@ -373,11 +455,51 @@ pub(super) fn engage(ctx: &AiContext<'_>, contacts: &Contacts<'_>, plan: Plan, o
                     && r.pos.dist(a.pos) < GUARDIAN_LEASH_RADIUS
         })
     {
+        // Even with allies in the arena, if a clustered endgame guardian pack is
+        // chasing us far from any ally, a defensive blackhole on the pack centroid is safe.
+        if contacts.endgame_pack
+            && contacts.guardians.len() >= 2
+            && !matches!(plan.mission, Mission::Gate { .. })
+        {
+            let centroid = contacts.pack_centroid();
+            if !partner_near(centroid, 380.0) {
+                if let Some((_, ab)) = find_ready_ability(econ, combat, FacilityKind::BlackholeGenerator) {
+                    let dist = pos.dist(centroid);
+                    if econ.resources.fuel >= ab.fuel_cost + 18.0
+                        && (160.0..=ab.range + 120.0).contains(&dist)
+                    {
+                        let point = pos + (centroid - pos).clamped_len(ab.range);
+                        if point.dist(pos) > 130.0
+                            && ctx
+                                .galaxy
+                                .stars
+                                .iter()
+                                .all(|s| s.pos.dist(point) >= s.radius + 55.0)
+                        {
+                            out.push(Command::SpawnBlackhole {
+                                x: point.x,
+                                y: point.y,
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
+        }
         return;
     }
     if let Some((_, ab)) = find_ready_ability(econ, combat, FacilityKind::BlackholeGenerator) {
         if econ.resources.fuel >= ab.fuel_cost + 18.0 && (160.0..=ab.range + 120.0).contains(&a.distance) {
-            let delta = a.pos - pos;
+            // Against a clustered guardian pack, aim at the pack centroid to disrupt multiple drones.
+            let target_pt = if matches!(a.target, CombatTarget::Entity { .. })
+                && contacts.guardians.len() >= 2
+            {
+                let c = contacts.pack_centroid();
+                if c.dist(a.pos) <= 260.0 { c } else { a.pos }
+            } else {
+                a.pos
+            };
+            let delta = target_pt - pos;
             let point = if matches!(plan.mission, Mission::Withdraw) || hull.hp < hull.max_hp * 0.45 {
                 pos + delta * 0.65
             } else {

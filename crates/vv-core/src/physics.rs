@@ -1,6 +1,8 @@
 use crate::combat::{MiniBlackhole, Torpedo, TORPEDO_TRIGGER_RADIUS};
 use crate::math::{impact_fraction, Vec2, TAU};
-use crate::ship::{NavMode, OrbitFollowLock, RouteStop, ShipId, ShipNav, ShipPhysics};
+use crate::ship::{
+    HarvestRamp, NavMode, OrbitFollowLock, RouteStop, ShipId, ShipNav, ShipPhysics, HARVEST_EFF_MIN,
+};
 use crate::world::{
     Galaxy, Planet, Star, PULSAR_BONUS_CAP, PULSAR_RESEARCH_FLUX, WORMHOLE_DETOUR_OVERHEAD,
 };
@@ -203,6 +205,8 @@ pub struct StepOutcome {
     pub fuel_spent: f64,
     pub fuel_refilled: f64,
     pub refueling_star: Option<u16>,
+    pub star_harvest_efficiency: f64,
+    pub star_harvest_ramping: bool,
     pub pulsar_bonus: f64,
     pub star_impact: bool,
     pub planet_impact_damage: f64,
@@ -561,28 +565,58 @@ fn guide_point_rendezvous(
     (thrust, arrived)
 }
 
+#[inline]
+fn star_base_fuel_flux(
+    star: &Star,
+    r2: f64,
+    safe_r2: f64,
+    fade: f64,
+    solar_refuel_mult: f64,
+) -> f64 {
+    if star.is_pulsar {
+        if r2 < PULSAR_FUEL_RANGE_SQ {
+            let pfade = ((PULSAR_FUEL_RANGE_SQ - r2)
+                / (PULSAR_FUEL_RANGE_SQ - PULSAR_FULL_FUEL_RANGE_SQ))
+                .min(1.0);
+            PULSAR_FUEL_FLUX * solar_refuel_mult * pfade / safe_r2
+        } else {
+            0.0
+        }
+    } else {
+        STAR_FUEL_FLUX * solar_refuel_mult * fade / safe_r2
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct EnvSample {
     gravity: Vec2,
     refill_rate: f64,
     refueling_star: Option<u16>,
+    star_harvest_efficiency: f64,
+    star_harvest_ramping: bool,
     pulsar_bonus: f64,
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn sample_environment(
     pos: Vec2,
     galaxy: &Galaxy,
     time: f64,
+    dt: f64,
     solar_refuel_mult: f64,
+    star_harvest_ramp: &mut HarvestRamp,
     known_planets: Option<&[bool]>,
     blackholes: &[MiniBlackhole],
     bh_elapsed: f64,
 ) -> EnvSample {
     let mut gravity = Vec2::ZERO;
-    let mut refill_rate = 0.0;
-    let mut refueling_star: Option<u16> = None;
-    let mut best_refuel_flux = 0.0;
+    let mut total_base_flux = 0.0;
+    let mut best_ramp_star: Option<u16> = None;
+    let mut best_ramp_r2 = f64::INFINITY;
+    let mut ramped_star_flux = 0.0;
+    let mut best_other_star: Option<u16> = None;
+    let mut best_other_flux = 0.0;
     let mut pulsar_bonus = 0.0;
 
     galaxy
@@ -603,24 +637,25 @@ fn sample_environment(
                     if bonus > pulsar_bonus {
                         pulsar_bonus = bonus;
                     }
-                    // Smaller fuel field for pulsars within a tighter radius.
-                    if r2 < PULSAR_FUEL_RANGE_SQ {
-                        let pfade = ((PULSAR_FUEL_RANGE_SQ - r2)
-                            / (PULSAR_FUEL_RANGE_SQ - PULSAR_FULL_FUEL_RANGE_SQ))
-                            .min(1.0);
-                        let flux = PULSAR_FUEL_FLUX * solar_refuel_mult * pfade / safe_r2;
-                        refill_rate += flux;
-                        if flux > best_refuel_flux && flux > 0.08 {
-                            best_refuel_flux = flux;
-                            refueling_star = Some(star.id);
+                }
+
+                let flux = star_base_fuel_flux(star, r2, safe_r2, fade, solar_refuel_mult);
+                if flux > 0.0 {
+                    total_base_flux += flux;
+                    let ramp_d = star.harvest_ramp_distance();
+                    if r2 <= ramp_d * ramp_d && r2 < best_ramp_r2 {
+                        if let Some(prev_id) = best_ramp_star {
+                            if ramped_star_flux > best_other_flux {
+                                best_other_flux = ramped_star_flux;
+                                best_other_star = Some(prev_id);
+                            }
                         }
-                    }
-                } else {
-                    let flux = STAR_FUEL_FLUX * solar_refuel_mult * fade / safe_r2;
-                    refill_rate += flux;
-                    if flux > best_refuel_flux && flux > 0.08 {
-                        best_refuel_flux = flux;
-                        refueling_star = Some(star.id);
+                        best_ramp_r2 = r2;
+                        best_ramp_star = Some(star.id);
+                        ramped_star_flux = flux;
+                    } else if flux > best_other_flux {
+                        best_other_flux = flux;
+                        best_other_star = Some(star.id);
                     }
                 }
             }
@@ -662,10 +697,26 @@ fn sample_environment(
         }
     }
 
+    let star_harvest_efficiency = star_harvest_ramp.update(best_ramp_star, dt);
+    let star_harvest_ramping = best_ramp_star.is_some();
+    let other_flux = (total_base_flux - ramped_star_flux).max(0.0);
+    let refill_rate = ramped_star_flux * star_harvest_efficiency + other_flux * HARVEST_EFF_MIN;
+    let ramp_eff_flux = ramped_star_flux * star_harvest_efficiency;
+    let other_eff_flux = best_other_flux * HARVEST_EFF_MIN;
+    let refueling_star = if ramp_eff_flux >= other_eff_flux && ramp_eff_flux > 0.08 {
+        best_ramp_star
+    } else if other_eff_flux > 0.08 {
+        best_other_star
+    } else {
+        None
+    };
+
     EnvSample {
         gravity,
         refill_rate,
         refueling_star,
+        star_harvest_efficiency,
+        star_harvest_ramping,
         pulsar_bonus,
     }
 }
@@ -760,7 +811,8 @@ pub(crate) fn step_torpedo(
     targets: impl Iterator<Item = Vec2>,
 ) -> bool {
     let pos = torpedo.pos;
-    let gravity = sample_environment(pos, galaxy, time, 0.0, None, blackholes, 0.0).gravity;
+    let mut unused_ramp = HarvestRamp::default();
+    let gravity = sample_environment(pos, galaxy, time, 0.0, 0.0, &mut unused_ramp, None, blackholes, 0.0).gravity;
     let displacement = (torpedo.vel + gravity * (dt * 0.5)) * dt;
     let (mut fraction, hit) = first_body_impact(
         pos, displacement, 0.0, galaxy, time, dt, None, blackholes, 0.0,
@@ -968,12 +1020,14 @@ fn check_planet_orbit_capture(
     ((vel - p_vel) - desired_rel_vel).len() <= PLANET_ORBIT_VEL_TOL
 }
 
+#[allow(clippy::too_many_arguments)]
 fn step_locked_state(
     ship: &mut ShipPhysics,
     nav: &mut ShipNav,
     fuel: f64,
     fuel_eff_mult: f64,
     solar_refuel_mult: f64,
+    star_harvest_ramp: &mut HarvestRamp,
     galaxy: &Galaxy,
     time: f64,
     dt: f64,
@@ -1030,7 +1084,9 @@ fn step_locked_state(
                 ship.pos,
                 galaxy,
                 time,
+                dt,
                 solar_refuel_mult,
+                star_harvest_ramp,
                 known_planets,
                 blackholes,
                 bh_elapsed,
@@ -1055,6 +1111,8 @@ fn step_locked_state(
                 fuel_spent: needed,
                 fuel_refilled: env.refill_rate * dt,
                 refueling_star: env.refueling_star,
+                star_harvest_efficiency: env.star_harvest_efficiency,
+                star_harvest_ramping: env.star_harvest_ramping,
                 pulsar_bonus: env.pulsar_bonus,
                 star_impact: false,
                 planet_impact_damage: 0.0,
@@ -1099,7 +1157,9 @@ fn step_locked_state(
                 ship.pos,
                 galaxy,
                 time,
+                dt,
                 solar_refuel_mult,
+                star_harvest_ramp,
                 known_planets,
                 blackholes,
                 bh_elapsed,
@@ -1130,6 +1190,8 @@ fn step_locked_state(
                 fuel_spent: needed,
                 fuel_refilled: env.refill_rate * dt,
                 refueling_star: env.refueling_star,
+                star_harvest_efficiency: env.star_harvest_efficiency,
+                star_harvest_ramping: env.star_harvest_ramping,
                 pulsar_bonus: env.pulsar_bonus,
                 star_impact: false,
                 planet_impact_damage: 0.0,
@@ -1179,11 +1241,14 @@ fn step_locked_state(
                 return None;
             }
 
+            let mut probe_ramp = *star_harvest_ramp;
             let env = sample_environment(
                 next_pos,
                 galaxy,
                 time,
+                dt,
                 solar_refuel_mult,
+                &mut probe_ramp,
                 known_planets,
                 blackholes,
                 bh_elapsed,
@@ -1202,6 +1267,7 @@ fn step_locked_state(
                 nav.enter_autopilot();
                 return None;
             }
+            *star_harvest_ramp = probe_ramp;
 
             ship.pos = next_pos;
             ship.vel = target_ship.vel;
@@ -1222,6 +1288,8 @@ fn step_locked_state(
                 fuel_spent: needed,
                 fuel_refilled: env.refill_rate * dt,
                 refueling_star: env.refueling_star,
+                star_harvest_efficiency: env.star_harvest_efficiency,
+                star_harvest_ramping: env.star_harvest_ramping,
                 pulsar_bonus: env.pulsar_bonus,
                 star_impact: false,
                 planet_impact_damage: 0.0,
@@ -1248,6 +1316,7 @@ pub fn step_ship_physics(
     fuel: f64,
     fuel_eff_mult: f64,
     solar_refuel_mult: f64,
+    star_harvest_ramp: &mut HarvestRamp,
     wormhole_stabilized: bool,
     galaxy: &Galaxy,
     time: f64,
@@ -1261,6 +1330,7 @@ pub fn step_ship_physics(
         fuel,
         fuel_eff_mult,
         solar_refuel_mult,
+        star_harvest_ramp,
         wormhole_stabilized,
         galaxy,
         time,
@@ -1279,6 +1349,7 @@ fn step_ship_physics_known(
     fuel: f64,
     fuel_eff_mult: f64,
     solar_refuel_mult: f64,
+    star_harvest_ramp: &mut HarvestRamp,
     wormhole_stabilized: bool,
     galaxy: &Galaxy,
     time: f64,
@@ -1299,6 +1370,7 @@ fn step_ship_physics_known(
         fuel,
         fuel_eff_mult,
         solar_refuel_mult,
+        star_harvest_ramp,
         galaxy,
         time,
         dt,
@@ -1311,9 +1383,12 @@ fn step_ship_physics_known(
     }
 
     let mut gravity = Vec2::ZERO;
-    let mut refill_rate = 0.0;
-    let mut refueling_star: Option<u16> = None;
-    let mut best_refuel_flux = 0.0;
+    let mut total_base_flux = 0.0;
+    let mut best_ramp_star: Option<u16> = None;
+    let mut best_ramp_r2 = f64::INFINITY;
+    let mut ramped_star_flux = 0.0;
+    let mut best_other_star: Option<u16> = None;
+    let mut best_other_flux = 0.0;
     let mut pulsar_bonus = 0.0;
     let mut avoidance = Avoidance::default();
 
@@ -1377,6 +1452,7 @@ fn step_ship_physics_known(
                                 fuel,
                                 fuel_eff_mult,
                                 solar_refuel_mult,
+                                star_harvest_ramp,
                                 galaxy,
                                 time,
                                 dt,
@@ -1410,6 +1486,7 @@ fn step_ship_physics_known(
                                     fuel,
                                     fuel_eff_mult,
                                     solar_refuel_mult,
+                                    star_harvest_ramp,
                                     galaxy,
                                     time,
                                     dt,
@@ -1451,24 +1528,25 @@ fn step_ship_physics_known(
                     if bonus > pulsar_bonus {
                         pulsar_bonus = bonus;
                     }
-                    // Smaller fuel field around pulsars.
-                    if r2 < PULSAR_FUEL_RANGE_SQ {
-                        let pfade = ((PULSAR_FUEL_RANGE_SQ - r2)
-                            / (PULSAR_FUEL_RANGE_SQ - PULSAR_FULL_FUEL_RANGE_SQ))
-                            .min(1.0);
-                        let flux = PULSAR_FUEL_FLUX * solar_refuel_mult * pfade / safe_r2;
-                        refill_rate += flux;
-                        if flux > best_refuel_flux && flux > 0.08 {
-                            best_refuel_flux = flux;
-                            refueling_star = Some(star.id);
+                }
+
+                let flux = star_base_fuel_flux(star, r2, safe_r2, fade, solar_refuel_mult);
+                if flux > 0.0 {
+                    total_base_flux += flux;
+                    let ramp_d = star.harvest_ramp_distance();
+                    if r2 <= ramp_d * ramp_d && r2 < best_ramp_r2 {
+                        if let Some(prev_id) = best_ramp_star {
+                            if ramped_star_flux > best_other_flux {
+                                best_other_flux = ramped_star_flux;
+                                best_other_star = Some(prev_id);
+                            }
                         }
-                    }
-                } else {
-                    let flux = STAR_FUEL_FLUX * solar_refuel_mult * fade / safe_r2;
-                    refill_rate += flux;
-                    if flux > best_refuel_flux && flux > 0.08 {
-                        best_refuel_flux = flux;
-                        refueling_star = Some(star.id);
+                        best_ramp_r2 = r2;
+                        best_ramp_star = Some(star.id);
+                        ramped_star_flux = flux;
+                    } else if flux > best_other_flux {
+                        best_other_flux = flux;
+                        best_other_star = Some(star.id);
                     }
                 }
 
@@ -1941,6 +2019,19 @@ fn step_ship_physics_known(
     }
 
     let fuel_spent = burn.map(|b| b.fuel_spent * fraction).unwrap_or(0.0);
+    let star_harvest_efficiency = star_harvest_ramp.update(best_ramp_star, elapsed);
+    let star_harvest_ramping = best_ramp_star.is_some();
+    let other_flux = (total_base_flux - ramped_star_flux).max(0.0);
+    let refill_rate = ramped_star_flux * star_harvest_efficiency + other_flux * HARVEST_EFF_MIN;
+    let ramp_eff_flux = ramped_star_flux * star_harvest_efficiency;
+    let other_eff_flux = best_other_flux * HARVEST_EFF_MIN;
+    let refueling_star = if ramp_eff_flux >= other_eff_flux && ramp_eff_flux > 0.08 {
+        best_ramp_star
+    } else if other_eff_flux > 0.08 {
+        best_other_star
+    } else {
+        None
+    };
     let fuel_refilled = refill_rate * elapsed;
     let remaining_fuel = (fuel - fuel_spent + fuel_refilled).max(0.0);
 
@@ -2035,6 +2126,8 @@ fn step_ship_physics_known(
         fuel_spent,
         fuel_refilled,
         refueling_star,
+        star_harvest_efficiency,
+        star_harvest_ramping,
         pulsar_bonus,
         star_impact: hit_star,
         planet_impact_damage,
@@ -2054,6 +2147,7 @@ pub(crate) struct SafetyForecast<'a> {
     pub fuel_cap: f64,
     pub fuel_eff_mult: f64,
     pub solar_refuel_mult: f64,
+    pub star_harvest_ramp: HarvestRamp,
     pub wormhole_stabilized: bool,
     pub facility_upkeep: f64,
 }
@@ -2070,6 +2164,7 @@ impl SafetyForecast<'_> {
     ) -> Option<(u16, f64)> {
         const DT: f64 = 0.2;
         let mut fuel = self.fuel;
+        let mut star_ramp = self.star_harvest_ramp;
         for step in 0..(Self::HORIZON / DT) as usize {
             let bh_elapsed = step as f64 * DT;
             if nav.mode == NavMode::Orbiting
@@ -2085,6 +2180,7 @@ impl SafetyForecast<'_> {
                 fuel,
                 self.fuel_eff_mult,
                 self.solar_refuel_mult,
+                &mut star_ramp,
                 self.wormhole_stabilized,
                 self.galaxy,
                 self.time + bh_elapsed,
@@ -2153,6 +2249,7 @@ pub fn predict_route(
     fuel_cap: f64,
     fuel_eff_mult: f64,
     solar_refuel_mult: f64,
+    star_harvest_ramp: HarvestRamp,
     wormhole_stabilized: bool,
     galaxy: &Galaxy,
     start_time: f64,
@@ -2163,6 +2260,7 @@ pub fn predict_route(
     let mut probe = *ship;
     let mut probe_nav = nav.clone();
     let mut probe_fuel = fuel;
+    let mut probe_star_ramp = star_harvest_ramp;
     let mut total_spent = 0.0;
     let mut runs_out = false;
     let mut impact_hazard = false;
@@ -2201,6 +2299,7 @@ pub fn predict_route(
             probe_fuel,
             fuel_eff_mult,
             solar_refuel_mult,
+            &mut probe_star_ramp,
             wormhole_stabilized,
             galaxy,
             t,
@@ -2422,9 +2521,10 @@ mod tests {
             ..ShipNav::default()
         };
         nav.enter_autopilot();
+        let mut ramp = HarvestRamp::default();
         for step in 0..60 {
             let out = step_ship_physics(
-                &mut ship, &mut nav, 120.0, 1.0, 1.0, false, &galaxy,
+                &mut ship, &mut nav, 120.0, 1.0, 1.0, &mut ramp, false, &galaxy,
                 step as f64 * SIM_DT, SIM_DT, None, &[],
             );
             assert!(ship.vel.x > 99.9);
@@ -2450,8 +2550,9 @@ mod tests {
             ..ShipNav::default()
         };
         nav.enter_autopilot();
+        let mut ramp = HarvestRamp::default();
         let out = step_ship_physics(
-            &mut ship, &mut nav, 120.0, 1.0, 1.0, false, &galaxy, 0.0, SIM_DT, None, &[],
+            &mut ship, &mut nav, 120.0, 1.0, 1.0, &mut ramp, false, &galaxy, 0.0, SIM_DT, None, &[],
         );
         assert!(out.advance_stop);
         assert!(nav.lock.is_none());
@@ -2475,6 +2576,7 @@ mod tests {
         };
         nav.enter_autopilot();
         let mut fuel = 120.0;
+        let mut ramp = HarvestRamp::default();
         for step in 0..2700 {
             let out = step_ship_physics(
                 &mut ship,
@@ -2482,6 +2584,7 @@ mod tests {
                 fuel,
                 1.0,
                 1.0,
+                &mut ramp,
                 false,
                 &galaxy,
                 step as f64 * SIM_DT,
@@ -2519,12 +2622,14 @@ mod tests {
         let mut surveyed = initial;
         let mut unsurveyed = initial;
         let mut nav = ShipNav::default();
+        let mut ramp1 = HarvestRamp::default();
         let known = step_ship_physics_known(
             &mut surveyed,
             &mut nav,
             0.0,
             1.0,
             1.0,
+            &mut ramp1,
             false,
             &galaxy,
             0.0,
@@ -2534,12 +2639,14 @@ mod tests {
             &[],
             0.0,
         );
+        let mut ramp2 = HarvestRamp::default();
         let hidden = step_ship_physics_known(
             &mut unsurveyed,
             &mut nav,
             0.0,
             1.0,
             1.0,
+            &mut ramp2,
             false,
             &galaxy,
             0.0,

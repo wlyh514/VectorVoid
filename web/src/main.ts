@@ -319,6 +319,7 @@ function executeTargetedAbility(worldPt: Vec2): void {
 }
 
 function positionContextInspector(view: PlayerView): void {
+  if (contextInspector.dataset['dragging'] === '1') return;
   if (
     contextInspector.hidden ||
     selection.kind === 'none' ||
@@ -721,6 +722,7 @@ function renderSessionState(): void {
 
 function refreshInspector(view: PlayerView): void {
   if (!catalog || windowLayer.hidden) return;
+  if (contextInspector.dataset['dragging'] === '1') return;
   renderContextInspector(contextInspector, selection, view, catalog);
   setPanelReadOnly(contextInspector, displayedTarget !== null);
   positionContextInspector(view);

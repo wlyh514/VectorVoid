@@ -102,21 +102,27 @@ function applyMockCommand(view: PlayerView, cmd: Command): PlayerView {
   }
   if (cmd.type === 'unequip_slot') {
     const cur = s.slots[cmd.slot_index];
-    if (!cur || cur.state === 'empty') return view;
-    const nextSlots = s.slots.map((sl, i) => (i === cmd.slot_index ? ({ state: 'empty' } as const) : sl));
+    if (!cur || cur.state === 'empty' || cur.state === 'unequipping') return view;
+    const spec = MOCK_CATALOG.blueprints.find((b) => b.id === cur.module.blueprint);
+    const total = (spec?.equip_time ?? 6) * MOCK_CATALOG.unequip_time_ratio;
+    const nextSlots = s.slots.map((sl, i) =>
+      i === cmd.slot_index
+        ? ({ state: 'unequipping', module: cur.module, remaining: total, total } as const)
+        : sl,
+    );
     return {
       ...view,
-      self_ship: { ...s, slots: nextSlots, inventory: [...s.inventory, cur.module] },
+      self_ship: { ...s, slots: nextSlots },
     };
   }
   if (cmd.type === 'equip_module') {
     const item = s.inventory.find((m) => m.item_id === cmd.item_id);
     if (!item || cmd.slot_index < 0 || cmd.slot_index >= s.slots.length) return view;
+    const prev = s.slots[cmd.slot_index];
+    if (!prev || prev.state !== 'empty') return view;
     const spec = MOCK_CATALOG.blueprints.find((b) => b.id === item.blueprint);
     const equipTime = spec?.equip_time ?? 5;
     const nextInv = s.inventory.filter((m) => m.item_id !== cmd.item_id);
-    const prev = s.slots[cmd.slot_index];
-    if (prev && prev.state !== 'empty') nextInv.push(prev.module);
     const nextSlots = s.slots.map((sl, i) =>
       i === cmd.slot_index
         ? ({ state: 'equipping', module: item, remaining: equipTime, total: equipTime } as const)
@@ -129,14 +135,39 @@ function applyMockCommand(view: PlayerView, cmd: Command): PlayerView {
   }
   if (cmd.type === 'queue_factory') {
     if (s.factory_queue.length >= 8) return view;
-    return { ...view, self_ship: { ...s, factory_queue: [...s.factory_queue, cmd.blueprint] } };
+    return {
+      ...view,
+      self_ship: { ...s, factory_queue: [...s.factory_queue, { kind: 'build', blueprint: cmd.blueprint }] },
+    };
   }
-  if (cmd.type === 'cancel_factory_queue') {
-    const nextQueue = s.factory_queue.filter((_, idx) => idx !== cmd.queue_index);
+  if (cmd.type === 'dismantle_module') {
+    if (s.factory_queue.length >= 8) return view;
+    const item = s.inventory.find((m) => m.item_id === cmd.item_id);
+    if (!item) return view;
     return {
       ...view,
       self_ship: {
         ...s,
+        inventory: s.inventory.filter((m) => m.item_id !== cmd.item_id),
+        factory_queue: [
+          ...s.factory_queue,
+          { kind: 'dismantle', item_id: item.item_id, blueprint: item.blueprint },
+        ],
+      },
+    };
+  }
+  if (cmd.type === 'cancel_factory_queue') {
+    const removed = s.factory_queue[cmd.queue_index];
+    const nextQueue = s.factory_queue.filter((_, idx) => idx !== cmd.queue_index);
+    const nextInv =
+      removed && removed.kind === 'dismantle'
+        ? [...s.inventory, { item_id: removed.item_id, blueprint: removed.blueprint }]
+        : s.inventory;
+    return {
+      ...view,
+      self_ship: {
+        ...s,
+        inventory: nextInv,
         factory_queue: nextQueue,
         factory_progress: cmd.queue_index === 0 ? 0 : s.factory_progress,
       },

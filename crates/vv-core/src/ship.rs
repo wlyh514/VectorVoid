@@ -12,6 +12,12 @@ pub const BASE_MINERAL_CAP: f64 = 220.0;
 pub const BASE_POP_CAP: f64 = 60.0;
 pub const BASE_POP_GROWTH_RATE: f64 = 0.28;
 pub const BASE_FACTORY_WORK_RATE: f64 = 1.8;
+/// Unequipping a module takes 75% of its equip duration.
+pub const UNEQUIP_TIME_RATIO: f64 = 0.75;
+/// Dismantling a module in the ship fabricator recovers 1/3 of its build cost.
+pub const DISMANTLE_REFUND_RATIO: f64 = 1.0 / 3.0;
+/// Dismantling work cost relative to build_work (blocks the ship fabricator queue).
+pub const DISMANTLE_WORK_RATIO: f64 = 0.5;
 /// Rate (in pop/yr) at which hibernating crew wake/activate (much slower than job moves/hibernation).
 pub const CREW_ACTIVATE_RATE: f64 = 1.0;
 /// Rate (in pop/yr) at which active crew move between jobs/standby or enter hibernation.
@@ -26,6 +32,60 @@ pub const DUST_LV2_VISION_MULT: f64 = 0.4;
 pub const DEFAULT_CRUISE_SPEED: f64 = 104.0;
 pub const MIN_CRUISE_SPEED: f64 = 42.0;
 pub const MAX_CRUISE_SPEED: f64 = 158.0;
+
+/// Harvest efficiency factor bounds and exponential ramp rate while inside a body's
+/// inner proximity threshold. Leaving the threshold or switching bodies hard-resets to MIN.
+pub const HARVEST_EFF_MIN: f64 = 0.5;
+pub const HARVEST_EFF_MAX: f64 = 2.0;
+/// Proximity time (simulation years) to double harvest efficiency: 0.5x -> 1.0x in 5 yr, -> 2.0x in 10 yr.
+pub const HARVEST_EFF_DOUBLING_TIME: f64 = 5.0;
+pub const HARVEST_EFF_MAX_TIME: f64 = HARVEST_EFF_DOUBLING_TIME * 2.0;
+
+/// Tracks continuous proximity dwell on a single celestial body for exponential harvest ramp-up.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct HarvestRamp {
+    pub body_id: Option<u16>,
+    pub elapsed: f64,
+}
+
+impl HarvestRamp {
+    #[inline]
+    pub fn reset(&mut self) {
+        self.body_id = None;
+        self.elapsed = 0.0;
+    }
+
+    /// Advance ramp while inside `in_range_body`'s proximity threshold. Leaving range or
+    /// switching bodies immediately hard-resets efficiency back to `HARVEST_EFF_MIN`.
+    #[inline]
+    pub fn update(&mut self, in_range_body: Option<u16>, dt: f64) -> f64 {
+        match in_range_body {
+            Some(id) => {
+                if self.body_id == Some(id) {
+                    self.elapsed = (self.elapsed + dt).min(HARVEST_EFF_MAX_TIME);
+                } else {
+                    self.body_id = Some(id);
+                    self.elapsed = dt.min(HARVEST_EFF_MAX_TIME);
+                }
+                self.factor()
+            }
+            None => {
+                self.reset();
+                HARVEST_EFF_MIN
+            }
+        }
+    }
+
+    #[inline]
+    pub fn factor(self) -> f64 {
+        if self.body_id.is_none() || self.elapsed <= 0.0 {
+            HARVEST_EFF_MIN
+        } else {
+            (HARVEST_EFF_MIN * crate::math::exp2(self.elapsed / HARVEST_EFF_DOUBLING_TIME))
+                .clamp(HARVEST_EFF_MIN, HARVEST_EFF_MAX)
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,7 +140,7 @@ pub struct ShipHull {
 }
 
 /// Non-fungible equippable facility module item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ModuleItem {
     pub item_id: u32,
     pub blueprint: BlueprintId,
@@ -108,6 +168,11 @@ pub enum FacilitySlot {
         remaining: f64,
         total: f64,
     },
+    Unequipping {
+        module: ModuleItem,
+        remaining: f64,
+        total: f64,
+    },
     Active {
         module: ModuleItem,
         mode: FacilityMode,
@@ -120,6 +185,24 @@ impl FacilitySlot {
     pub(crate) fn equipping(module: ModuleItem) -> Self {
         let total = module.blueprint.spec().equip_time;
         Self::Equipping {
+            module,
+            remaining: total,
+            total,
+        }
+    }
+
+    pub(crate) fn unequipping(module: ModuleItem) -> Self {
+        let total = module.blueprint.spec().unequip_time();
+        Self::Unequipping {
+            module,
+            remaining: total,
+            total,
+        }
+    }
+
+    pub(crate) fn unequipping_partial(module: ModuleItem, elapsed_equip: f64) -> Self {
+        let total = (elapsed_equip * UNEQUIP_TIME_RATIO).max(0.05);
+        Self::Unequipping {
             module,
             remaining: total,
             total,
@@ -201,7 +284,7 @@ pub struct ResourceFlows {
     pub factory_biomass_rate: f64,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct EconomyRates {
     pub fuel_net: f64,
     pub biomass_net: f64,
@@ -216,14 +299,59 @@ pub struct EconomyRates {
     pub extracting_planet: Option<u16>,
     pub looting_debris: Option<u32>,
     pub docking_gate: Option<u8>,
+    pub star_harvest_efficiency: f64,
+    pub star_harvest_ramping: bool,
+    pub planet_harvest_efficiency: f64,
+    pub planet_harvest_ramping: bool,
     pub flows: ResourceFlows,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-pub struct FactoryJob {
-    pub blueprint: BlueprintId,
-    // Upgrades change the output, not the amount eligible for a refund.
-    pub paid_for: BlueprintId,
+impl Default for EconomyRates {
+    fn default() -> Self {
+        Self {
+            fuel_net: 0.0,
+            biomass_net: 0.0,
+            mineral_net: 0.0,
+            pop_growth: 0.0,
+            research_rate: 0.0,
+            pulsar_bonus: 0.0,
+            active_population: 0.0,
+            target_active_population: 0.0,
+            workers_per_slot: 0.0,
+            refueling_star: None,
+            extracting_planet: None,
+            looting_debris: None,
+            docking_gate: None,
+            star_harvest_efficiency: HARVEST_EFF_MIN,
+            star_harvest_ramping: false,
+            planet_harvest_efficiency: HARVEST_EFF_MIN,
+            planet_harvest_ramping: false,
+            flows: ResourceFlows::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FactoryJob {
+    Build {
+        blueprint: BlueprintId,
+        // Upgrades change the output, not the amount eligible for a refund.
+        paid_for: BlueprintId,
+    },
+    Dismantle {
+        module: ModuleItem,
+    },
+}
+
+impl FactoryJob {
+    #[inline]
+    pub fn work_required(&self) -> f64 {
+        match *self {
+            Self::Build { blueprint, .. } => blueprint.spec().build_work,
+            Self::Dismantle { module } => module.blueprint.spec().dismantle_work(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -241,6 +369,10 @@ pub struct ShipEconomy {
     pub factory_queue: Vec<FactoryJob>,
     pub factory_progress: f64,
     pub active_special_project: Option<u32>,
+    #[serde(default)]
+    pub star_harvest_ramp: HarvestRamp,
+    #[serde(default)]
+    pub planet_harvest_ramp: HarvestRamp,
     pub rates: EconomyRates,
 }
 
@@ -284,7 +416,9 @@ impl ShipEconomy {
     pub(crate) fn upgrade_facilities(&mut self, tech: &ShipTech) {
         for slot in &mut self.slots {
             match slot {
-                FacilitySlot::Active { module, .. } | FacilitySlot::Equipping { module, .. } => {
+                FacilitySlot::Active { module, .. }
+                | FacilitySlot::Equipping { module, .. }
+                | FacilitySlot::Unequipping { module, .. } => {
                     module.blueprint = tech.current_blueprint(module.blueprint);
                 }
                 FacilitySlot::Empty => {}
@@ -294,7 +428,9 @@ impl ShipEconomy {
             module.blueprint = tech.current_blueprint(module.blueprint);
         }
         for job in &mut self.factory_queue {
-            job.blueprint = tech.current_blueprint(job.blueprint);
+            if let FactoryJob::Build { blueprint, .. } = job {
+                *blueprint = tech.current_blueprint(*blueprint);
+            }
         }
         self.recompute_caps();
         self.recompute_worker_targets();

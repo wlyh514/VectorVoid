@@ -119,7 +119,9 @@ message Command {
   message SetSlotMode { uint32 slot_index = 1; FacilityMode mode = 2; }
   message SetAutoEquip { bool enabled = 1; }
   message QueueFactory { BlueprintId blueprint = 1; }
+  message DismantleModule { uint32 item_id = 1; }
   message CancelFactoryQueue { uint32 queue_index = 1; }
+  message SetDebrisSalvageOrder { uint32 debris_id = 1; repeated uint32 order = 2; }
   message SetResearchProjects { repeated TechId projects = 1; }
   message SetTargetShip { optional uint32 target_id = 1; }
   message SetTargetEntity { optional uint32 target_id = 1; }
@@ -154,6 +156,8 @@ message Command {
     Empty cancel_special_project = 22;
     SetAutoEquip set_auto_equip = 23;
     SetTargetEntity set_target_entity = 24;
+    DismantleModule dismantle_module = 25;
+    SetDebrisSalvageOrder set_debris_salvage_order = 26;
   }
 }
 
@@ -340,7 +344,7 @@ message OwnShipView {
   repeated FacilitySlot slots = 25;
   repeated double weapon_cooldowns = 26;
   repeated ModuleItem inventory = 27;
-  repeated BlueprintId factory_queue = 28;
+  repeated FactoryJob factory_queue = 28;
   double factory_progress = 29;
   EconomyRates rates = 30;
   uint32 completed_tech_mask = 31;
@@ -366,7 +370,7 @@ message OwnShipPatch {
   message Slots { repeated FacilitySlot items = 1; }
   message Doubles { repeated double items = 1; }
   message Inventory { repeated ModuleItem items = 1; }
-  message FactoryQueue { repeated BlueprintId items = 1; }
+  message FactoryQueue { repeated FactoryJob items = 1; }
   message ActiveProjects { repeated TechId items = 1; }
   message Route { repeated RouteStop items = 1; }
   message DeathReasonValue { optional DeathReason value = 1; }
@@ -426,8 +430,23 @@ message ModuleItem {
   BlueprintId blueprint = 2;
 }
 
+message FactoryJob {
+  message Build { BlueprintId blueprint = 1; }
+  message Dismantle { uint32 item_id = 1; BlueprintId blueprint = 2; }
+
+  oneof kind {
+    Build build = 1;
+    Dismantle dismantle = 2;
+  }
+}
+
 message FacilitySlot {
   message Equipping {
+    ModuleItem module = 1;
+    double remaining = 2;
+    double total = 3;
+  }
+  message Unequipping {
     ModuleItem module = 1;
     double remaining = 2;
     double total = 3;
@@ -443,6 +462,7 @@ message FacilitySlot {
     Empty empty = 1;
     Equipping equipping = 2;
     Active active = 3;
+    Unequipping unequipping = 4;
   }
 }
 
@@ -467,6 +487,10 @@ message EconomyRates {
   optional uint32 docking_gate = 12;
   ResourceFlows flows = 13;
   double target_active_population = 14;
+  double star_harvest_efficiency = 15;
+  bool star_harvest_ramping = 16;
+  double planet_harvest_efficiency = 17;
+  bool planet_harvest_ramping = 18;
 }
 
 message ResourceFlows {
@@ -654,6 +678,17 @@ message CombatTracer {
   double max_ttl = 8;
 }
 
+message SalvageItem {
+  uint32 salvage_id = 1;
+  oneof item {
+    ModuleItem module = 2;
+    TechId tech = 3;
+    ResourceKind resource = 6;
+  }
+  double salvage_time = 4;
+  double amount = 5;
+}
+
 message DebrisView {
   uint32 id = 1;
   string original_ship_name = 2;
@@ -662,6 +697,8 @@ message DebrisView {
   ResourcePool resources = 5;
   uint32 module_count = 6;
   double salvage_progress = 7;
+  repeated SalvageItem items = 8;
+  optional uint32 active_salvage_id = 9;
 }
 
 message MiniBlackholeView {
@@ -730,6 +767,8 @@ message GameEvent {
   message ShipDestroyed { string ship_name = 1; DeathReason reason = 2; }
   message ShipExtracted { string ship_name = 1; }
   message LootSalvaged { BlueprintId blueprint = 1; }
+  message TechSalvaged { TechId tech = 1; }
+  message ModuleDismantled { BlueprintId blueprint = 1; }
   message UnderAttack { string attacker_name = 1; ProjectileKind weapon = 2; }
   message SpecialProjectCompleted { SpecialProjectKind project_kind = 1; SpecialRewardKind reward = 2; }
 
@@ -745,6 +784,8 @@ message GameEvent {
     UnderAttack under_attack = 9;
     Empty wall_warning = 10;
     SpecialProjectCompleted special_project_completed = 11;
+    TechSalvaged tech_salvaged = 12;
+    ModuleDismantled module_dismantled = 13;
   }
 }
 
@@ -770,6 +811,15 @@ message StaticCatalog {
   double base_pop_growth_rate = 10;
   double crew_transfer_rate = 11;
   double crew_activate_rate = 12;
+  double star_harvest_ramp_margin = 13;
+  double planet_extract_range_factor = 14;
+  double planet_extract_range_bonus = 15;
+  double planet_harvest_ramp_ratio = 16;
+  double harvest_eff_min = 17;
+  double harvest_eff_max = 18;
+  double unequip_time_ratio = 19;
+  double dismantle_refund_ratio = 20;
+  double dismantle_work_ratio = 21;
 }
 
 message BlueprintSpec {
@@ -968,4 +1018,10 @@ enum NavMode {
   NAV_MODE_AUTOPILOT = 1;
   NAV_MODE_ORBITING = 2;
   NAV_MODE_FOLLOWING = 3;
+}
+
+enum ResourceKind {
+  RESOURCE_KIND_FUEL = 0;
+  RESOURCE_KIND_BIOMASS = 1;
+  RESOURCE_KIND_MINERAL = 2;
 }
